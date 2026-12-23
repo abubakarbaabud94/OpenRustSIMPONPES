@@ -74,11 +74,16 @@ pub async fn lookup(pool: &SqlitePool, token: &str) -> anyhow::Result<Option<Cur
         return Ok(None);
     }
     if idle >= TOUCH_INTERVAL {
-        sqlx::query("UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?")
+        let touched = sqlx::query("UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?")
             .bind(db::timestamp(now)?)
             .bind(&hash)
             .execute(pool)
-            .await?;
+            .await;
+        // Not worth failing the request for, e.g. during a long import; a later
+        // request tries again.
+        if let Err(error) = touched {
+            eprintln!("warning: failed to update session last_seen_at: {error}");
+        }
     }
 
     let roles: Vec<String> =

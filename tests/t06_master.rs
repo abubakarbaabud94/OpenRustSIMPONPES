@@ -301,28 +301,45 @@ async fn halaqah_with_ustadz() {
 
 /// Renaming a halaqah must not drop its ustadz without the admin noticing.
 #[tokio::test]
-async fn former_ustadz_is_not_dropped_silently() {
+async fn deactivated_ustadz_can_be_kept() {
     let (app, _) = app_with_admin().await;
     let ustadz = app.create_user("ali", PASSWORD, &["ustadz"]).await;
+    let gone = app.create_user("dodi", PASSWORD, &["ustadz"]).await;
     let chosen = ustadz.to_string();
     let fields = [("name", "Al-Fatih"), ("ustadz_user_id", chosen.as_str())];
     create(&app, "/halaqah", &fields).await;
     let id = scalar(&app, "SELECT id FROM halaqahs").await;
-    sqlx::query("UPDATE users SET active = 0 WHERE id = ?")
+    sqlx::query("UPDATE users SET active = 0 WHERE id IN (?, ?)")
         .bind(ustadz)
+        .bind(gone)
         .execute(&app.state.pool)
         .await
         .unwrap();
 
-    let edit = app.get(&format!("/halaqah/{id}")).await.body;
+    let path = format!("/halaqah/{id}");
+    let edit = app.get(&path).await.body;
     assert!(edit.contains(&format!("value=\"{ustadz}\" selected")));
-    assert!(edit.contains("bukan ustadz aktif"));
-    let res = app.post_form(&format!("/halaqah/{id}"), &fields).await;
+    assert!(edit.contains("Nama ali (nonaktif)"), "{edit}");
+    let renamed = [("name", "Al-Falah"), ("ustadz_user_id", chosen.as_str())];
+    assert_redirects(&app.post_form(&path, &renamed).await, "/halaqah");
+    assert_eq!(
+        scalar(&app, "SELECT ustadz_user_id FROM halaqahs").await,
+        ustadz
+    );
+
+    // Another inactive ustadz, or the same one on a new halaqah, is refused.
+    let other = gone.to_string();
+    let res = app
+        .post_form(&path, &[("name", "Al-Falah"), ("ustadz_user_id", &other)])
+        .await;
+    assert_refused(&res, BAD_USTADZ);
+    let res = app.post_form("/halaqah/baru", &fields).await;
     assert_refused(&res, BAD_USTADZ);
     assert_eq!(
         scalar(&app, "SELECT ustadz_user_id FROM halaqahs").await,
         ustadz
     );
+    assert_eq!(scalar(&app, "SELECT COUNT(*) FROM halaqahs").await, 1);
 }
 
 #[tokio::test]

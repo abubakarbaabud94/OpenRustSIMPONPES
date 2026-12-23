@@ -221,6 +221,7 @@ pub async fn save(
     if let Some(ustadz) = input.ustadz_user_id
         && kind == Kind::Placement(MasterKind::Halaqah)
         && !is_active_ustadz(&mut tx, ustadz).await?
+        && !is_stored_ustadz(&mut tx, id, ustadz).await?
     {
         return Err(ChangeError::InvalidUstadz);
     }
@@ -344,6 +345,23 @@ async fn write(
         Some(_) if result.rows_affected() == 0 => Err(ChangeError::NotFound),
         Some(id) => Ok(id),
     }
+}
+
+/// Whether the halaqah already has this ustadz, who may then stay even if no
+/// longer active.
+async fn is_stored_ustadz(
+    conn: &mut SqliteConnection,
+    halaqah: Option<i64>,
+    ustadz: i64,
+) -> anyhow::Result<bool> {
+    let found = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM halaqahs WHERE id = ? AND ustadz_user_id = ?)",
+    )
+    .bind(halaqah)
+    .bind(ustadz)
+    .fetch_one(conn)
+    .await?;
+    Ok(found)
 }
 
 async fn is_active_ustadz(conn: &mut SqliteConnection, id: i64) -> anyhow::Result<bool> {

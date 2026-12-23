@@ -175,7 +175,9 @@ async fn htmx_request_without_session_gets_401() {
         .header(header::COOKIE, "sid=palsu")
         .body(Body::empty())
         .unwrap();
-    assert_eq!(app.send(req).await.status, StatusCode::UNAUTHORIZED);
+    let res = app.send(req).await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(res.headers["HX-Redirect"], "/login");
 }
 
 #[tokio::test]
@@ -268,4 +270,26 @@ async fn home_shows_menu_by_role() {
 
     let admin = logged_in(&["admin"]).await;
     assert!(admin.get("/").await.body.contains("Pengguna"));
+}
+
+/// A long write, such as a large import, must not turn page views into errors.
+#[tokio::test]
+async fn busy_database_does_not_break_page_views() {
+    let app = TestApp::new().await;
+    app.create_user("budi", PASSWORD, &["admin"]).await;
+    app.login("budi", PASSWORD).await;
+    sqlx::query(
+        "UPDATE sessions SET last_seen_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 hour')",
+    )
+    .execute(&app.state.pool)
+    .await
+    .unwrap();
+    let before = last_seen(&app).await;
+
+    // Held for longer than the busy timeout of the other connections.
+    let writer = app.state.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let res = app.get("/").await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+    writer.rollback().await.unwrap();
+    assert_eq!(last_seen(&app).await, before);
 }

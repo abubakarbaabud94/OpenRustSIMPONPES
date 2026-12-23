@@ -103,7 +103,8 @@ impl FromRequestParts<AppState> for CurrentUser {
         }
         // htmx would swap a redirected login page into the current one.
         Err(if parts.headers.contains_key("HX-Request") {
-            StatusCode::UNAUTHORIZED.into_response()
+            // Tells htmx to load the login page itself.
+            (StatusCode::UNAUTHORIZED, [("HX-Redirect", "/login")]).into_response()
         } else {
             Redirect::to("/login").into_response()
         })

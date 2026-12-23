@@ -191,7 +191,7 @@ async fn ustadz_options(
         .filter(|(id, _)| !active.iter().any(|(other, _)| other == id))
         .map(|(id, name)| UstadzOption {
             value: id.to_string(),
-            label: format!("{name} (bukan ustadz aktif)"),
+            label: format!("{name} (nonaktif)"),
         });
     Ok(active
         .into_iter()
