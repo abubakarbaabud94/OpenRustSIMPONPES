@@ -143,6 +143,8 @@ pub struct Contact {
     pub guardian: wali::Linked,
     /// Whether the request came from their number.
     pub cocok: bool,
+    /// Their other santri, as `Budi (002), Citra (003)`; empty if none.
+    pub others: String,
 }
 
 /// The guardian who has the number of a request.
@@ -151,6 +153,8 @@ pub struct Owner {
     pub id: i64,
     pub full_name: String,
     pub wa_status: String,
+    /// Their santri other than that of the request, like [`Contact::others`].
+    pub others: String,
 }
 
 impl Owner {
@@ -204,6 +208,7 @@ pub async fn pending(pool: &SqlitePool) -> anyhow::Result<Vec<PendingRow>> {
             .map(|guardian| Contact {
                 cocok: guardian.wa_number.as_deref() == Some(from_number.as_str()),
                 guardian,
+                others: String::new(),
             })
             .collect();
         let owner = wali::find_by_wa(pool, &from_number)
@@ -212,6 +217,7 @@ pub async fn pending(pool: &SqlitePool) -> anyhow::Result<Vec<PendingRow>> {
                 id: owner.id,
                 full_name: owner.full_name,
                 wa_status: owner.wa_status,
+                others: String::new(),
             });
         rows.push(PendingRow {
             id,
@@ -224,7 +230,46 @@ pub async fn pending(pool: &SqlitePool) -> anyhow::Result<Vec<PendingRow>> {
             owner,
         });
     }
+    add_others(pool, &mut rows).await?;
     Ok(rows)
+}
+
+/// Fills in the other santri of every guardian shown, with one query.
+async fn add_others(pool: &SqlitePool, rows: &mut [PendingRow]) -> anyhow::Result<()> {
+    let ids: Vec<i64> = rows
+        .iter()
+        .flat_map(|row| {
+            let linked = row.guardians.iter().map(|contact| contact.guardian.id);
+            linked.chain(row.owner.as_ref().map(|owner| owner.id))
+        })
+        .collect();
+    let links: Vec<(i64, i64, String, String)> = sqlx::query_as(
+        "SELECT sg.guardian_id, s.id, s.full_name, s.nis \
+         FROM santri_guardians sg JOIN santri s ON s.id = sg.santri_id \
+         WHERE sg.guardian_id IN (SELECT value FROM json_each(?)) \
+         ORDER BY s.full_name COLLATE NOCASE, s.id",
+    )
+    .bind(serde_json::to_string(&ids)?)
+    .fetch_all(pool)
+    .await?;
+    for row in rows {
+        let santri_id = row.santri.as_ref().map(|santri| santri.id);
+        let others = |guardian_id: i64| {
+            links
+                .iter()
+                .filter(|(of, santri, ..)| *of == guardian_id && Some(*santri) != santri_id)
+                .map(|(.., name, nis)| format!("{name} ({nis})"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        for contact in &mut row.guardians {
+            contact.others = others(contact.guardian.id);
+        }
+        if let Some(owner) = &mut row.owner {
+            owner.others = others(owner.id);
+        }
+    }
+    Ok(())
 }
 
 /// How many requests are waiting.
@@ -243,6 +288,8 @@ pub enum ApproveChoice {
     /// then linked to the santri too.
     Existing {
         guardian_id: i64,
+        /// Their number as the admin saw it; `None` if they had none.
+        shown_number: Option<String>,
         /// Needed only for a new link.
         relation: Option<String>,
         primary: bool,
@@ -263,6 +310,8 @@ pub enum RegError {
     NoSantri,
     /// Neither a guardian of the santri nor the owner of the number.
     UnknownGuardian,
+    /// The guardian's number is no longer the one the admin saw.
+    GuardianChanged,
     /// The name of the guardian who has the number.
     NumberTaken(String),
     NameRequired,
@@ -278,6 +327,9 @@ impl RegError {
             RegError::Decided => "Permintaan ini sudah diproses",
             RegError::NoSantri => "Santri untuk permintaan ini sudah tidak ada",
             RegError::UnknownGuardian => "Wali ini tidak terhubung dengan santri ini",
+            RegError::GuardianChanged => {
+                "Data wali sudah berubah. Periksa lagi sebelum menyetujui."
+            }
             RegError::NumberTaken(name) => {
                 return Some(format!("Nomor ini sudah dipakai wali {name}"));
             }
@@ -376,9 +428,19 @@ pub async fn approve(
     let guardian_id = match choice {
         ApproveChoice::Existing {
             guardian_id,
+            shown_number,
             relation,
             primary,
         } => {
+            let stored: Option<String> =
+                sqlx::query_scalar("SELECT wa_number FROM guardians WHERE id = ?")
+                    .bind(guardian_id)
+                    .fetch_optional(&mut *tx)
+                    .await?
+                    .ok_or(RegError::UnknownGuardian)?;
+            if stored != shown_number {
+                return Err(RegError::GuardianChanged);
+            }
             let linked = link_of(&mut tx, santri_id, guardian_id).await?;
             let owns = owner.as_ref().is_some_and(|o| o.id == guardian_id);
             if linked.is_none() && !owns {
@@ -395,10 +457,7 @@ pub async fn approve(
                 };
                 wali::link_in(&mut tx, actor, santri_id, guardian_id, relation, primary).await?;
             }
-            old_number = sqlx::query_scalar("SELECT wa_number FROM guardians WHERE id = ?")
-                .bind(guardian_id)
-                .fetch_one(&mut *tx)
-                .await?;
+            old_number = stored;
             guardian_id
         }
         ApproveChoice::New {
@@ -446,8 +505,9 @@ pub async fn approve(
         "santri_id": santri_id,
         "wa_number": number,
     });
-    if old_number.as_deref().is_some_and(|old| old != number) {
-        detail["old_wa_number"] = json!(old_number);
+    if let Some(old) = old_number.filter(|old| *old != number) {
+        outbox::fail_replies_to_in(&mut tx, &old).await?;
+        detail["old_wa_number"] = json!(old);
     }
     audit::log(&mut *tx, Some(actor), "approve", ENTITY, Some(id), detail).await?;
     let welcome = NewMessage {

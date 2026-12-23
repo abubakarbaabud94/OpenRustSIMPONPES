@@ -67,7 +67,9 @@
   <label><input type="checkbox" name="is_primary" value="1"{% if fields.is_primary.is_some() %} checked{% endif %}>Jadikan kontak utama</label>
   {% endif %}
   {% if let Some(status) = status %}
-  <input type="hidden" name="consent_shown" value="1">
+  <input type="hidden" name="opt_in_shown" value="{% if fields.opt_in_shown.as_deref() == Some("1") %}1{% else %}0{% endif %}">
+  <input type="hidden" name="opt_in_method_shown" value="{{ fields.opt_in_method_shown }}">
+  <input type="hidden" name="wa_number_shown" value="{{ fields.wa_number_shown.as_deref().unwrap_or("") }}">
   <p>Status WhatsApp: <strong>{{ status }}</strong></p>
   <label><input type="checkbox" name="opt_in" value="1"{% if fields.opt_in.is_some() %} checked{% endif %}>Wali sudah setuju menerima pesan WhatsApp</label>
   <label>Cara persetujuan

@@ -13,6 +13,7 @@ use serde_json::json;
 use sqlx::{AssertSqlSafe, SqliteConnection, SqlitePool};
 use time::OffsetDateTime;
 
+use crate::wa::outbox;
 use crate::{audit, db};
 
 const ENTITY: &str = "guardian";
@@ -47,6 +48,9 @@ pub fn wa_status_label(status: &str) -> &str {
 pub enum Consent<'a> {
     /// The form did not ask.
     Unchanged,
+    /// The box and method were left as the form showed them, which says
+    /// nothing about what is stored now.
+    Kept { ticked: bool },
     /// The box is not ticked.
     Withdrawn,
     /// The box is ticked, with how the guardian agreed.
@@ -119,6 +123,10 @@ pub enum ChangeError {
     MethodTooLong,
     /// The stored consent ended, so it cannot simply be saved again.
     NewMethodNeeded,
+    /// The box is ticked with the method given for another number.
+    NumberChanged,
+    /// The number is no longer the one the form showed.
+    Stale,
     Internal(anyhow::Error),
 }
 
@@ -442,7 +450,7 @@ pub async fn update(
     wa_number: Option<&str>,
 ) -> Result<(), ChangeError> {
     let consent = Consent::Unchanged;
-    update_with_consent(pool, actor, id, full_name, wa_number, consent).await
+    update_with_consent(pool, actor, id, full_name, wa_number, None, consent).await
 }
 
 /// The `wa_status`, `opt_in_method` and `opt_in_at` of a guardian.
@@ -464,7 +472,10 @@ fn opt_in_after(
         stored
     };
     match consent {
-        Consent::Unchanged => Ok(current),
+        Consent::Unchanged | Consent::Kept { ticked: false } => Ok(current),
+        Consent::Kept { ticked: true } if !has_number => Err(ChangeError::NumberNeeded),
+        Consent::Kept { ticked: true } if changed => Err(ChangeError::NumberChanged),
+        Consent::Kept { ticked: true } => Ok(current),
         Consent::Withdrawn if current.0 == "terdaftar" => Ok(("belum".to_owned(), None, None)),
         Consent::Withdrawn => Ok(current),
         Consent::Given(method) => {
@@ -480,12 +491,15 @@ fn opt_in_after(
             }
             // The form carries the stored method, which is no new consent.
             let anew = stored_method.as_deref() != Some(method);
+            // Nor does it cover another number.
+            if !anew && changed {
+                return Err(ChangeError::NumberChanged);
+            }
             if !anew && was_stopped {
                 return Err(ChangeError::NewMethodNeeded);
             }
-            // Nor does it cover another number, and an opt-in that stays as it
-            // was keeps its time.
-            if !anew && (changed || current.0 == "terdaftar") {
+            // An opt-in that stays as it was keeps its time.
+            if !anew && current.0 == "terdaftar" {
                 return Ok(current);
             }
             let now = db::timestamp(OffsetDateTime::now_utc())?;
@@ -494,13 +508,16 @@ fn opt_in_after(
     }
 }
 
-/// [`update`], with the consent as the edit form gives it.
+/// [`update`], with the consent as the edit form gives it. `shown_number` is the
+/// number the form was opened with, empty for none: if another one is stored by
+/// now, nothing is saved.
 pub async fn update_with_consent(
     pool: &SqlitePool,
     actor: i64,
     id: i64,
     full_name: &str,
     wa_number: Option<&str>,
+    shown_number: Option<&str>,
     consent: Consent<'_>,
 ) -> Result<(), ChangeError> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -512,6 +529,9 @@ pub async fn update_with_consent(
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(ChangeError::NotFound)?;
+    if shown_number.is_some_and(|shown| shown != old_number.as_deref().unwrap_or_default()) {
+        return Err(ChangeError::Stale);
+    }
     let changed = old_number.as_deref() != wa_number;
     let before = status.clone();
     let (status, method, at) =
@@ -528,6 +548,9 @@ pub async fn update_with_consent(
     .bind(id)
     .execute(&mut *tx)
     .await?;
+    if let Some(old) = old_number.as_deref().filter(|_| changed) {
+        outbox::fail_replies_to_in(&mut tx, old).await?;
+    }
     let mut detail = json!({ "full_name": full_name, "wa_number": wa_number });
     if before != status {
         detail["wa_status"] = json!(status);

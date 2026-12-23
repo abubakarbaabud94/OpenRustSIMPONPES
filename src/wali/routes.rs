@@ -24,6 +24,8 @@ const NUMBER_NEEDED: &str = "Isi nomor WA dulu";
 const METHOD_NEEDED: &str = "Tulis cara persetujuan";
 const METHOD_TOO_LONG: &str = "Cara persetujuan paling banyak 100 karakter";
 const NEW_METHOD_NEEDED: &str = "Tulis cara persetujuan yang baru: wali sudah berhenti";
+const NUMBER_CHANGED: &str = "Nomor WA berubah. Tulis cara persetujuan untuk nomor baru.";
+const STALE: &str = "Data wali sudah berubah. Periksa lagi sebelum menyimpan.";
 
 /// Query values of the santri page that ask for a notice about a guardian.
 const NOTICE_KNOWN_NUMBER: &str = "nomor-terdaftar";
@@ -65,14 +67,18 @@ pub struct Fields {
     /// The checkbox is only sent when ticked.
     #[serde(default)]
     is_primary: Option<String>,
-    /// Sent by the forms that show the consent box: only for them does an
-    /// unticked box mean something.
-    #[serde(default)]
-    consent_shown: Option<String>,
     #[serde(default)]
     opt_in: Option<String>,
     #[serde(default)]
     opt_in_method: String,
+    /// The edit form as it was opened: `1` or `0` for the box, then the method
+    /// and number. Only a form that shows the box sends them.
+    #[serde(default)]
+    opt_in_shown: Option<String>,
+    #[serde(default)]
+    opt_in_method_shown: String,
+    #[serde(default)]
+    wa_number_shown: Option<String>,
 }
 
 impl Fields {
@@ -90,10 +96,38 @@ impl Fields {
     }
 
     fn consent(&self) -> Consent<'_> {
-        match (&self.consent_shown, &self.opt_in) {
-            (None, _) => Consent::Unchanged,
-            (Some(_), None) => Consent::Withdrawn,
-            (Some(_), Some(_)) => Consent::Given(&self.opt_in_method),
+        let Some(shown) = &self.opt_in_shown else {
+            return Consent::Unchanged;
+        };
+        let ticked = self.opt_in.is_some();
+        let same_method = self.opt_in_method.trim() == self.opt_in_method_shown.trim();
+        if ticked == (shown == "1") && (!ticked || same_method) {
+            Consent::Kept { ticked }
+        } else if ticked {
+            Consent::Given(&self.opt_in_method)
+        } else {
+            Consent::Withdrawn
+        }
+    }
+
+    /// The edit form of a guardian as stored.
+    fn of(guardian: Guardian) -> Fields {
+        // A consent that has ended is not offered to be saved again.
+        let registered = guardian.wa_status == "terdaftar";
+        let number = guardian.wa_number.unwrap_or_default();
+        let method = guardian
+            .opt_in_method
+            .filter(|_| registered)
+            .unwrap_or_default();
+        Fields {
+            full_name: guardian.full_name,
+            wa_number: number.clone(),
+            opt_in: registered.then(|| "1".to_owned()),
+            opt_in_method: method.clone(),
+            opt_in_shown: Some(if registered { "1" } else { "0" }.to_owned()),
+            opt_in_method_shown: method,
+            wa_number_shown: Some(number),
+            ..Fields::default()
         }
     }
 
@@ -157,6 +191,8 @@ fn message(error: ChangeError) -> Result<&'static str, AppError> {
         ChangeError::MethodNeeded => Ok(METHOD_NEEDED),
         ChangeError::MethodTooLong => Ok(METHOD_TOO_LONG),
         ChangeError::NewMethodNeeded => Ok(NEW_METHOD_NEEDED),
+        ChangeError::NumberChanged => Ok(NUMBER_CHANGED),
+        ChangeError::Stale => Ok(STALE),
         ChangeError::UnknownGuardian => Ok(UNKNOWN_GUARDIAN),
         ChangeError::NotFound => Err(AppError::NotFound),
         ChangeError::Internal(error) => Err(error.into()),
@@ -293,20 +329,10 @@ async fn edit_page(
     let guardian = wali::find(&state.pool, id)
         .await?
         .ok_or(AppError::NotFound)?;
-    // A consent that has ended is not offered to be saved again.
-    let registered = guardian.wa_status == "terdaftar";
-    let fields = Fields {
-        full_name: guardian.full_name,
-        wa_number: guardian.wa_number.unwrap_or_default(),
-        opt_in: registered.then(|| "1".to_owned()),
-        opt_in_method: guardian
-            .opt_in_method
-            .filter(|_| registered)
-            .unwrap_or_default(),
-        ..Fields::default()
-    };
+    let status = guardian.wa_status.clone();
+    let fields = Fields::of(guardian);
     let back = query.santri.parse().ok();
-    edit_form(&user, id, &guardian.wa_status, back, &fields, None)
+    edit_form(&user, id, &status, back, &fields, None)
 }
 
 async fn update(
@@ -329,6 +355,7 @@ async fn update(
                 id,
                 &full_name,
                 wa_number.as_deref(),
+                fields.wa_number_shown.as_deref(),
                 fields.consent(),
             );
             match saved.await {
@@ -337,6 +364,15 @@ async fn update(
                         Some(santri) => santri_page(santri),
                         None => Redirect::to("/santri").into_response(),
                     });
+                }
+                // What was typed is about data that is gone.
+                Err(ChangeError::Stale) => {
+                    let guardian = wali::find(&state.pool, id)
+                        .await?
+                        .ok_or(AppError::NotFound)?;
+                    let status = guardian.wa_status.clone();
+                    let fields = Fields::of(guardian);
+                    return edit_form(&user, id, &status, back, &fields, Some(STALE));
                 }
                 Err(error) => message(error)?,
             }

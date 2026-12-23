@@ -451,6 +451,51 @@ async fn close(
 struct Request {
     row: PendingRow,
     date: String,
+    /// Why it was just not approved, and the form that was sent.
+    failed: Option<(String, Approval)>,
+}
+
+impl Request {
+    fn error(&self) -> Option<&str> {
+        self.failed.as_ref().map(|(error, _)| error.as_str())
+    }
+
+    /// What was sent with the form of this guardian, or with that for a new one.
+    fn typed(&self, guardian_id: Option<i64>) -> Option<&Approval> {
+        let wanted = guardian_id.map(|id| id.to_string()).unwrap_or_default();
+        self.failed
+            .as_ref()
+            .map(|(_, form)| form)
+            .filter(|form| form.guardian_id == wanted)
+    }
+
+    fn ticked(&self, guardian_id: &i64) -> bool {
+        self.typed(Some(*guardian_id))
+            .is_some_and(|form| form.is_primary.is_some())
+    }
+
+    fn chose(&self, guardian_id: &i64, relation: &str) -> bool {
+        self.typed(Some(*guardian_id))
+            .is_some_and(|form| form.relation == relation)
+    }
+
+    fn new_tried(&self) -> bool {
+        self.typed(None).is_some()
+    }
+
+    fn new_name(&self) -> &str {
+        self.typed(None).map_or("", |form| &form.full_name)
+    }
+
+    fn new_relation(&self, relation: &str) -> bool {
+        self.typed(None)
+            .is_some_and(|form| form.relation == relation)
+    }
+
+    fn new_ticked(&self) -> bool {
+        self.typed(None)
+            .is_some_and(|form| form.is_primary.is_some())
+    }
 }
 
 #[derive(Template)]
@@ -467,7 +512,7 @@ async fn registrations_view(
     state: &AppState,
     user: &CurrentUser,
     notice: Option<&str>,
-    error: Option<&str>,
+    mut failed: Option<(i64, String, Approval)>,
 ) -> Result<Response, AppError> {
     let zone = finance_settings::zone(&state.pool).await?;
     let requests: Vec<Request> = registration::pending(&state.pool)
@@ -475,6 +520,9 @@ async fn registrations_view(
         .into_iter()
         .map(|row| Request {
             date: local_date_label(&row.created_at, zone),
+            failed: failed
+                .take_if(|(id, ..)| *id == row.id)
+                .map(|(_, error, form)| (error, form)),
             row,
         })
         .collect();
@@ -483,7 +531,8 @@ async fn registrations_view(
         requests: &requests,
         relations: &RELATIONS,
         notice,
-        error,
+        // Its request is no longer on the page.
+        error: failed.as_ref().map(|(_, error, _)| error.as_str()),
     })
 }
 
@@ -509,11 +558,13 @@ async fn registrations_page(
 }
 
 /// The forms that approve a request.
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(default)]
 struct Approval {
     /// Set by the forms for a guardian who is recorded already.
     guardian_id: String,
+    /// The number of that guardian as the page showed it.
+    nomor_tampil: String,
     full_name: String,
     relation: String,
     /// The checkbox is only sent when ticked.
@@ -535,6 +586,7 @@ impl Approval {
                 .guardian_id
                 .parse()
                 .map_err(|_| RegError::UnknownGuardian)?,
+            shown_number: Some(self.nomor_tampil).filter(|number| !number.is_empty()),
             relation: Some(self.relation).filter(|relation| !relation.is_empty()),
             primary,
         })
@@ -545,6 +597,8 @@ impl Approval {
 async fn decided(
     state: &AppState,
     user: &CurrentUser,
+    id: i64,
+    form: Approval,
     result: Result<(), RegError>,
     done: &str,
 ) -> Result<Response, AppError> {
@@ -556,7 +610,7 @@ async fn decided(
         Err(RegError::Internal(error)) => Err(error.into()),
         Err(error) => {
             let message = error.message().ok_or(AppError::NotFound)?;
-            registrations_view(state, user, None, Some(&message)).await
+            registrations_view(state, user, None, Some((id, message, form))).await
         }
     }
 }
@@ -568,11 +622,11 @@ async fn approve(
     Form(form): Form<Approval>,
 ) -> Result<Response, AppError> {
     require_wa_admin(&user)?;
-    let result = match form.choice() {
+    let result = match form.clone().choice() {
         Ok(choice) => registration::approve(&state.pool, user.id, id, choice).await,
         Err(error) => Err(error),
     };
-    decided(&state, &user, result, "disetujui").await
+    decided(&state, &user, id, form, result, "disetujui").await
 }
 
 async fn reject(
@@ -582,7 +636,8 @@ async fn reject(
 ) -> Result<Response, AppError> {
     require_wa_admin(&user)?;
     let result = registration::reject(&state.pool, user.id, id).await;
-    decided(&state, &user, result, "ditolak").await
+    let form = Approval::default();
+    decided(&state, &user, id, form, result, "ditolak").await
 }
 
 fn render(page: impl Template) -> Result<Response, AppError> {

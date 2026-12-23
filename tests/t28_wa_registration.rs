@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use axum::http::{StatusCode, header};
 use common::{TestApp, TestResponse};
+use openrustsimponpes::wa::outbox::{self, MsgKind, NewMessage};
 use openrustsimponpes::wa::registration::{self, ApproveChoice, RegError};
 use openrustsimponpes::wa::settings::{self, SettingsForm};
 use openrustsimponpes::wa::webhook;
@@ -166,12 +167,40 @@ async fn count(f: &Fixture, sql: &'static str) -> i64 {
         .unwrap()
 }
 
-fn existing(guardian_id: i64) -> ApproveChoice {
+/// The choice as the page sends it: with the number it shows for the guardian.
+fn existing(guardian_id: i64, shown_number: &str) -> ApproveChoice {
     ApproveChoice::Existing {
         guardian_id,
+        shown_number: Some(shown_number.to_owned()),
         relation: None,
         primary: false,
     }
+}
+
+/// The fields of the form for a recorded guardian.
+fn chosen(id: i64, shown_number: &str) -> [(&'static str, String); 2] {
+    [
+        ("guardian_id", id.to_string()),
+        ("nomor_tampil", shown_number.to_owned()),
+    ]
+}
+
+async fn approve_chosen(f: &Fixture, id: i64, guardian: i64, shown: &str) -> TestResponse {
+    let form = chosen(guardian, shown);
+    let form: Vec<(&str, &str)> = form.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    approve(f, id, &form).await
+}
+
+/// The part of the page about one request.
+fn block(body: &str, id: i64) -> &str {
+    let start = body
+        .find(&format!("id=\"permintaan-{id}\""))
+        .expect("the request");
+    let rest = &body[start..];
+    let end = rest[1..]
+        .find("id=\"permintaan-")
+        .map_or(rest.len(), |at| at + 1);
+    &rest[..end]
 }
 
 async fn approve(f: &Fixture, id: i64, form: &[(&str, &str)]) -> TestResponse {
@@ -228,7 +257,7 @@ async fn pending_shows_context() {
 async fn approve_existing() {
     let f = fixture().await;
     let id = register(&f, ANI, "001").await;
-    let res = approve(&f, id, &[("guardian_id", &f.ani.to_string())]).await;
+    let res = approve_chosen(&f, id, f.ani, ANI).await;
     assert_eq!(location(&res), format!("{PAGE}?hasil=disetujui"));
     let (status, number, method, at) = opt_in(&f, f.ani).await;
     assert_eq!(status, "terdaftar");
@@ -251,7 +280,7 @@ async fn approve_existing() {
 async fn approving_replaces_the_number_and_the_log_keeps_both() {
     let f = fixture().await;
     let id = register(&f, STRANGER, "001").await;
-    registration::approve(&f.app.state.pool, f.admin, id, existing(f.ani))
+    registration::approve(&f.app.state.pool, f.admin, id, existing(f.ani, ANI))
         .await
         .unwrap();
     assert_eq!(opt_in(&f, f.ani).await.1.as_deref(), Some(STRANGER));
@@ -303,11 +332,12 @@ async fn a_wali_with_a_second_child_is_linked_by_the_number() {
     assert!(page.body.contains("Hubungkan Cici"), "{}", page.body);
     assert!(!page.body.contains("name=\"baru\""));
     // The relation is needed for a new link.
-    let res = approve(&f, id, &[("guardian_id", &f.cici.to_string())]).await;
+    let res = approve_chosen(&f, id, f.cici, CICI).await;
     assert!(res.body.contains("Hubungan wajib dipilih"), "{}", res.body);
     assert_eq!(status_of(&f, id).await, "menunggu");
     let form = [
         ("guardian_id", f.cici.to_string()),
+        ("nomor_tampil", CICI.to_owned()),
         ("relation", "Wali lain".to_owned()),
     ];
     let form: Vec<(&str, &str)> = form.iter().map(|(k, v)| (*k, v.as_str())).collect();
@@ -328,7 +358,7 @@ async fn number_conflict() {
     let id = register(&f, CICI, "001").await;
     let before = opt_in(&f, f.ani).await;
     let taken = "Nomor ini sudah dipakai wali Cici";
-    let res = approve(&f, id, &[("guardian_id", &f.ani.to_string())]).await;
+    let res = approve_chosen(&f, id, f.ani, ANI).await;
     assert!(res.body.contains(taken), "{}", res.body);
     let form = [("baru", "1"), ("full_name", "Umar"), ("relation", "Ayah")];
     let res = approve(&f, id, &form).await;
@@ -344,7 +374,8 @@ async fn only_a_linked_guardian_or_the_owner_of_the_number_can_be_chosen() {
     let f = fixture().await;
     let id = register(&f, STRANGER, "001").await;
     for guardian in [f.cici, 999] {
-        let error = registration::approve(&f.app.state.pool, f.admin, id, existing(guardian))
+        let choice = existing(guardian, CICI);
+        let error = registration::approve(&f.app.state.pool, f.admin, id, choice)
             .await
             .unwrap_err();
         assert!(matches!(error, RegError::UnknownGuardian), "{error:?}");
@@ -410,7 +441,7 @@ async fn reject_sends_nothing() {
 async fn deciding_twice_changes_nothing() {
     let f = fixture().await;
     let approved = register(&f, ANI, "001").await;
-    let form = [("guardian_id", f.ani.to_string())];
+    let form = chosen(f.ani, ANI);
     let form: Vec<(&str, &str)> = form.iter().map(|(k, v)| (*k, v.as_str())).collect();
     location(&approve(&f, approved, &form).await);
     let before = opt_in(&f, f.ani).await;
@@ -431,7 +462,7 @@ async fn deciding_twice_changes_nothing() {
 
     let rejected = register(&f, STRANGER, "002").await;
     location(&reject(&f, rejected).await);
-    let error = registration::approve(&f.app.state.pool, f.admin, rejected, existing(f.cici))
+    let error = registration::approve(&f.app.state.pool, f.admin, rejected, existing(f.cici, CICI))
         .await
         .unwrap_err();
     assert!(matches!(error, RegError::Decided), "{error:?}");
@@ -484,32 +515,67 @@ async fn access() {
     assert_eq!(status_of(&f, id).await, "menunggu");
 }
 
-/// The edit form as the browser sends it.
-async fn save(
-    f: &Fixture,
+/// The value of the hidden or text field `name` of a page.
+fn field(body: &str, name: &str) -> String {
+    let start = body.find(&format!("name=\"{name}\" value=\"")).expect(name);
+    let rest = &body[start + name.len() + 15..];
+    rest[..rest.find('"').unwrap()].to_owned()
+}
+
+/// An edit form as it was opened.
+struct Opened {
     id: i64,
+    number: String,
+    ticked: &'static str,
+    method: String,
+}
+
+async fn open_form(f: &Fixture, id: i64) -> Opened {
+    let body = f.app.get(&format!("/wali/{id}/ubah")).await.body;
+    Opened {
+        id,
+        number: field(&body, "wa_number_shown"),
+        ticked: if field(&body, "opt_in_shown") == "1" {
+            "1"
+        } else {
+            "0"
+        },
+        method: field(&body, "opt_in_method_shown"),
+    }
+}
+
+/// Saves a form opened earlier, as the browser sends it.
+async fn submit(
+    f: &Fixture,
+    form: &Opened,
     number: &str,
-    method: Option<&str>,
+    ticked: bool,
     typed: &str,
 ) -> TestResponse {
-    let mut form = vec![
+    let mut fields = vec![
         ("full_name", "Ani"),
         ("wa_number", number),
-        ("consent_shown", "1"),
+        ("wa_number_shown", form.number.as_str()),
+        ("opt_in_shown", form.ticked),
+        ("opt_in_method_shown", form.method.as_str()),
         ("opt_in_method", typed),
     ];
-    if let Some(ticked) = method {
-        form.push(("opt_in", ticked));
+    if ticked {
+        fields.push(("opt_in", "1"));
     }
-    f.app.post_form(&format!("/wali/{id}/ubah"), &form).await
+    f.app
+        .post_form(&format!("/wali/{}/ubah", form.id), &fields)
+        .await
 }
 
 async fn tick(f: &Fixture, number: &str, typed: &str) -> TestResponse {
-    save(f, f.ani, number, Some("1"), typed).await
+    let form = open_form(f, f.ani).await;
+    submit(f, &form, number, true, typed).await
 }
 
 async fn untick(f: &Fixture, number: &str) -> TestResponse {
-    save(f, f.ani, number, None, "").await
+    let form = open_form(f, f.ani).await;
+    submit(f, &form, number, false, "").await
 }
 
 async fn set_status(f: &Fixture, status: &str, method: Option<&str>) {
@@ -616,8 +682,15 @@ async fn a_stopped_wali_needs_a_new_method() {
 async fn a_new_number_needs_a_new_consent() {
     let f = fixture().await;
     set_status(&f, "terdaftar", Some("formulir lama")).await;
-    // The form still carries the consent of the old number.
-    location(&tick(&f, "085711112222", "formulir lama").await);
+    let before = opt_in(&f, f.ani).await;
+    // The box is ticked with the method of the old number.
+    let res = tick(&f, "085711112222", "formulir lama").await;
+    let message = "Nomor WA berubah. Tulis cara persetujuan untuk nomor baru.";
+    assert!(res.body.contains(message), "{}", res.body);
+    assert_eq!(opt_in(&f, f.ani).await, before);
+    // Without the box the consent goes with the old number.
+    let form = open_form(&f, f.ani).await;
+    location(&submit(&f, &form, "085711112222", false, "formulir lama").await);
     assert_eq!(
         opt_in(&f, f.ani).await,
         ("belum".into(), Some("6285711112222".into()), None, None)
@@ -629,6 +702,231 @@ async fn a_new_number_needs_a_new_consent() {
         (status.as_str(), method.as_deref()),
         ("terdaftar", Some("formulir baru"))
     );
+}
+
+#[tokio::test]
+async fn a_form_opened_before_an_approval_does_not_undo_it() {
+    let f = fixture().await;
+    // Not registered yet, and then registered and stopped: both unticked.
+    let stale = open_form(&f, f.ani).await;
+    let id = register(&f, ANI, "001").await;
+    location(&approve_chosen(&f, id, f.ani, ANI).await);
+    let approved = opt_in(&f, f.ani).await;
+    location(&submit(&f, &stale, ANI, false, "").await);
+    assert_eq!(opt_in(&f, f.ani).await, approved);
+
+    // Ticked with the old method, which is left as it was.
+    set_status(&f, "terdaftar", Some("formulir lama")).await;
+    let stale = open_form(&f, f.ani).await;
+    let id = register(&f, STRANGER, "001").await;
+    registration::approve(&f.app.state.pool, f.admin, id, existing(f.ani, ANI))
+        .await
+        .unwrap();
+    let approved = opt_in(&f, f.ani).await;
+    // The approval replaced the number, which the old form would put back.
+    let res = submit(&f, &stale, ANI, true, "formulir lama").await;
+    assert!(res.body.contains("Data wali sudah berubah"), "{}", res.body);
+    assert!(
+        res.body.contains(&format!("value=\"{STRANGER}\"")),
+        "{}",
+        res.body
+    );
+    assert_eq!(opt_in(&f, f.ani).await, approved);
+
+    // With the same number, the method of the approval stays.
+    set_status(&f, "terdaftar", Some("formulir lama")).await;
+    let stale = open_form(&f, f.ani).await;
+    set_status(&f, "terdaftar", Some("WhatsApp: DAFTAR")).await;
+    let before = opt_in(&f, f.ani).await;
+    location(&submit(&f, &stale, STRANGER, true, "formulir lama").await);
+    assert_eq!(opt_in(&f, f.ani).await, before);
+}
+
+#[tokio::test]
+async fn a_stale_approval_page_is_refused() {
+    let f = fixture().await;
+    let id = register(&f, STRANGER, "001").await;
+    let page = f.app.get(PAGE).await;
+    assert!(
+        page.body
+            .contains(&format!("name=\"nomor_tampil\" value=\"{ANI}\""))
+    );
+    sqlx::query("UPDATE guardians SET wa_number = '6285700000000' WHERE id = ?")
+        .bind(f.ani)
+        .execute(&f.app.state.pool)
+        .await
+        .unwrap();
+    let res = approve_chosen(&f, id, f.ani, ANI).await;
+    let message = "Data wali sudah berubah. Periksa lagi sebelum menyetujui.";
+    assert!(block(&res.body, id).contains(message), "{}", res.body);
+    assert!(res.body.contains("6285700000000"));
+    assert_eq!(status_of(&f, id).await, "menunggu");
+    assert_eq!(opt_in(&f, f.ani).await.0, "belum");
+    // A form that does not say what it showed is stale too.
+    let res = approve(&f, id, &[("guardian_id", &f.ani.to_string())]).await;
+    assert!(res.body.contains(message), "{}", res.body);
+}
+
+#[tokio::test]
+async fn the_page_tells_what_else_the_access_covers() {
+    let f = fixture().await;
+    let budi = f.app.create_santri("003", "Budi", "L", None).await;
+    let dewi = f.app.create_santri("004", "Dewi", "P", None).await;
+    link(&f.app, budi, f.ani, true).await;
+    link(&f.app, dewi, f.cici, true).await;
+    let id = register(&f, CICI, "001").await;
+    let other = register(&f, STRANGER, "001").await;
+    let sibling = register(&f, ANI, "003").await;
+    let page = f.app.get(PAGE).await.body;
+    // Cici has the number of the first; only she can be chosen.
+    let first = block(&page, id);
+    assert!(
+        first.contains("Akses mencakup juga: Citra (002), Dewi (004)"),
+        "{first}"
+    );
+    // Ani, linked to Ahmad.
+    let second = block(&page, other);
+    assert!(
+        second.contains("Akses mencakup juga: Budi (003)"),
+        "{second}"
+    );
+    assert!(!second.contains("Ahmad (001),"), "{second}");
+    let third = block(&page, sibling);
+    assert!(
+        third.contains("Akses mencakup juga: Ahmad (001)"),
+        "{third}"
+    );
+    assert!(!third.contains("Budi (003),"), "{third}");
+}
+
+#[tokio::test]
+async fn an_error_stays_with_its_request_and_keeps_what_was_typed() {
+    let f = fixture().await;
+    let first = register(&f, STRANGER, "001").await;
+    let second = register(&f, "6281111111112", "001").await;
+    let form = [
+        ("baru", "1"),
+        ("full_name", "Pak Umar"),
+        ("is_primary", "1"),
+    ];
+    let res = approve(&f, second, &form).await;
+    let message = "Hubungan wajib dipilih";
+    assert_eq!(res.body.matches(message).count(), 1, "{}", res.body);
+    let shown = block(&res.body, second);
+    assert!(shown.contains(message), "{shown}");
+    assert!(shown.contains("value=\"Pak Umar\""), "{shown}");
+    assert!(
+        shown.contains("name=\"is_primary\" value=\"1\" checked"),
+        "{shown}"
+    );
+    assert!(shown.contains("<details open"), "{shown}");
+    assert!(!block(&res.body, first).contains("Pak Umar"));
+    let form = [("baru", "1"), ("full_name", " "), ("relation", "Ibu")];
+    let res = approve(&f, second, &form).await;
+    let shown = block(&res.body, second);
+    assert!(shown.contains("value=\"Ibu\" selected"), "{shown}");
+}
+
+#[tokio::test]
+async fn a_replaced_number_gets_no_more_replies() {
+    let f = fixture().await;
+    say(&f.app, "s", ANI, "halo").await;
+    let id = register(&f, STRANGER, "001").await;
+    let waiting = "SELECT COUNT(*) FROM wa_outbox WHERE to_number = '6281234567890' \
+                   AND status = 'menunggu'";
+    assert_eq!(count(&f, waiting).await, 1);
+    let mut conn = f.app.state.pool.acquire().await.unwrap();
+    let bill = NewMessage {
+        kind: MsgKind::Tagihan,
+        guardian_id: Some(f.ani),
+        to_number: ANI.to_owned(),
+        body: "tagihan".to_owned(),
+        params: None,
+        dedupe_key: None,
+        bill_ids: None,
+    };
+    let bill = outbox::enqueue_in(&mut conn, bill).await.unwrap().unwrap();
+    drop(conn);
+    location(&approve_chosen(&f, id, f.ani, ANI).await);
+    let replaced = "SELECT COUNT(*) FROM wa_outbox WHERE to_number = '6281234567890' \
+                    AND kind = 'balasan' AND status = 'gagal' \
+                    AND last_error = 'Nomor wali sudah diganti'";
+    assert_eq!(count(&f, replaced).await, 1);
+    // The welcome goes to the new number.
+    assert_eq!(welcomes(&f).await, 1);
+    let mut conn = f.app.state.pool.acquire().await.unwrap();
+    assert_eq!(
+        outbox::blocked_reason_in(&mut conn, bill).await.unwrap(),
+        Some("Nomor wali sudah diganti")
+    );
+    drop(conn);
+    // Nor can the failed reply be put back.
+    let pool = &f.app.state.pool;
+    assert_eq!(outbox::retry_all(pool, f.admin, false).await.unwrap(), 0);
+
+    // The edit form replaces a number too.
+    say(&f.app, "t", STRANGER, "halo").await;
+    let form = open_form(&f, f.ani).await;
+    location(&submit(&f, &form, "085711112222", false, "").await);
+    let sql = "SELECT COUNT(*) FROM wa_outbox WHERE to_number = '6281111111111' \
+               AND status = 'menunggu'";
+    assert_eq!(count(&f, sql).await, 0);
+}
+
+#[tokio::test]
+async fn a_stopped_wali_registers_again() {
+    let f = fixture().await;
+    set_status(&f, "terdaftar", Some("lama")).await;
+    say(&f.app, "b", ANI, "BERHENTI").await;
+    assert_eq!(opt_in(&f, f.ani).await.0, "berhenti");
+    let id = register(&f, ANI, "001").await;
+    location(&approve_chosen(&f, id, f.ani, ANI).await);
+    let (status, _, method, _) = opt_in(&f, f.ani).await;
+    assert_eq!(
+        (status.as_str(), method.as_deref()),
+        ("terdaftar", Some("WhatsApp: DAFTAR"))
+    );
+}
+
+#[tokio::test]
+async fn two_numbers_for_one_santri() {
+    let f = fixture().await;
+    let ayah = register(&f, STRANGER, "001").await;
+    let paman = register(&f, "6281111111112", "001").await;
+    for (id, name, relation) in [(ayah, "Umar", "Ayah"), (paman, "Zaid", "Wali lain")] {
+        let form = [("baru", "1"), ("full_name", name), ("relation", relation)];
+        location(&approve(&f, id, &form).await);
+    }
+    assert_eq!(links(&f, f.ahmad).await.len(), 3);
+    let primaries = "SELECT COUNT(*) FROM santri_guardians WHERE santri_id = 1 \
+                     AND is_primary = 1";
+    assert_eq!(count(&f, primaries).await, 1);
+    let sql = "SELECT COUNT(*) FROM guardians WHERE wa_status = 'terdaftar'";
+    assert_eq!(count(&f, sql).await, 2);
+    assert_eq!(welcomes(&f).await, 2);
+}
+
+#[tokio::test]
+async fn approving_can_make_a_linked_guardian_primary() {
+    let f = fixture().await;
+    link(&f.app, f.ahmad, f.cici, false).await;
+    let id = register(&f, CICI, "001").await;
+    let form = [
+        ("guardian_id", f.cici.to_string()),
+        ("nomor_tampil", CICI.to_owned()),
+        ("is_primary", "1".to_owned()),
+    ];
+    let form: Vec<(&str, &str)> = form.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    location(&approve(&f, id, &form).await);
+    assert_eq!(
+        links(&f, f.ahmad).await,
+        [
+            (f.ani, "Ibu".to_owned(), false),
+            (f.cici, "Ibu".to_owned(), true),
+        ]
+    );
+    let sql = "SELECT COUNT(*) FROM audit_log WHERE action = 'set_primary'";
+    assert_eq!(count(&f, sql).await, 1);
 }
 
 #[tokio::test]

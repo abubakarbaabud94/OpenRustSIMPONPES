@@ -9,7 +9,8 @@
 <ul class="items">
   {% for request in requests %}
   {% let row = &request.row %}
-  <li>
+  <li id="permintaan-{{ row.id }}">
+    {% if let Some(error) = request.error() %}<p class="error" role="alert">{{ error }}</p>{% endif %}
     <strong>{{ row.from_number }}</strong> mendaftar untuk NIS {{ row.nis }}
     <div class="muted">{{ request.date }}</div>
     {% if let Some(santri) = &row.santri %}
@@ -27,8 +28,9 @@
         {% if contact.cocok %}<span class="badge">cocok</span>{% endif %}
         <div class="muted">{{ guardian.relation }} · WA {{ guardian.wa_number.as_deref().unwrap_or("-") }} · {{ guardian.wa_status_label() }}</div>
         {% if row.owner.is_none() || contact.cocok %}
-        <form method="post" action="/wa/pendaftaran/{{ row.id }}/setujui" class="stack">
+        <form method="post" action="/wa/pendaftaran/{{ row.id }}/setujui#permintaan-{{ row.id }}" class="stack">
           <input type="hidden" name="guardian_id" value="{{ guardian.id }}">
+          <input type="hidden" name="nomor_tampil" value="{{ guardian.wa_number.as_deref().unwrap_or("") }}">
           {% if !contact.cocok %}
           {% if let Some(old) = &guardian.wa_number %}
           <p class="error">Nomor {{ guardian.full_name }} akan diganti dari {{ old }} menjadi {{ row.from_number }}</p>
@@ -37,8 +39,9 @@
           {% endif %}
           {% endif %}
           {% if !guardian.is_primary %}
-          <label><input type="checkbox" name="is_primary" value="1">Jadikan kontak utama</label>
+          <label><input type="checkbox" name="is_primary" value="1"{% if request.ticked(&guardian.id) %} checked{% endif %}>Jadikan kontak utama</label>
           {% endif %}
+          {% if !contact.others.is_empty() %}<p>Akses mencakup juga: {{ contact.others }}</p>{% endif %}
           <button type="submit">Setujui untuk {{ guardian.full_name }}</button>
         </form>
         {% endif %}
@@ -48,33 +51,35 @@
       {% endfor %}
     </ul>
     {% if let Some(owner) = row.outside_owner() %}
-    <form method="post" action="/wa/pendaftaran/{{ row.id }}/setujui" class="stack">
+    <form method="post" action="/wa/pendaftaran/{{ row.id }}/setujui#permintaan-{{ row.id }}" class="stack">
       <input type="hidden" name="guardian_id" value="{{ owner.id }}">
+      <input type="hidden" name="nomor_tampil" value="{{ row.from_number }}">
       <label>Hubungan
         <select name="relation" required>
           <option value="">Pilih</option>
-          {% for relation in relations %}<option value="{{ relation }}">{{ relation }}</option>{% endfor %}
+          {% for relation in relations %}<option value="{{ relation }}"{% if request.chose(&owner.id, relation) %} selected{% endif %}>{{ relation }}</option>{% endfor %}
         </select>
       </label>
-      <label><input type="checkbox" name="is_primary" value="1">Jadikan kontak utama</label>
+      <label><input type="checkbox" name="is_primary" value="1"{% if request.ticked(&owner.id) %} checked{% endif %}>Jadikan kontak utama</label>
+      {% if !owner.others.is_empty() %}<p>Akses mencakup juga: {{ owner.others }}</p>{% endif %}
       <button type="submit">Hubungkan {{ owner.full_name }}</button>
     </form>
     {% endif %}
     {% if row.owner.is_none() %}
-    <details>
+    <details{% if request.new_tried() %} open{% endif %}>
       <summary>Wali baru</summary>
-      <form method="post" action="/wa/pendaftaran/{{ row.id }}/setujui" class="stack">
+      <form method="post" action="/wa/pendaftaran/{{ row.id }}/setujui#permintaan-{{ row.id }}" class="stack">
         <input type="hidden" name="baru" value="1">
         <label>Nama wali
-          <input type="text" name="full_name" autocomplete="off" required>
+          <input type="text" name="full_name" value="{{ request.new_name() }}" autocomplete="off" required>
         </label>
         <label>Hubungan
           <select name="relation" required>
             <option value="">Pilih</option>
-            {% for relation in relations %}<option value="{{ relation }}">{{ relation }}</option>{% endfor %}
+            {% for relation in relations %}<option value="{{ relation }}"{% if request.new_relation(relation) %} selected{% endif %}>{{ relation }}</option>{% endfor %}
           </select>
         </label>
-        <label><input type="checkbox" name="is_primary" value="1">Jadikan kontak utama</label>
+        <label><input type="checkbox" name="is_primary" value="1"{% if request.new_ticked() %} checked{% endif %}>Jadikan kontak utama</label>
         <button type="submit">Setujui sebagai wali baru</button>
       </form>
     </details>

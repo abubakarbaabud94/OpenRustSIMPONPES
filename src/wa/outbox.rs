@@ -11,6 +11,8 @@ use crate::santri::PAGE_SIZE;
 use crate::{audit, db};
 
 const ENTITY: &str = "wa_outbox";
+/// Why a message to a number the guardian no longer has is not sent.
+const NUMBER_REPLACED: &str = "Nomor wali sudah diganti";
 
 /// What a queued message is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,6 +141,20 @@ pub async fn enqueue_in(
     Ok((result.rows_affected() == 1).then(|| result.last_insert_rowid()))
 }
 
+/// Gives up on the replies still waiting for a number that a guardian no longer
+/// has.
+pub async fn fail_replies_to_in(conn: &mut SqliteConnection, number: &str) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE wa_outbox SET status = 'gagal', last_error = ? \
+         WHERE to_number = ? AND kind = 'balasan' AND status = 'menunggu'",
+    )
+    .bind(NUMBER_REPLACED)
+    .bind(number)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 /// The guardian who gets the messages about a santri.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct Recipient {
@@ -205,15 +221,17 @@ impl Row {
     }
 
     /// Why this message must not go out any more, however it was to be sent.
-    /// Replies are never held back: they answer whoever wrote.
+    /// Replies answer whoever wrote, and are only held back once their number
+    /// has been replaced, see [`fail_replies_to_in`].
     pub fn blocked_reason(&self) -> Option<&'static str> {
         if self.kind == MsgKind::Balasan.as_str() {
-            return None;
+            let replaced = self.last_error.as_deref() == Some(NUMBER_REPLACED);
+            return replaced.then_some(NUMBER_REPLACED);
         }
         match self.wa_status.as_deref() {
             Some("berhenti") => Some("Wali sudah berhenti berlangganan"),
             Some("terdaftar") if self.wa_number.as_deref() != Some(self.to_number.as_str()) => {
-                Some("Nomor wali sudah diganti")
+                Some(NUMBER_REPLACED)
             }
             Some("terdaftar") if self.kind == MsgKind::Tagihan.as_str() && self.bill_closed => {
                 Some("Tagihan sudah lunas atau dibatalkan")
