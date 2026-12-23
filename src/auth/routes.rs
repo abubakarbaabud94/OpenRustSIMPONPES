@@ -1,16 +1,20 @@
 //! Login, logout and the home page.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::LazyLock;
 
+use anyhow::Context;
 use askama::Template;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, header};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::{Extension, Form};
+use qrcode::QrCode;
+use qrcode::render::svg;
 use serde::Deserialize;
+use sqlx::SqlitePool;
 
-use super::{CurrentUser, Role, SESSION_COOKIE, password, rate_limit, session, session_token};
+use super::{CurrentUser, SESSION_COOKIE, password, rate_limit, session, session_token};
 use crate::app::AppState;
 use crate::error::AppError;
 
@@ -25,6 +29,7 @@ static DUMMY_HASH: LazyLock<String> =
 #[derive(Template)]
 #[template(path = "login.html")]
 struct LoginPage<'a> {
+    user: Option<&'a CurrentUser>,
     username: &'a str,
     error: Option<&'a str>,
 }
@@ -32,8 +37,10 @@ struct LoginPage<'a> {
 #[derive(Template)]
 #[template(path = "home.html")]
 struct HomePage<'a> {
+    user: Option<&'a CurrentUser>,
     full_name: &'a str,
-    is_admin: bool,
+    lan_url: &'a str,
+    qr_svg: &'a str,
 }
 
 #[derive(Deserialize)]
@@ -49,6 +56,7 @@ fn render(page: impl Template) -> Result<Response, AppError> {
 
 pub async fn login_page() -> Result<Response, AppError> {
     render(LoginPage {
+        user: None,
         username: "",
         error: None,
     })
@@ -65,6 +73,7 @@ pub async fn login(
     // Before the password check, which is expensive.
     if !rate_limit::check(&state.pool, username, &ip).await? {
         return render(LoginPage {
+            user: None,
             username,
             error: Some(TOO_MANY_ATTEMPTS),
         });
@@ -89,12 +98,18 @@ pub async fn login(
     rate_limit::record(&state.pool, username, &ip, user_id.is_some()).await?;
     let Some(user_id) = user_id else {
         return render(LoginPage {
+            user: None,
             username,
             error: Some(WRONG_CREDENTIALS),
         });
     };
     session::purge_expired(&state.pool).await?;
-    let token = session::create(&state.pool, user_id).await?;
+    start_session(&state.pool, user_id).await
+}
+
+/// Logs the user in: a new session, its cookie and a redirect to the home page.
+pub async fn start_session(pool: &SqlitePool, user_id: i64) -> Result<Response, AppError> {
+    let token = session::create(pool, user_id).await?;
     // No `Secure`: the LAN is served over plain HTTP.
     // Max-Age keeps the session across browser restarts; the server still
     // enforces both of its own limits.
@@ -115,9 +130,46 @@ pub async fn logout(
     Ok(([(header::SET_COOKIE, cookie)], Redirect::to("/login")).into_response())
 }
 
-pub async fn home(user: CurrentUser) -> Result<Response, AppError> {
+pub async fn home(State(state): State<AppState>, user: CurrentUser) -> Result<Response, AppError> {
+    let lan_url = lan_url(local_ip_address::local_ip().ok(), state.port);
+    let qr_svg = qr_svg(&lan_url)?;
     render(HomePage {
+        user: Some(&user),
         full_name: &user.full_name,
-        is_admin: user.has(Role::Admin),
+        lan_url: &lan_url,
+        qr_svg: &qr_svg,
     })
+}
+
+/// The address other devices on the network can open.
+fn lan_url(ip: Option<IpAddr>, port: u16) -> String {
+    match ip {
+        Some(ip) => format!("http://{}", SocketAddr::new(ip, port)),
+        None => format!("http://localhost:{port}"),
+    }
+}
+
+/// An `<svg>` element that can be put straight into a page.
+fn qr_svg(content: &str) -> anyhow::Result<String> {
+    let document = QrCode::new(content)
+        .map_err(|error| anyhow::anyhow!("failed to make QR code: {error}"))?
+        .render::<svg::Color>()
+        .min_dimensions(200, 200)
+        .build();
+    let start = document.find("<svg").context("QR code without <svg>")?;
+    Ok(document[start..].to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lan_url_falls_back_to_localhost() {
+        let ip = "192.168.1.10".parse().unwrap();
+        assert_eq!(lan_url(Some(ip), 8080), "http://192.168.1.10:8080");
+        let ip = "fd00::1".parse().unwrap();
+        assert_eq!(lan_url(Some(ip), 9000), "http://[fd00::1]:9000");
+        assert_eq!(lan_url(None, 9000), "http://localhost:9000");
+    }
 }

@@ -8,6 +8,19 @@
   <script src="/static/htmx.min.js" defer></script>
 </head>
 <body>
+  {% if let Some(user) = user %}
+  <header class="bar">
+    <nav>
+      <a href="/">Beranda</a>
+      {% if user.is_admin() %}
+      <a href="/pengguna">Pengguna</a>
+      {% endif %}
+    </nav>
+    <form method="post" action="/logout">
+      <button type="submit">Keluar</button>
+    </form>
+  </header>
+  {% endif %}
   <main>
     {% block content %}{% endblock %}
   </main>

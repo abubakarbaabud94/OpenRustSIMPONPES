@@ -82,6 +82,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     let router = build_router(AppState {
         pool,
         data_dir: Arc::new(data_dir),
+        port,
     });
     axum::serve(
         listener,

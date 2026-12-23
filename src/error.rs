@@ -4,6 +4,8 @@ use askama::Template;
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 
+use crate::auth::CurrentUser;
+
 #[derive(Debug)]
 pub enum AppError {
     NotFound,
@@ -29,6 +31,7 @@ impl From<anyhow::Error> for AppError {
 #[derive(Template)]
 #[template(path = "error.html")]
 struct ErrorPage<'a> {
+    user: Option<&'a CurrentUser>,
     title: &'a str,
     message: &'a str,
 }
@@ -60,7 +63,12 @@ impl IntoResponse for AppError {
                 )
             }
         };
-        match (ErrorPage { title, message }).render() {
+        let page = ErrorPage {
+            user: None,
+            title,
+            message,
+        };
+        match page.render() {
             Ok(html) => (status, Html(html)).into_response(),
             Err(error) => {
                 eprintln!("failed to render error page: {error}");

@@ -1,0 +1,36 @@
+{% extends "layout.html" %}
+{% block title %}Pengaturan awal - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Pengaturan awal</h1>
+<p>Isi data pondok dan buat akun admin pertama.</p>
+{% if let Some(error) = error %}
+<p class="error" role="alert">{{ error }}</p>
+{% endif %}
+<form method="post" action="/setup" enctype="multipart/form-data" class="stack">
+  <h2>Data pondok</h2>
+  <label>Nama pondok
+    <input type="text" name="pondok_name" value="{{ form.pondok_name }}" required>
+  </label>
+  <label>Alamat
+    <textarea name="address" rows="3">{{ form.address }}</textarea>
+  </label>
+  <h2>Akun admin</h2>
+  <label>Nama lengkap
+    <input type="text" name="full_name" value="{{ form.full_name }}" autocomplete="name" required>
+  </label>
+  <label>Username
+    <input type="text" name="username" value="{{ form.username }}" autocomplete="username" autocapitalize="none" required>
+  </label>
+  <label>Password (minimal 8 karakter)
+    <input type="password" name="password" autocomplete="new-password" minlength="8" required>
+  </label>
+  <label>Ulangi password
+    <input type="password" name="password_confirm" autocomplete="new-password" minlength="8" required>
+  </label>
+  <!-- Keep last: the server reports a too large upload after reading the other fields. -->
+  <label>Logo pondok (boleh dikosongkan; PNG atau JPG, maksimal 1 MB)
+    <input type="file" name="logo" accept="image/png,image/jpeg">
+  </label>
+  <button type="submit">Simpan</button>
+</form>
+{% endblock %}

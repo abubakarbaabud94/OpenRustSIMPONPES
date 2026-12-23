@@ -3,6 +3,8 @@
 use std::sync::Arc;
 
 use axum::Router;
+use axum::extract::DefaultBodyLimit;
+use axum::middleware;
 use axum::routing::{get, post};
 use sqlx::SqlitePool;
 
@@ -10,11 +12,14 @@ use crate::assets;
 use crate::auth::routes as auth_routes;
 use crate::config::DataDir;
 use crate::error::AppError;
+use crate::setup::routes as setup_routes;
 
 #[derive(Clone)]
 pub struct AppState {
     pub pool: SqlitePool,
     pub data_dir: Arc<DataDir>,
+    /// The port the server listens on, for the address shown to users.
+    pub port: u16,
 }
 
 pub fn build_router(state: AppState) -> Router {
@@ -25,9 +30,20 @@ pub fn build_router(state: AppState) -> Router {
             get(auth_routes::login_page).post(auth_routes::login),
         )
         .route("/logout", post(auth_routes::logout))
+        .route(
+            "/setup",
+            get(setup_routes::setup_page)
+                .post(setup_routes::submit)
+                .layer(DefaultBodyLimit::max(setup_routes::MAX_BODY_BYTES)),
+        )
         .route("/health", get(health))
         .route("/static/{*path}", get(assets::serve))
         .fallback(not_found)
+        // After the fallback, so that unknown paths are covered too.
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            setup_routes::require_setup,
+        ))
         .with_state(state)
 }
 

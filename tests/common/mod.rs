@@ -33,7 +33,21 @@ pub struct TestApp {
 }
 
 impl TestApp {
+    /// An installation on which the setup wizard has been completed.
     pub async fn new() -> Self {
+        let app = Self::new_fresh().await;
+        sqlx::query(
+            "INSERT INTO pondok_profile(id, name, created_at) \
+             VALUES (1, 'Pondok Uji', strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))",
+        )
+        .execute(&app.state.pool)
+        .await
+        .expect("insert pondok profile");
+        app
+    }
+
+    /// An installation that has not been set up yet.
+    pub async fn new_fresh() -> Self {
         let tmp = tempfile::tempdir().expect("temp dir");
         let data_dir = DataDir::new(tmp.path().join("data"));
         data_dir.ensure().expect("data dir");
@@ -42,6 +56,7 @@ impl TestApp {
         let state = AppState {
             pool,
             data_dir: Arc::new(data_dir),
+            port: config::DEFAULT_PORT,
         };
         Self {
             router: build_router(state.clone()),
@@ -63,6 +78,45 @@ impl TestApp {
             .body(Body::from(
                 serde_urlencoded::to_string(fields).expect("form"),
             ))
+            .expect("request");
+        self.send(req).await
+    }
+
+    /// Posts `multipart/form-data`. `file` is (field, filename, content).
+    pub async fn post_multipart(
+        &self,
+        path: &str,
+        fields: &[(&str, &str)],
+        file: Option<(&str, &str, &[u8])>,
+    ) -> TestResponse {
+        const BOUNDARY: &str = "test-boundary-7d1f";
+        let mut body = Vec::new();
+        for (name, value) in fields {
+            body.extend_from_slice(
+                format!(
+                    "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+                )
+                .as_bytes(),
+            );
+        }
+        if let Some((name, filename, content)) = file {
+            body.extend_from_slice(
+                format!(
+                    "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{name}\"; \
+                     filename=\"{filename}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+                )
+                .as_bytes(),
+            );
+            body.extend_from_slice(content);
+            body.extend_from_slice(b"\r\n");
+        }
+        body.extend_from_slice(format!("--{BOUNDARY}--\r\n").as_bytes());
+        let req = Request::post(path)
+            .header(
+                header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={BOUNDARY}"),
+            )
+            .body(Body::from(body))
             .expect("request");
         self.send(req).await
     }

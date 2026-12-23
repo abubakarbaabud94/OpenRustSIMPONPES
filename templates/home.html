@@ -3,14 +3,8 @@
 {% block content %}
 <h1>Beranda</h1>
 <p>Assalamu'alaikum, {{ full_name }}.</p>
-{% if is_admin %}
-<nav>
-  <ul>
-    <li><a href="/pengguna">Pengguna</a></li>
-  </ul>
-</nav>
-{% endif %}
-<form method="post" action="/logout" class="stack">
-  <button type="submit">Keluar</button>
-</form>
+<h2>Buka dari HP</h2>
+<p>Sambungkan HP ke jaringan Wi-Fi yang sama, lalu pindai kode QR ini atau ketik alamatnya.</p>
+<p><a href="{{ lan_url }}">{{ lan_url }}</a></p>
+<div class="qr">{{ qr_svg|safe }}</div>
 {% endblock %}

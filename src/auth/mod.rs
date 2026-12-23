@@ -59,6 +59,11 @@ impl CurrentUser {
     pub fn has(&self, role: Role) -> bool {
         self.roles.contains(&role)
     }
+
+    /// For templates.
+    pub fn is_admin(&self) -> bool {
+        self.has(Role::Admin)
+    }
 }
 
 /// Fails with `Forbidden` unless the user has at least one of the roles.
