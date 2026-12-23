@@ -17,6 +17,7 @@ use crate::santri::routes as santri_routes;
 use crate::setup::code::SetupCode;
 use crate::setup::routes as setup_routes;
 use crate::users::routes as user_routes;
+use crate::wali::routes as wali_routes;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -59,6 +60,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/pengguna/{id}/aktifkan", post(user_routes::activate))
         .merge(master_routes::router())
         .merge(santri_routes::router())
+        .merge(wali_routes::router())
         .route("/health", get(health))
         .route("/static/{*path}", get(assets::serve))
         .fallback(not_found)

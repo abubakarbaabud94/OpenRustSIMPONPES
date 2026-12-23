@@ -17,9 +17,39 @@
   <dt>Status</dt><dd>{{ santri.status }}</dd>
   <dt>Tanggal masuk</dt><dd>{{ santri.entry_date.as_deref().unwrap_or("-") }}</dd>
 </dl>
-{# Task 8: the guardians (wali) of this santri are listed and managed here. #}
 <section id="wali">
   <h2>Wali</h2>
-  <p class="muted">Belum ada data wali.</p>
+  {% if let Some(notice) = notice %}
+  <p role="status"><strong>{{ notice }}</strong></p>
+  {% endif %}
+  {% if can_edit %}
+  <p><a href="/santri/{{ santri.id }}/wali/baru">Tambah wali</a></p>
+  {% endif %}
+  <ul class="items">
+    {% for guardian in guardians %}
+    <li>
+      <strong>{{ guardian.full_name }}</strong>
+      {% if guardian.is_primary %}<span class="muted">(Kontak utama)</span>{% endif %}
+      <div class="muted">{{ guardian.relation }} · WA {{ guardian.wa_number.as_deref().unwrap_or("-") }}</div>
+      {% if can_edit %}
+      <p><a href="/wali/{{ guardian.id }}/ubah?santri={{ santri.id }}">Ubah wali</a></p>
+      {% if !guardian.is_primary %}
+      <form method="post" action="/santri/{{ santri.id }}/wali/{{ guardian.id }}/utama" class="stack">
+        <button type="submit">Jadikan kontak utama</button>
+      </form>
+      {% endif %}
+      <details>
+        <summary>Lepas wali</summary>
+        <form method="post" action="/santri/{{ santri.id }}/wali/{{ guardian.id }}/lepas" class="stack">
+          <p>{{ guardian.full_name }} tidak lagi menjadi wali santri ini.</p>
+          <button type="submit" class="danger">Ya, lepas</button>
+        </form>
+      </details>
+      {% endif %}
+    </li>
+    {% else %}
+    <li class="muted">Belum ada data wali.</li>
+    {% endfor %}
+  </ul>
 </section>
 {% endblock %}

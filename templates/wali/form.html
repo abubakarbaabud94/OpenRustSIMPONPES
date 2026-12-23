@@ -1,0 +1,71 @@
+{% extends "layout.html" %}
+{% block title %}{% if id.is_some() %}Ubah{% else %}Tambah{% endif %} wali - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>{% if id.is_some() %}Ubah{% else %}Tambah{% endif %} wali</h1>
+{% if let Some(santri) = santri %}
+<p><a href="/santri/{{ santri.id }}">Kembali ke data {{ santri.full_name }}</a></p>
+{% else if let Some(back) = back %}
+<p><a href="/santri/{{ back }}">Kembali ke data santri</a></p>
+{% else %}
+<p><a href="/santri">Kembali ke daftar santri</a></p>
+{% endif %}
+{% if let Some(error) = error %}
+<p class="error" role="alert">{{ error }}</p>
+{% endif %}
+{% if let Some(santri) = santri %}
+<h2>Pilih wali yang sudah ada</h2>
+<p class="muted">Untuk kakak atau adik santri lain, cari walinya di sini.</p>
+<form method="get" action="/santri/{{ santri.id }}/wali/baru" class="stack">
+  <label>Nomor WA atau nama wali
+    <input type="search" name="cari" value="{{ q }}" autocomplete="off" required>
+  </label>
+  <button type="submit">Cari wali</button>
+</form>
+{% if !q.is_empty() %}
+<ul class="items">
+  {% for guardian in found %}
+  <li>
+    <strong>{{ guardian.full_name }}</strong>
+    <div class="muted">{{ guardian.wa_number.as_deref().unwrap_or("Tanpa nomor WA") }}</div>
+    <form method="post" action="/santri/{{ santri.id }}/wali/baru" class="stack">
+      <input type="hidden" name="guardian_id" value="{{ guardian.id }}">
+      <label>Hubungan
+        <select name="relation" required>
+          <option value="">Pilih</option>
+          {% for relation in relations %}
+          <option value="{{ relation }}">{{ relation }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label><input type="checkbox" name="is_primary" value="1">Jadikan kontak utama</label>
+      <button type="submit">Hubungkan</button>
+    </form>
+  </li>
+  {% else %}
+  <li class="muted">Tidak ada wali yang cocok.</li>
+  {% endfor %}
+</ul>
+{% endif %}
+<h2>Wali baru</h2>
+{% endif %}
+<form method="post" action="{% if let Some(santri) = santri %}/santri/{{ santri.id }}/wali/baru{% else if let Some(id) = id %}/wali/{{ id }}/ubah{% if let Some(back) = back %}?santri={{ back }}{% endif %}{% endif %}" class="stack">
+  <label>Nama wali
+    <input type="text" name="full_name" value="{{ fields.full_name }}" autocomplete="off" required>
+  </label>
+  <label>Nomor WA (boleh kosong)
+    <input type="tel" name="wa_number" value="{{ fields.wa_number }}" autocomplete="off">
+  </label>
+  {% if santri.is_some() %}
+  <label>Hubungan
+    <select name="relation" required>
+      <option value="">Pilih</option>
+      {% for relation in relations %}
+      <option value="{{ relation }}"{% if fields.relation == *relation %} selected{% endif %}>{{ relation }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label><input type="checkbox" name="is_primary" value="1"{% if fields.is_primary.is_some() %} checked{% endif %}>Jadikan kontak utama</label>
+  {% endif %}
+  <button type="submit">Simpan</button>
+</form>
+{% endblock %}

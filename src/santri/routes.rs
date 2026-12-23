@@ -13,7 +13,7 @@ use super::{ChangeError, Input, PAGE_SIZE, STATUSES, Santri, SantriFilter};
 use crate::app::AppState;
 use crate::auth::{self, CurrentUser, Role};
 use crate::error::AppError;
-use crate::{db, master, santri};
+use crate::{db, master, santri, wali};
 
 const NIS_REQUIRED: &str = "NIS wajib diisi";
 const NIS_TAKEN: &str = "NIS sudah dipakai";
@@ -94,7 +94,18 @@ struct FormPage<'a> {
 struct DetailPage<'a> {
     user: Option<&'a CurrentUser>,
     santri: &'a Santri,
+    guardians: &'a [wali::Linked],
+    notice: Option<String>,
     can_edit: bool,
+}
+
+/// Asks for a notice about one of the guardians, after adding them.
+#[derive(Default, Deserialize)]
+pub struct DetailQuery {
+    #[serde(default)]
+    pemberitahuan: String,
+    #[serde(default)]
+    wali: String,
 }
 
 /// The filter as sent by the browser: all text, empty meaning "any".
@@ -331,15 +342,24 @@ async fn detail(
     State(state): State<AppState>,
     user: CurrentUser,
     Path(id): Path<i64>,
+    Query(query): Query<DetailQuery>,
 ) -> Result<Response, AppError> {
     auth::require(&user, &ANY_ROLE)?;
     let santri = find(&state, id).await?;
     if !santri::visible_to(&state.pool, &user, id).await? {
         return Err(AppError::Forbidden);
     }
+    let guardians = wali::list_for(&state.pool, id).await?;
+    // The name is looked up, so that the address cannot put words on the page.
+    let notice = guardians
+        .iter()
+        .find(|guardian| query.wali.parse() == Ok(guardian.id))
+        .and_then(|guardian| wali::routes::notice(&query.pemberitahuan, &guardian.full_name));
     render(DetailPage {
         user: Some(&user),
         santri: &santri,
+        guardians: &guardians,
+        notice,
         can_edit: user.has(Role::Admin),
     })
 }

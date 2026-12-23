@@ -11,3 +11,4 @@ pub mod master;
 pub mod santri;
 pub mod setup;
 pub mod users;
+pub mod wali;
