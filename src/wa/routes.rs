@@ -1,22 +1,38 @@
-//! The pages under `/wa`, for admins only.
+//! The pages under `/wa`, for admins, except that the treasurer may send the
+//! messages about money by hand.
 
 use askama::Template;
-use axum::extract::State;
+use axum::extract::{Path, Query, State};
 use axum::response::{Html, IntoResponse, Redirect, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Form, Router};
+use serde::Deserialize;
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 
-use super::require_wa_admin;
-use super::settings::{self, RekapFrequency, SettingsError, SettingsForm};
+use super::outbox::{self, MsgKind, Row, Status};
+use super::settings::{self, Mode, RekapFrequency, SettingsError, SettingsForm};
 use super::template::Kind;
+use super::{notify, require_wa_admin};
 use crate::app::AppState;
 use crate::auth::CurrentUser;
 use crate::error::AppError;
+use crate::finance::{clock, date_label, require_finance, settings as finance_settings};
+use crate::santri::{self, PAGE_SIZE};
 
 const SETTINGS_PATH: &str = "/wa/pengaturan";
+const SEND_PATH: &str = "/wa/kirim";
+/// The most characters of a message shown in a list.
+const SNIPPET_CHARS: usize = 120;
 
 pub fn router() -> Router<AppState> {
-    Router::new().route(SETTINGS_PATH, get(settings_page).post(save_settings))
+    Router::new()
+        .route(SETTINGS_PATH, get(settings_page).post(save_settings))
+        .route(SEND_PATH, get(send_page))
+        .route("/wa/kirim/{id}/sudah", post(mark_sent))
+        .route("/wa/kirim/{id}/ulang", post(try_again))
+        .route("/wa/antrean", get(queue_page))
+        .route("/keuangan/santri/{id}/kirim-tagihan", post(remind))
 }
 
 /// The fields of one message on the settings page.
@@ -108,4 +124,213 @@ async fn save_settings(
         Err(error) => error.message(),
     };
     page(&state, &user, &fields, error).await
+}
+
+/// A queued message as the lists show it.
+struct Line {
+    row: Row,
+    name: String,
+    date: String,
+    snippet: String,
+    /// Opens WhatsApp with the text filled in.
+    link: String,
+}
+
+/// Every byte but the unreserved ones written as `%XX`; a space is not `+`,
+/// which WhatsApp would show as it is.
+fn percent_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn line(row: Row, zone: clock::Zone) -> Line {
+    let date = OffsetDateTime::parse(&row.created_at, &Rfc3339).map_or_else(
+        |_| row.created_at.clone(),
+        |time| date_label(&clock::local_date_of(time, zone).to_string()),
+    );
+    let mut snippet: String = row.body.chars().take(SNIPPET_CHARS).collect();
+    if snippet.len() < row.body.len() {
+        snippet.push('…');
+    }
+    Line {
+        name: row
+            .guardian_name
+            .clone()
+            .unwrap_or_else(|| "Tanpa nama".to_owned()),
+        date,
+        snippet,
+        link: format!(
+            "https://wa.me/{}?text={}",
+            percent_encode(&row.to_number),
+            percent_encode(&row.body)
+        ),
+        row,
+    }
+}
+
+async fn lines(state: &AppState, rows: Vec<Row>) -> Result<Vec<Line>, AppError> {
+    let zone = finance_settings::zone(&state.pool).await?;
+    Ok(rows.into_iter().map(|row| line(row, zone)).collect())
+}
+
+fn pages(total: u64) -> u64 {
+    total.div_ceil(u64::from(PAGE_SIZE)).max(1)
+}
+
+/// The page asked for, counted from 1; nonsense means the first.
+fn page_number(typed: &str) -> u32 {
+    typed.parse().unwrap_or(1).max(1)
+}
+
+#[derive(Default, Deserialize)]
+struct ListQuery {
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    page: String,
+}
+
+#[derive(Template)]
+#[template(path = "wa/kirim.html")]
+struct SendPage<'a> {
+    user: Option<&'a CurrentUser>,
+    admin: bool,
+    /// In API mode only failed messages are listed here.
+    api: bool,
+    rows: &'a [Line],
+    total: u64,
+    page: u32,
+    pages: u64,
+    /// Whether there is a next page.
+    more: bool,
+}
+
+async fn send_page(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Query(query): Query<ListQuery>,
+) -> Result<Response, AppError> {
+    require_finance(&user)?;
+    let api = settings::mode(&state.pool).await? == Mode::Api;
+    let status = if api { Status::Gagal } else { Status::Menunggu };
+    let page = page_number(&query.page);
+    let (rows, total) = outbox::to_send(&state.pool, status, !user.is_admin(), page).await?;
+    let rows = lines(&state, rows).await?;
+    render(SendPage {
+        user: Some(&user),
+        admin: user.is_admin(),
+        api,
+        rows: &rows,
+        total,
+        page,
+        pages: pages(total),
+        more: u64::from(page) < pages(total),
+    })
+}
+
+#[derive(Template)]
+#[template(path = "wa/antrean.html")]
+struct QueuePage<'a> {
+    user: Option<&'a CurrentUser>,
+    statuses: &'a [Status],
+    /// `None` for every status.
+    status: Option<Status>,
+    rows: &'a [Line],
+    total: u64,
+    page: u32,
+    pages: u64,
+    /// Whether there is a next page.
+    more: bool,
+}
+
+async fn queue_page(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Query(query): Query<ListQuery>,
+) -> Result<Response, AppError> {
+    require_wa_admin(&user)?;
+    let status = Status::parse(&query.status);
+    let page = page_number(&query.page);
+    let (rows, total) = outbox::list(&state.pool, status.map(Status::as_str), page).await?;
+    let rows = lines(&state, rows).await?;
+    render(QueuePage {
+        user: Some(&user),
+        statuses: &Status::ALL,
+        status,
+        rows: &rows,
+        total,
+        page,
+        pages: pages(total),
+        more: u64::from(page) < pages(total),
+    })
+}
+
+fn render(page: impl Template) -> Result<Response, AppError> {
+    let html = page.render().map_err(anyhow::Error::from)?;
+    Ok(Html(html).into_response())
+}
+
+/// Refuses those who may not act on this message.
+async fn may_act(state: &AppState, user: &CurrentUser, id: i64) -> Result<(), AppError> {
+    require_finance(user)?;
+    let kind: MsgKind = outbox::kind_of(&state.pool, id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    if !kind.is_finance() {
+        require_wa_admin(user)?;
+    }
+    Ok(())
+}
+
+/// Back to the page of the list that the button was on.
+fn back(query: &ListQuery) -> Response {
+    let page = page_number(&query.page);
+    Redirect::to(&format!("{SEND_PATH}?page={page}")).into_response()
+}
+
+async fn mark_sent(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<i64>,
+    Query(query): Query<ListQuery>,
+) -> Result<Response, AppError> {
+    may_act(&state, &user, id).await?;
+    outbox::mark_manual(&state.pool, user.id, id).await?;
+    Ok(back(&query))
+}
+
+async fn try_again(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<i64>,
+    Query(query): Query<ListQuery>,
+) -> Result<Response, AppError> {
+    may_act(&state, &user, id).await?;
+    outbox::retry(&state.pool, user.id, id).await?;
+    Ok(back(&query))
+}
+
+/// The button on the santri's page.
+async fn remind(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<i64>,
+) -> Result<Response, AppError> {
+    require_finance(&user)?;
+    santri::find(&state.pool, id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let code = if notify::bills_reminder(&state.pool, user.id, id).await? {
+        "antre"
+    } else {
+        "tanpa-wali"
+    };
+    Ok(Redirect::to(&format!("/santri/{id}?tagihan={code}#keuangan")).into_response())
 }

@@ -62,6 +62,14 @@
 {% if let Some(finance) = finance %}
 <section id="keuangan">
   <h2>Keuangan</h2>
+  {% if let Some(reminder) = reminder %}
+  <p role="status"><strong>{{ reminder }}</strong></p>
+  {% endif %}
+  {% if finance.owes %}
+  <form method="post" action="/keuangan/santri/{{ santri.id }}/kirim-tagihan" class="stack">
+    <button type="submit">Kirim pesan tagihan ke wali</button>
+  </form>
+  {% endif %}
   <p><a href="/santri/{{ santri.id }}/keuangan.csv">Unduh CSV</a></p>
   <h3>Tagihan</h3>
   <ul class="items">

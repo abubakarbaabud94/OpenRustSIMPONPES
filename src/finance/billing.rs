@@ -10,7 +10,7 @@ use time::Date;
 use super::bills::{self, BillSource, CodeAllocator, CreateOutcome, NewBill, Refused};
 use super::fees::{self, FeeType, Recurrence, applies_to};
 use super::{clock, settings};
-use crate::audit;
+use crate::{audit, wa::notify};
 
 /// The longest typed bill title, in characters.
 const MAX_TITLE_CHARS: usize = 100;
@@ -163,6 +163,7 @@ pub async fn generate_for(
 
     let mut report = GenerateReport::default();
     let mut codes = CodeAllocator::load(&mut tx).await?;
+    let mut created = Vec::new();
     for (santri_id, gender, class_id) in santri {
         if !single && !applies_to(&fee, &gender, class_id) {
             report.skipped_scope += 1;
@@ -178,7 +179,10 @@ pub async fn generate_for(
             reissue_cancelled: single,
         };
         match bills::create_with_codes_in(&mut tx, Some(actor), new, &mut codes).await? {
-            CreateOutcome::Created(_) => report.created += 1,
+            CreateOutcome::Created(id) => {
+                report.created += 1;
+                created.push(id);
+            }
             CreateOutcome::AlreadyExists => report.existing += 1,
             CreateOutcome::Exempt => report.exempt += 1,
         }
@@ -200,6 +204,7 @@ pub async fn generate_for(
         "skipped_scope": report.skipped_scope,
     });
     audit::log(&mut *tx, Some(actor), "generate", "bill", None, detail).await?;
+    notify::bills_created_in(&mut tx, &created).await?;
     tx.commit().await?;
     Ok(report)
 }
@@ -337,6 +342,7 @@ async fn generate_monthly(
 
     let mut report = GenerateReport::default();
     let mut codes = CodeAllocator::load(&mut tx).await?;
+    let mut created = Vec::new();
     for fee_id in fee_ids {
         let fee = fees::find_in(&mut tx, fee_id)
             .await?
@@ -357,7 +363,10 @@ async fn generate_monthly(
                 reissue_cancelled: false,
             };
             match bills::create_with_codes_in(&mut tx, actor, new, &mut codes).await? {
-                CreateOutcome::Created(_) => report.created += 1,
+                CreateOutcome::Created(id) => {
+                    report.created += 1;
+                    created.push(id);
+                }
                 CreateOutcome::AlreadyExists => report.existing += 1,
                 CreateOutcome::Exempt => report.exempt += 1,
             }
@@ -381,6 +390,7 @@ async fn generate_monthly(
         "skipped_scope": report.skipped_scope,
     });
     audit::log(&mut *tx, actor, "generate", "bill", None, detail).await?;
+    notify::bills_created_in(&mut tx, &created).await?;
     tx.commit().await?;
     Ok(report)
 }

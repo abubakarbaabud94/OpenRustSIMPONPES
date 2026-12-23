@@ -43,7 +43,12 @@ pub async fn set_in(conn: &mut SqliteConnection, key: &str, value: &str) -> anyh
 
 /// The pondok's time zone; WIB when not set or invalid.
 pub async fn zone(pool: &SqlitePool) -> anyhow::Result<Zone> {
-    Ok(get(pool, "zone")
+    zone_in(&mut *pool.acquire().await?).await
+}
+
+/// [`zone`] on a connection, so that it can be part of a transaction.
+pub async fn zone_in(conn: &mut SqliteConnection) -> anyhow::Result<Zone> {
+    Ok(get_in(conn, "zone")
         .await?
         .and_then(|value| value.parse().ok())
         .unwrap_or(Zone::Wib))
@@ -160,6 +165,18 @@ pub async fn list_accounts(
     )
     .bind(only_active)
     .fetch_all(pool)
+    .await?)
+}
+
+/// The active account added first, the one that messages name.
+pub async fn first_active_account_in(
+    conn: &mut SqliteConnection,
+) -> anyhow::Result<Option<BankAccount>> {
+    Ok(sqlx::query_as(
+        "SELECT id, bank_name, account_number, account_holder, active FROM bank_accounts \
+         WHERE active = 1 ORDER BY id LIMIT 1",
+    )
+    .fetch_optional(conn)
     .await?)
 }
 

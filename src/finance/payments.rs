@@ -7,7 +7,7 @@ use time::{Date, OffsetDateTime};
 
 use super::bills::{self, BillStatus, Refused};
 use super::money;
-use crate::{audit, db};
+use crate::{audit, db, wa::notify};
 
 const ENTITY: &str = "payment";
 /// The longest reason of a cancellation, in characters.
@@ -183,7 +183,8 @@ pub async fn record_in(
         "method": new.method.as_str(),
         "receipt_no": receipt_no,
     });
-    audit::log(conn, Some(actor), "create", ENTITY, Some(id), detail).await?;
+    audit::log(&mut *conn, Some(actor), "create", ENTITY, Some(id), detail).await?;
+    notify::payment_recorded_in(conn, id).await?;
     Ok(id)
 }
 

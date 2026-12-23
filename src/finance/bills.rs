@@ -572,13 +572,34 @@ pub async fn list(pool: &SqlitePool, filter: &BillFilter) -> anyhow::Result<(Vec
 
 /// The bills a santri still has to pay, oldest first.
 pub async fn open_for_santri(pool: &SqlitePool, santri_id: i64) -> anyhow::Result<Vec<Bill>> {
+    open_for_santri_in(&mut *pool.acquire().await?, santri_id).await
+}
+
+/// [`open_for_santri`] on a connection, so that it can be part of a transaction.
+pub async fn open_for_santri_in(
+    conn: &mut SqliteConnection,
+    santri_id: i64,
+) -> anyhow::Result<Vec<Bill>> {
     let sql = format!(
         "{SELECT} WHERE b.santri_id = ? AND b.status IN ('belum','sebagian') \
          ORDER BY b.period, b.id"
     );
     let rows: Vec<BillRow> = sqlx::query_as(AssertSqlSafe(sql))
         .bind(santri_id)
-        .fetch_all(pool)
+        .fetch_all(conn)
+        .await?;
+    rows.into_iter().map(Bill::try_from).collect()
+}
+
+/// These bills, those of one santri together and then in id order.
+pub async fn by_ids_in(conn: &mut SqliteConnection, ids: &[i64]) -> anyhow::Result<Vec<Bill>> {
+    // One parameter however many ids there are.
+    let sql = format!(
+        "{SELECT} WHERE b.id IN (SELECT value FROM json_each(?)) ORDER BY b.santri_id, b.id"
+    );
+    let rows: Vec<BillRow> = sqlx::query_as(AssertSqlSafe(sql))
+        .bind(serde_json::to_string(ids)?)
+        .fetch_all(conn)
         .await?;
     rows.into_iter().map(Bill::try_from).collect()
 }

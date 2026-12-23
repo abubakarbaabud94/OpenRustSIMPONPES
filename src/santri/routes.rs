@@ -103,6 +103,8 @@ struct DetailPage<'a> {
     finance: Option<FinanceSection>,
     /// The hafalan total; `None` for those who may not see this santri's.
     hafalan: Option<String>,
+    /// What became of a payment reminder.
+    reminder: Option<&'static str>,
 }
 
 /// Asks for a notice about one of the guardians, after adding them.
@@ -112,6 +114,9 @@ pub struct DetailQuery {
     pemberitahuan: String,
     #[serde(default)]
     wali: String,
+    /// What became of a payment reminder.
+    #[serde(default)]
+    tagihan: String,
 }
 
 /// The filter as sent by the browser: all text, empty meaning "any".
@@ -380,6 +385,11 @@ async fn detail(
         can_edit: user.has(Role::Admin),
         finance,
         hafalan,
+        reminder: match query.tagihan.as_str() {
+            "antre" => Some("Pesan tagihan masuk antrean"),
+            "tanpa-wali" => Some("Wali kontak utama belum terdaftar WhatsApp"),
+            _ => None,
+        },
     })
 }
 

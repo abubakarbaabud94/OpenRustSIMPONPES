@@ -1,0 +1,41 @@
+{% extends "layout.html" %}
+{% block title %}Kirim pesan - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Kirim pesan</h1>
+<p><a href="/keuangan">Menu keuangan</a>{% if admin %} · <a href="/wa/antrean">Semua pesan</a> · <a href="/wa/pengaturan">Pengaturan WhatsApp</a>{% endif %}</p>
+{% if api %}
+<p class="muted">Pesan yang gagal terkirim otomatis. Coba lagi, atau kirim sendiri lalu tandai.</p>
+{% else %}
+<p class="muted">Tekan Buka WhatsApp, kirim pesannya, lalu tekan Sudah dikirim.</p>
+{% endif %}
+<p class="muted">{{ total }} pesan, halaman {{ page }} dari {{ pages }}</p>
+<ul class="items">
+  {% for line in rows %}
+  <li>
+    <strong>{{ line.name }}</strong> · {{ line.row.to_number }}
+    <div class="muted">{{ line.row.kind_label() }} · {{ line.date }}</div>
+    <div>{{ line.snippet }}</div>
+    {% if let Some(error) = &line.row.last_error %}<div class="error">{{ error }}</div>{% endif %}
+    {% if line.row.stopped() %}
+    <p class="error">Wali sudah berhenti berlangganan</p>
+    {% else %}
+    <p><a class="button" href="{{ line.link }}" target="_blank" rel="noopener">Buka WhatsApp</a></p>
+    {% endif %}
+    <form method="post" action="/wa/kirim/{{ line.row.id }}/sudah?page={{ page }}" class="stack">
+      <button type="submit">Sudah dikirim</button>
+    </form>
+    {% if api %}
+    <form method="post" action="/wa/kirim/{{ line.row.id }}/ulang?page={{ page }}" class="stack">
+      <button type="submit">Coba lagi</button>
+    </form>
+    {% endif %}
+  </li>
+  {% else %}
+  <li class="muted">Tidak ada pesan yang perlu dikirim.</li>
+  {% endfor %}
+</ul>
+<p class="pager">
+  {% if page > 1 %}<a href="/wa/kirim?page={{ page - 1 }}">Sebelumnya</a>{% endif %}
+  {% if more %}<a href="/wa/kirim?page={{ page + 1 }}">Berikutnya</a>{% endif %}
+</p>
+{% endblock %}

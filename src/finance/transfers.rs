@@ -15,7 +15,7 @@ use super::payments::{self, Method, NewPayment, PaymentError};
 use super::{clock, money, settings};
 use crate::app::AppState;
 use crate::santri::PAGE_SIZE;
-use crate::{audit, db};
+use crate::{audit, db, wa::notify};
 
 const ENTITY: &str = "transfer_proof";
 /// The largest photo, in bytes.
@@ -490,6 +490,7 @@ pub async fn reject(
         detail,
     )
     .await?;
+    notify::proof_rejected_in(&mut tx, proof_id).await?;
     tx.commit().await?;
     Ok(())
 }

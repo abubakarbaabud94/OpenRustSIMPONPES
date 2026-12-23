@@ -1,0 +1,29 @@
+{% extends "layout.html" %}
+{% block title %}Semua pesan - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Semua pesan</h1>
+<p><a href="/wa/kirim">Kirim pesan</a> · <a href="/wa/pengaturan">Pengaturan WhatsApp</a></p>
+<nav class="tabs" aria-label="Status pesan">
+  <a href="/wa/antrean"{% if status.is_none() %} aria-current="page"{% endif %}>Semua</a>
+  {% for one in statuses %}
+  <a href="/wa/antrean?status={{ one.as_str() }}"{% if status.as_ref() == Some(one) %} aria-current="page"{% endif %}>{{ one.label() }}</a>
+  {% endfor %}
+</nav>
+<p class="muted">{{ total }} pesan, halaman {{ page }} dari {{ pages }}</p>
+<ul class="items">
+  {% for line in rows %}
+  <li>
+    <strong>{{ line.name }}</strong> · {{ line.row.to_number }}
+    <div class="muted">{{ line.row.kind_label() }} · {{ line.date }} · {{ line.row.status_label() }}</div>
+    <div>{{ line.snippet }}</div>
+    {% if let Some(error) = &line.row.last_error %}<div class="error">{{ error }}</div>{% endif %}
+  </li>
+  {% else %}
+  <li class="muted">Tidak ada pesan.</li>
+  {% endfor %}
+</ul>
+<p class="pager">
+  {% if page > 1 %}<a href="/wa/antrean?status={% if let Some(s) = status %}{{ s.as_str() }}{% endif %}&page={{ page - 1 }}">Sebelumnya</a>{% endif %}
+  {% if more %}<a href="/wa/antrean?status={% if let Some(s) = status %}{{ s.as_str() }}{% endif %}&page={{ page + 1 }}">Berikutnya</a>{% endif %}
+</p>
+{% endblock %}

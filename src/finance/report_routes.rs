@@ -544,6 +544,8 @@ pub(crate) struct ReturnLine {
 
 /// The finance part of a santri's page.
 pub(crate) struct FinanceSection {
+    /// Whether any bill is still to be paid.
+    pub owes: bool,
     pub bills: Vec<BillLine>,
     pub payments: Vec<PaymentLine>,
     pub overpayments: Vec<ReturnLine>,
@@ -567,6 +569,7 @@ fn owed(status: BillStatus, remaining: i64) -> i64 {
 pub(crate) async fn santri_section(pool: &SqlitePool, id: i64) -> anyhow::Result<FinanceSection> {
     let (bills, payments) = reports::santri_history(pool, id).await?;
     Ok(FinanceSection {
+        owes: bills.iter().any(|bill| bill.status.is_open()),
         bills: bills
             .into_iter()
             .map(|bill| BillLine {
