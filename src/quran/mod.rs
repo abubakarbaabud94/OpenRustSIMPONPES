@@ -189,6 +189,7 @@ pub fn next_after(order: Order, end: Ayah) -> Option<Ayah> {
 }
 
 /// A valid, non-empty run of ayat in mushaf order; build it with [`range`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Range {
     pub start: Ayah,
     pub end: Ayah,

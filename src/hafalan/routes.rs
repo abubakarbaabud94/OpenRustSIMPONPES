@@ -1,27 +1,43 @@
-//! The pages under `/hafalan`. The settings pages are for admins only.
+//! The pages under `/hafalan`: the list of santri and recording setoran for
+//! admins and ustadz, the settings pages for admins only.
 
 use askama::Template;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Form, Router};
 use serde::Deserialize;
+use time::Date;
+use time::format_description::well_known::Iso8601;
 
 use super::require_hafalan;
+use super::setoran::{self, NewSetoran, Setoran, SetoranError};
 use super::settings::{self, Grade, Preset, SetoranType, SettingsError};
 use crate::app::AppState;
 use crate::auth::{self, CurrentUser, Role};
+use crate::db;
 use crate::error::AppError;
-use crate::quran::Order;
+use crate::finance::{clock, date_label, settings as app_settings};
+use crate::quran::{self, Ayah, Order, Surah};
+use crate::santri::{self, Santri};
 
 const SETTINGS_PATH: &str = "/hafalan/pengaturan";
 const BAD_PRESET: &str = "Pilih susunan jenis dari daftar";
 const BAD_ORDER: &str = "Pilih urutan hafalan dari daftar";
 const ORDERS: [Order; 2] = [Order::Maju, Order::Juz30];
+const BAD_DATE: &str = "Tanggal setoran tidak valid";
 
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/hafalan", get(home))
+        .route(
+            "/hafalan/santri/{id}/setor",
+            get(setor_page).post(submit_setoran),
+        )
+        .route("/hafalan/surah/{n}", get(surah_hint))
+        .route("/hafalan/setoran/{id}", get(detail_page))
+        .route("/hafalan/setoran/{id}/batal", post(cancel_setoran))
         .route(SETTINGS_PATH, get(settings_page))
         .route("/hafalan/pengaturan/preset", post(choose_preset))
         .route("/hafalan/pengaturan/urutan", post(save_order))
@@ -35,12 +51,6 @@ pub fn router() -> Router<AppState> {
             "/hafalan/nilai/{id}",
             get(edit_grade_page).post(update_grade),
         )
-}
-
-#[derive(Template)]
-#[template(path = "hafalan/beranda.html")]
-struct HomePage<'a> {
-    user: Option<&'a CurrentUser>,
 }
 
 #[derive(Template)]
@@ -122,13 +132,392 @@ fn form_message(error: SettingsError) -> Result<&'static str, AppError> {
     }
 }
 
-/// A placeholder until there is a list of santri here.
-async fn home(user: CurrentUser) -> Result<Response, AppError> {
+/// One santri in the list.
+struct Line {
+    santri: Santri,
+    /// The date of the latest setoran.
+    last: Option<String>,
+}
+
+struct Group {
+    name: String,
+    lines: Vec<Line>,
+}
+
+/// The setoran just recorded.
+struct Saved {
+    id: i64,
+    santri_name: String,
+    range: String,
+}
+
+#[derive(Template)]
+#[template(path = "hafalan/beranda.html", blocks = ["results"])]
+struct HomePage<'a> {
+    user: Option<&'a CurrentUser>,
+    q: &'a str,
+    groups: &'a [Group],
+    saved: Option<&'a Saved>,
+    /// Whether the setoran types have been chosen.
+    ready: bool,
+    admin: bool,
+}
+
+#[derive(Deserialize)]
+struct HomeQuery {
+    #[serde(default)]
+    q: String,
+    #[serde(default)]
+    disimpan: String,
+}
+
+/// The setoran named in the address, if the user may see it.
+async fn saved(state: &AppState, user: &CurrentUser, id: &str) -> Result<Option<Saved>, AppError> {
+    let Ok(id) = id.parse() else {
+        return Ok(None);
+    };
+    let Some(found) = setoran::find(&state.pool, id).await? else {
+        return Ok(None);
+    };
+    let visible = santri::visible_for_hafalan(&state.pool, user, found.santri_id).await?;
+    Ok(visible.then(|| Saved {
+        id,
+        range: found.range.label(),
+        santri_name: found.santri_name,
+    }))
+}
+
+async fn home(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    headers: HeaderMap,
+    Query(query): Query<HomeQuery>,
+) -> Result<Response, AppError> {
     require_hafalan(&user)?;
-    if user.is_admin() {
-        return Ok(Redirect::to(SETTINGS_PATH).into_response());
+    // When restoring its history htmx wants the whole page.
+    let partial =
+        headers.contains_key("HX-Request") && !headers.contains_key("HX-History-Restore-Request");
+    let q = query.q.trim();
+    let wanted = q.to_lowercase();
+    let mut found = santri::in_halaqahs_of(&state.pool, &user).await?;
+    for (_, members) in &mut found {
+        members.retain(|s| {
+            s.full_name.to_lowercase().contains(&wanted) || s.nis.to_lowercase().contains(&wanted)
+        });
     }
-    render(HomePage { user: Some(&user) })
+    let ids: Vec<i64> = found.iter().flat_map(|(_, m)| m).map(|s| s.id).collect();
+    let mut dates = setoran::last_dates(&state.pool, &ids).await?;
+    let groups: Vec<Group> = found
+        .into_iter()
+        .filter(|(_, members)| !members.is_empty())
+        .map(|(name, members)| Group {
+            name: name.unwrap_or_else(|| "Tanpa halaqah".to_owned()),
+            lines: members
+                .into_iter()
+                .map(|santri| Line {
+                    last: dates.remove(&santri.id).map(|date| date_label(&date)),
+                    santri,
+                })
+                .collect(),
+        })
+        .collect();
+    let saved = saved(&state, &user, &query.disimpan).await?;
+    let view = HomePage {
+        user: Some(&user),
+        q,
+        groups: &groups,
+        saved: saved.as_ref(),
+        ready: !settings::types(&state.pool, false).await?.is_empty(),
+        admin: user.is_admin(),
+    };
+    let mut response = if partial {
+        render(view.as_results())?
+    } else {
+        render(view)?
+    };
+    // Keeps the browser from showing a cached fragment as the whole page.
+    response
+        .headers_mut()
+        .insert(header::VARY, HeaderValue::from_static("HX-Request"));
+    Ok(response)
+}
+
+/// The setoran form: all text, so that nonsense gets a message on the form.
+#[derive(Default, Deserialize)]
+struct SetorFields {
+    #[serde(default)]
+    type_id: String,
+    #[serde(default)]
+    start_surah: String,
+    #[serde(default)]
+    start_ayah: String,
+    #[serde(default)]
+    end_surah: String,
+    #[serde(default)]
+    end_ayah: String,
+    #[serde(default)]
+    grade_id: String,
+    #[serde(default)]
+    note: String,
+    #[serde(default)]
+    recorded_on: String,
+    #[serde(default)]
+    form_token: String,
+}
+
+/// Text that is not a number becomes a surah or ayah that does not exist, and
+/// an ayah too large for any surah stays too large.
+fn read_ayah(surah: &str, ayah: &str) -> Ayah {
+    Ayah {
+        surah: surah.parse().unwrap_or(0),
+        ayah: ayah
+            .trim()
+            .parse::<u64>()
+            .map_or(0, |n| n.try_into().unwrap_or(u16::MAX)),
+    }
+}
+
+/// What the form asks for, checked as far as it can be without the database.
+fn read_form(santri_id: i64, fields: &SetorFields) -> Result<NewSetoran, String> {
+    // 0 is no type and no grade; `record` refuses it.
+    let type_id = fields.type_id.parse().unwrap_or(0);
+    let grade_id = fields.grade_id.parse().unwrap_or(0);
+    let range = quran::range(
+        read_ayah(&fields.start_surah, &fields.start_ayah),
+        read_ayah(&fields.end_surah, &fields.end_ayah),
+    )?;
+    let recorded_on = Some(fields.recorded_on.as_str())
+        .filter(|date| db::valid_date(date))
+        .and_then(|date| Date::parse(date, &Iso8601::DATE).ok())
+        .ok_or(BAD_DATE)?;
+    Ok(NewSetoran {
+        santri_id,
+        recorded_on,
+        type_id,
+        range,
+        grade_id,
+        note: Some(fields.note.clone()),
+        form_token: Some(fields.form_token.clone()).filter(|token| !token.is_empty()),
+    })
+}
+
+fn surah_text(surah: &Surah) -> String {
+    format!("Surah {}: {} ayat", surah.name, surah.ayat)
+}
+
+#[derive(Template)]
+#[template(path = "hafalan/setor.html")]
+struct SetorPage<'a> {
+    user: Option<&'a CurrentUser>,
+    santri: &'a Santri,
+    types: &'a [SetoranType],
+    grades: &'a [Grade],
+    surahs: &'a [Surah],
+    fields: &'a SetorFields,
+    hint: String,
+    today: String,
+    finished: bool,
+    admin: bool,
+    error: Option<&'a str>,
+}
+
+/// The santri, if the user may record for them: 404 if there is none, 403 if
+/// they are someone else's.
+async fn open_santri(state: &AppState, user: &CurrentUser, id: i64) -> Result<Santri, AppError> {
+    require_hafalan(user)?;
+    let found = santri::find(&state.pool, id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    if !santri::visible_for_hafalan(&state.pool, user, id).await? {
+        return Err(AppError::Forbidden);
+    }
+    Ok(found)
+}
+
+async fn today(state: &AppState) -> Result<Date, AppError> {
+    Ok(clock::local_today(app_settings::zone(&state.pool).await?))
+}
+
+async fn show_setor(
+    state: &AppState,
+    user: &CurrentUser,
+    santri: &Santri,
+    fields: &SetorFields,
+    finished: bool,
+    error: Option<&str>,
+) -> Result<Response, AppError> {
+    let hint = fields
+        .end_surah
+        .parse()
+        .ok()
+        .and_then(quran::surah)
+        .map(surah_text)
+        .unwrap_or_default();
+    let mut response = render(SetorPage {
+        user: Some(user),
+        santri,
+        types: &settings::types(&state.pool, false).await?,
+        grades: &settings::grades(&state.pool, false).await?,
+        surahs: quran::surahs(),
+        fields,
+        hint,
+        today: today(state).await?.to_string(),
+        finished,
+        admin: user.is_admin(),
+        error,
+    })?;
+    // With Back a cached form would return with its used token, and the next
+    // setoran typed into it would not be stored.
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
+}
+
+async fn setor_page(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<i64>,
+) -> Result<Response, AppError> {
+    let santri = open_santri(&state, &user, id).await?;
+    let suggestion = setoran::suggestion(&state.pool, id).await?;
+    let surah = suggestion.start.map(|at| at.surah.to_string());
+    let surah = surah.unwrap_or_default();
+    let fields = SetorFields {
+        type_id: suggestion
+            .type_id
+            .map_or_else(String::new, |t| t.to_string()),
+        start_surah: surah.clone(),
+        start_ayah: suggestion
+            .start
+            .map_or_else(String::new, |at| at.ayah.to_string()),
+        end_surah: surah,
+        recorded_on: today(&state).await?.to_string(),
+        form_token: format!("{:032x}", rand::random::<u128>()),
+        ..SetorFields::default()
+    };
+    show_setor(&state, &user, &santri, &fields, suggestion.finished, None).await
+}
+
+async fn submit_setoran(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<i64>,
+    Form(fields): Form<SetorFields>,
+) -> Result<Response, AppError> {
+    let santri = open_santri(&state, &user, id).await?;
+    let message = match read_form(id, &fields) {
+        Err(message) => message,
+        Ok(new) => match setoran::record(&state.pool, &user, new).await {
+            Ok(saved) => {
+                return Ok(Redirect::to(&format!("/hafalan?disimpan={saved}")).into_response());
+            }
+            Err(SetoranError::Duplicate(saved)) => {
+                let to = format!("/hafalan/setoran/{saved}?ulang=1");
+                return Ok(Redirect::to(&to).into_response());
+            }
+            Err(error) => setoran_message(error)?.to_owned(),
+        },
+    };
+    show_setor(&state, &user, &santri, &fields, false, Some(&message)).await
+}
+
+/// The message to show on the page, or the error page for anything else.
+fn setoran_message(error: SetoranError) -> Result<&'static str, AppError> {
+    match error.message() {
+        Some(message) => Ok(message),
+        None => Err(match error {
+            SetoranError::Forbidden => AppError::Forbidden,
+            SetoranError::Internal(error) => error.into(),
+            _ => AppError::NotFound,
+        }),
+    }
+}
+
+async fn surah_hint(user: CurrentUser, Path(n): Path<String>) -> Result<Response, AppError> {
+    require_hafalan(&user)?;
+    let surah = n
+        .parse()
+        .ok()
+        .and_then(quran::surah)
+        .ok_or(AppError::NotFound)?;
+    // Only embedded surah names and numbers: nothing to escape.
+    Ok(Html(surah_text(surah)).into_response())
+}
+
+#[derive(Template)]
+#[template(path = "hafalan/setoran_detail.html")]
+struct DetailPage<'a> {
+    user: Option<&'a CurrentUser>,
+    setoran: &'a Setoran,
+    range: String,
+    date: String,
+    /// The form of this setoran was sent again.
+    repeated: bool,
+    may_cancel: bool,
+    error: Option<&'a str>,
+}
+
+async fn show_detail(
+    state: &AppState,
+    user: &CurrentUser,
+    id: i64,
+    repeated: bool,
+    error: Option<&str>,
+) -> Result<Response, AppError> {
+    require_hafalan(user)?;
+    let found = setoran::find(&state.pool, id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    if !santri::visible_for_hafalan(&state.pool, user, found.santri_id).await? {
+        return Err(AppError::Forbidden);
+    }
+    render(DetailPage {
+        user: Some(user),
+        setoran: &found,
+        range: found.range.label(),
+        date: date_label(&found.recorded_on),
+        repeated,
+        may_cancel: !found.cancelled && (user.is_admin() || user.id == found.ustadz_user_id),
+        error,
+    })
+}
+
+#[derive(Deserialize)]
+struct DetailQuery {
+    #[serde(default)]
+    ulang: String,
+}
+
+async fn detail_page(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<i64>,
+    Query(query): Query<DetailQuery>,
+) -> Result<Response, AppError> {
+    show_detail(&state, &user, id, query.ulang == "1", None).await
+}
+
+#[derive(Deserialize)]
+struct CancelFields {
+    #[serde(default)]
+    reason: String,
+}
+
+async fn cancel_setoran(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<i64>,
+    Form(fields): Form<CancelFields>,
+) -> Result<Response, AppError> {
+    require_hafalan(&user)?;
+    match setoran::cancel(&state.pool, &user, id, &fields.reason).await {
+        Ok(()) => Ok(Redirect::to(&format!("/hafalan/setoran/{id}")).into_response()),
+        Err(error) => {
+            let message = setoran_message(error)?;
+            show_detail(&state, &user, id, false, Some(message)).await
+        }
+    }
 }
 
 async fn show_settings(

@@ -198,6 +198,66 @@ pub async fn visible_to(
     Ok(found > 0)
 }
 
+/// Like [`push_access`], for hafalan: admins see everyone, an ustadz the santri
+/// now in their own halaqahs. The bendahara role grants nothing here.
+fn push_hafalan_access(query: &mut QueryBuilder<Sqlite>, user: &CurrentUser) {
+    if user.has(Role::Admin) {
+        return;
+    }
+    if user.has(Role::Ustadz) {
+        query
+            .push(" AND s.halaqah_id IN (SELECT id FROM halaqahs WHERE ustadz_user_id = ")
+            .push_bind(user.id)
+            .push(")");
+    } else {
+        query.push(" AND 0");
+    }
+}
+
+pub(crate) async fn visible_for_hafalan_in(
+    conn: &mut SqliteConnection,
+    user: &CurrentUser,
+    santri_id: i64,
+) -> anyhow::Result<bool> {
+    let mut query = QueryBuilder::new("SELECT COUNT(*) FROM santri s WHERE s.id = ");
+    query.push_bind(santri_id);
+    push_hafalan_access(&mut query, user);
+    let found: i64 = query.build_query_scalar().fetch_one(conn).await?;
+    Ok(found > 0)
+}
+
+/// Whether the user may see this santri's hafalan and record setoran for them;
+/// `false` if there is no such santri. Narrower than [`visible_to`].
+pub async fn visible_for_hafalan(
+    pool: &SqlitePool,
+    user: &CurrentUser,
+    santri_id: i64,
+) -> anyhow::Result<bool> {
+    let mut conn = pool.acquire().await?;
+    visible_for_hafalan_in(&mut conn, user, santri_id).await
+}
+
+/// The active santri whose hafalan the user may see, grouped by halaqah name
+/// (`None`, listed last, for those without one) and sorted by name.
+pub async fn in_halaqahs_of(
+    pool: &SqlitePool,
+    user: &CurrentUser,
+) -> anyhow::Result<Vec<(Option<String>, Vec<Santri>)>> {
+    let mut query = QueryBuilder::new(SELECT);
+    query.push(" WHERE s.status = 'aktif'");
+    push_hafalan_access(&mut query, user);
+    query.push(" ORDER BY h.name IS NULL, h.name COLLATE NOCASE, s.full_name COLLATE NOCASE, s.id");
+    let rows: Vec<Santri> = query.build_query_as().fetch_all(pool).await?;
+    let mut groups: Vec<(Option<String>, Vec<Santri>)> = Vec::new();
+    for one in rows {
+        match groups.last_mut() {
+            Some((name, members)) if *name == one.halaqah_name => members.push(one),
+            _ => groups.push((one.halaqah_name.clone(), vec![one])),
+        }
+    }
+    Ok(groups)
+}
+
 /// Looks a santri up without regard to who asks: see [`visible_to`].
 pub async fn find(pool: &SqlitePool, id: i64) -> anyhow::Result<Option<Santri>> {
     let sql = format!("{SELECT} WHERE s.id = ?");

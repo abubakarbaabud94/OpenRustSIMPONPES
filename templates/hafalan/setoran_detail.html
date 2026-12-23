@@ -1,0 +1,37 @@
+{% extends "layout.html" %}
+{% block title %}Setoran {{ setoran.santri_name }} - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Setoran {{ setoran.santri_name }}</h1>
+{% if repeated %}
+<p class="error" role="alert"><strong>Setoran ini sudah tersimpan sebelumnya.</strong></p>
+{% endif %}
+<p class="big">{{ range }}</p>
+{% if setoran.cancelled %}
+<p class="error"><strong>DIBATALKAN</strong>{% if let Some(by) = setoran.cancelled_by_name.as_deref() %} oleh {{ by }}{% endif %}: {{ setoran.cancel_reason.as_deref().unwrap_or("-") }}</p>
+{% endif %}
+{% if let Some(error) = error %}
+<p class="error" role="alert">{{ error }}</p>
+{% endif %}
+<dl>
+  <dt>Santri</dt><dd>{{ setoran.santri_name }} (NIS {{ setoran.nis }})</dd>
+  <dt>Tanggal setoran</dt><dd>{{ date }}</dd>
+  <dt>Jenis setoran</dt><dd>{{ setoran.type_name }}</dd>
+  <dt>Nilai</dt><dd>{{ setoran.grade_name }}</dd>
+  <dt>Dicatat oleh</dt><dd>{{ setoran.ustadz_name }}</dd>
+  {% if let Some(note) = setoran.note.as_deref() %}
+  <dt>Catatan</dt><dd>{{ note }}</dd>
+  {% endif %}
+</dl>
+<p><a href="/hafalan/santri/{{ setoran.santri_id }}/setor">Setor lagi</a> · <a href="/hafalan">Daftar santri</a></p>
+{% if may_cancel %}
+<details{% if error.is_some() %} open{% endif %}>
+  <summary>Batalkan setoran</summary>
+  <form method="post" action="/hafalan/setoran/{{ setoran.id }}/batal" class="stack">
+    <label>Alasan pembatalan
+      <input type="text" name="reason" maxlength="200" autocomplete="off" required>
+    </label>
+    <button type="submit" class="danger">Ya, batalkan</button>
+  </form>
+</details>
+{% endif %}
+{% endblock %}

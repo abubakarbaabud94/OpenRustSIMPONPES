@@ -110,3 +110,8 @@ button.choice {
   text-decoration: underline;
   text-align: left;
 }
+
+/* Choices tapped with a thumb. */
+.choices label { display: flex; align-items: center; min-height: 44px; }
+.row { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; }
+.notice { padding: 0.6rem; background: #e6f4ea; border-radius: 0.25rem; }

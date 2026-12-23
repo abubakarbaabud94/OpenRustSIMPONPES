@@ -1,6 +1,7 @@
 //! Hafalan (tahfidz): setoran and their settings.
 
 pub mod routes;
+pub mod setoran;
 pub mod settings;
 
 use crate::auth::{self, CurrentUser, Role};

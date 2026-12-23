@@ -1,0 +1,63 @@
+{% extends "layout.html" %}
+{% block title %}Setor {{ santri.full_name }} - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Setor: {{ santri.full_name }}</h1>
+<p><a href="/hafalan">Kembali ke daftar santri</a></p>
+{% if let Some(error) = error %}
+<p class="error" role="alert">{{ error }}</p>
+{% endif %}
+{% if types.is_empty() %}
+{% include "hafalan/belum_diatur.html" %}
+{% else %}
+{% if finished %}
+<p class="notice">Urutan hafalan sudah selesai sampai surah terakhir</p>
+{% endif %}
+<form method="post" action="/hafalan/santri/{{ santri.id }}/setor" class="stack">
+  <input type="hidden" name="form_token" value="{{ fields.form_token }}">
+  <fieldset class="choices">
+    <legend>Jenis setoran</legend>
+    {% for item in types %}
+    <label><input type="radio" name="type_id" value="{{ item.id }}" required{% if fields.type_id == item.id.to_string() %} checked{% endif %}>{{ item.name }}</label>
+    {% endfor %}
+  </fieldset>
+  <label>Surah awal
+    <select name="start_surah" required>
+      <option value=""{% if fields.start_surah.is_empty() %} selected{% endif %}>Pilih surah</option>
+      {% for item in surahs %}
+      <option value="{{ item.number }}"{% if fields.start_surah == item.number.to_string() %} selected{% endif %}>{{ item.number }}. {{ item.name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Ayat awal
+    <input type="number" name="start_ayah" value="{{ fields.start_ayah }}" min="1" inputmode="numeric" required>
+  </label>
+  <label>Surah akhir
+    <select name="end_surah" required
+      hx-get="/hafalan/surah/" hx-trigger="change" hx-target="#surah-hint" hx-swap="innerHTML"
+      hx-on::config-request="event.detail.path += this.value">
+      <option value=""{% if fields.end_surah.is_empty() %} selected{% endif %}>Pilih surah</option>
+      {% for item in surahs %}
+      <option value="{{ item.number }}"{% if fields.end_surah == item.number.to_string() %} selected{% endif %}>{{ item.number }}. {{ item.name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Ayat akhir
+    <input type="number" name="end_ayah" value="{{ fields.end_ayah }}" min="1" inputmode="numeric" required autofocus aria-describedby="surah-hint">
+  </label>
+  <p id="surah-hint" class="muted" aria-live="polite">{{ hint }}</p>
+  <fieldset class="choices">
+    <legend>Nilai</legend>
+    {% for item in grades %}
+    <label><input type="radio" name="grade_id" value="{{ item.id }}" required{% if fields.grade_id == item.id.to_string() %} checked{% endif %}>{{ item.name }}</label>
+    {% endfor %}
+  </fieldset>
+  <label>Catatan (boleh kosong)
+    <input type="text" name="note" value="{{ fields.note }}" maxlength="200" autocomplete="off">
+  </label>
+  <label>Tanggal setoran
+    <input type="date" name="recorded_on" value="{{ fields.recorded_on }}" min="2000-01-01" max="{{ today }}" required>
+  </label>
+  <button type="submit">Simpan</button>
+</form>
+{% endif %}
+{% endblock %}

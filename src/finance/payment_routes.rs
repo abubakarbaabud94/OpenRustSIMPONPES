@@ -186,7 +186,7 @@ pub(super) fn payment_line(payment: Payment) -> PaymentLine {
 }
 
 /// `"2027-01-05"` -> `"5 Januari 2027"`. Text that is not a date is returned as is.
-pub(super) fn date_label(date: &str) -> String {
+pub(crate) fn date_label(date: &str) -> String {
     match date.rsplit_once('-') {
         Some((period, day)) if db::valid_date(date) => format!(
             "{} {}",

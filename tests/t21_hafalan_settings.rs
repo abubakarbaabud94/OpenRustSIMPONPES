@@ -333,7 +333,9 @@ async fn access() {
 
     let (app, _) = logged_in("admin").await;
     assert!(app.get("/").await.body.contains(NAV_LINK));
-    assert_redirects(&app.get("/hafalan").await, SETTINGS);
+    let home = app.get("/hafalan").await;
+    assert_eq!(home.status, StatusCode::OK);
+    assert!(home.body.contains(r#"href="/hafalan/pengaturan""#));
     let page = app.get(SETTINGS).await;
     assert_eq!(page.status, StatusCode::OK);
     assert!(page.body.contains(PICK_PRESET), "{}", page.body);

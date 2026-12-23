@@ -7,6 +7,7 @@ pub mod clock;
 pub mod fees;
 pub mod money;
 mod payment_routes;
+pub(crate) use payment_routes::date_label;
 pub mod payments;
 mod report_routes;
 pub mod reports;
