@@ -63,6 +63,8 @@ CREATE TABLE bills (
     created_at      TEXT NOT NULL
 );
 
+-- Every bill of a santri, fee type and period, cancelled ones too.
+CREATE INDEX bills_key ON bills(santri_id, fee_type_id, period);
 -- A cancelled bill does not count, so that it can be issued again.
 CREATE UNIQUE INDEX one_bill_per_period ON bills(santri_id, fee_type_id, period)
     WHERE status <> 'batal';

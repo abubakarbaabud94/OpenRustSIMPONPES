@@ -655,6 +655,143 @@ async fn group_runs_skip_cancelled_bills() {
 }
 
 #[tokio::test]
+async fn duplicate_check_uses_the_key_index() {
+    let (app, _) = bendahara().await;
+    let sql = format!("EXPLAIN QUERY PLAN {}", bills::DUPLICATE_CHECK);
+    let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(1)
+        .bind(1)
+        .bind(JAN)
+        .bind(false)
+        .fetch_all(&app.state.pool)
+        .await
+        .unwrap();
+    let plan: Vec<&str> = plan.iter().map(|row| row.3.as_str()).collect();
+    let plan = plan.join("; ");
+    assert!(plan.contains("bills_key"), "{plan}");
+    assert!(!plan.contains("SCAN bills"), "{plan}");
+}
+
+#[tokio::test]
+async fn large_group_run_is_fast() {
+    let (app, user) = bendahara().await;
+    let spp = add_spp(&app).await;
+    let mut tx = app.state.pool.begin().await.unwrap();
+    for sql in [
+        "WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < 2000) \
+         INSERT INTO santri(id, nis, full_name, gender, created_at, updated_at) \
+         SELECT i, 'N' || i, 'Santri ' || i, 'L', '2027-01-01T00:00:00Z', \
+         '2027-01-01T00:00:00Z' FROM n",
+        // Ten months of paid bills for everyone.
+        "WITH RECURSIVE m(p) AS (VALUES (1) UNION ALL SELECT p + 1 FROM m WHERE p < 10) \
+         INSERT INTO bills(santri_id, fee_type_id, period, title, gross_amount, amount, \
+         paid_amount, status, unique_code, source, created_at) \
+         SELECT s.id, ?1, 'H' || m.p, 'Lama', 1000, 1000, 1000, 'lunas', 1, 'manual', \
+         '2027-01-01T00:00:00Z' FROM santri s CROSS JOIN m",
+        // And one still open for everyone.
+        "INSERT INTO bills(santri_id, fee_type_id, period, title, gross_amount, amount, \
+         status, unique_code, source, created_at) \
+         SELECT id, ?1, 'O', 'Lama', 1000, 1000, 'belum', id, 'manual', \
+         '2027-01-01T00:00:00Z' FROM santri",
+    ] {
+        sqlx::query(sql).bind(spp).execute(&mut *tx).await.unwrap();
+    }
+    tx.commit().await.unwrap();
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM bills").await, 22_000);
+
+    let started = std::time::Instant::now();
+    let report = billing::generate_for(&app.state.pool, user, spec(spp, Target::AllActive))
+        .await
+        .unwrap();
+    let elapsed = started.elapsed();
+    println!("group run of 2000 santri: {elapsed:?}");
+    assert_eq!(report.created, 2000);
+    assert!(elapsed.as_secs_f64() < 3.0, "{elapsed:?}");
+    let highest = count(
+        &app,
+        "SELECT MAX(unique_code) FROM bills WHERE status = 'belum'",
+    )
+    .await;
+    assert_eq!(highest, 4000);
+}
+
+#[tokio::test]
+async fn notice_reports_santri_outside_the_scope() {
+    let (app, _) = bendahara().await;
+    let fee = add_fee(&app, "Seragam", 450_000, "bulanan").await;
+    exec(&app, "UPDATE fee_types SET gender = 'P' WHERE id = ?", fee).await;
+    app.create_santri("001", "Aisyah", "P", None).await;
+    app.create_santri("002", "Budi", "L", None).await;
+    let fee = fee.to_string();
+    let res = app.post_form(NEW, &form(&fee, "semua", &[])).await;
+    let list = created(&app, &res).await;
+    assert!(
+        list.contains("1 tagihan dibuat, 1 santri di luar cakupan jenis tagihan"),
+        "{list}"
+    );
+}
+
+#[tokio::test]
+async fn refused_duplicate_is_not_audited() {
+    let (app, _) = bendahara().await;
+    let spp = add_spp(&app).await.to_string();
+    app.create_santri("001", "Aisyah", "P", None).await;
+    let fields = form(&spp, "santri", &[("santri", "001")]);
+    let res = app.post_form(NEW, &fields).await;
+    created(&app, &res).await;
+    let res = app.post_form(NEW, &fields).await;
+    assert_refused(&res, "Sudah ada tagihan SPP Januari 2027 untuk santri ini");
+    let sql = "SELECT COUNT(*) FROM audit_log WHERE entity = 'bill'";
+    assert_eq!(count(&app, sql).await, 1);
+}
+
+#[tokio::test]
+async fn generator_refuses_a_nominal_that_is_not_positive() {
+    let (app, user) = bendahara().await;
+    let spp = add_spp(&app).await;
+    app.create_santri("001", "Aisyah", "P", None).await;
+    for amount in [0, -1] {
+        let mut spec = spec(spp, Target::AllActive);
+        spec.gross_amount = Some(amount);
+        let error = billing::generate_for(&app.state.pool, user, spec)
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "Nominal harus lebih dari 0");
+    }
+    assert_eq!(
+        count(&app, "SELECT COUNT(*) FROM audit_log WHERE entity = 'bill'").await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn too_many_name_matches_are_not_listed() {
+    let (app, _) = bendahara().await;
+    let spp = add_spp(&app).await.to_string();
+    for i in 1..=51 {
+        app.create_santri(&format!("N{i:03}"), &format!("Ahmad {i}"), "L", None)
+            .await;
+    }
+    // The exact name of one of them, but not all matches were looked at.
+    for text in ["ahmad", "Ahmad 1"] {
+        let res = app
+            .post_form(NEW, &form(&spp, "santri", &[("santri", text)]))
+            .await;
+        if text == "ahmad" {
+            assert_refused(
+                &res,
+                "Terlalu banyak santri cocok, ketik nama lebih lengkap atau pakai NIS",
+            );
+            assert!(!res.body.contains(r#"name="santri_id""#), "{}", res.body);
+        } else {
+            // "Ahmad 1" matches 1 and 10..19 only, so it is found.
+            created(&app, &res).await;
+        }
+    }
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM bills").await, 1);
+}
+
+#[tokio::test]
 async fn bill_list_filters() {
     let app = TestApp::new().await;
     app.create_user("ustadz", "rahasia123", &["ustadz"]).await;

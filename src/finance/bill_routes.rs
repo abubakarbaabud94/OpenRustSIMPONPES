@@ -25,6 +25,8 @@ const PICK_FEE: &str = "Pilih jenis tagihan dari daftar";
 const PICK_TARGET: &str = "Pilih santri yang akan ditagih";
 const PICK_CLASS: &str = "Pilih kelas";
 const NO_SANTRI: &str = "Santri tidak ditemukan";
+const TOO_MANY_SANTRI: &str =
+    "Terlalu banyak santri cocok, ketik nama lebih lengkap atau pakai NIS";
 const SEVERAL_SANTRI: &str = "Pilih salah satu santri di bawah, lalu simpan lagi";
 
 pub(super) fn router() -> Router<AppState> {
@@ -97,6 +99,8 @@ pub struct ListQuery {
     ada: String,
     #[serde(default)]
     bebas: String,
+    #[serde(default)]
+    lain: String,
 }
 
 impl ListQuery {
@@ -116,7 +120,11 @@ impl ListQuery {
     fn notice(&self) -> Option<String> {
         let created: u64 = self.dibuat.parse().ok()?;
         let mut notice = format!("{created} tagihan dibuat");
-        for (count, what) in [(&self.ada, "sudah ada"), (&self.bebas, "santri dibebaskan")] {
+        for (count, what) in [
+            (&self.ada, "sudah ada"),
+            (&self.bebas, "santri dibebaskan"),
+            (&self.lain, "santri di luar cakupan jenis tagihan"),
+        ] {
             if let Some(count) = count.parse::<u64>().ok().filter(|&count| count > 0) {
                 notice.push_str(&format!(", {count} {what}"));
             }
@@ -286,22 +294,31 @@ async fn new_page(State(state): State<AppState>, user: CurrentUser) -> Result<Re
     show_form(&state, &user, &fields, &[], None).await
 }
 
+/// What the typed santri text stands for.
+enum Found {
+    One(i64),
+    /// None, or several to pick from.
+    Choose(Vec<Santri>),
+    /// More matches than one list holds.
+    TooMany,
+}
+
 /// Which santri the typed text means: the one picked from the list, or the only
-/// one with exactly that NIS or name. Otherwise the candidates to pick from.
+/// one with exactly that NIS or name.
 async fn find_target(
     state: &AppState,
     user: &CurrentUser,
     fields: &NewFields,
-) -> Result<Result<i64, Vec<Santri>>, AppError> {
+) -> Result<Found, AppError> {
     let text = fields.santri.trim();
     if text.is_empty() {
-        return Ok(Err(Vec::new()));
+        return Ok(Found::Choose(Vec::new()));
     }
     // A choice only counts for the search it was made from.
     if fields.santri_query.trim() == text
         && let Ok(id) = fields.santri_id.parse()
     {
-        return Ok(Ok(id));
+        return Ok(Found::One(id));
     }
     let filter = SantriFilter {
         q: Some(text.to_owned()),
@@ -314,24 +331,28 @@ async fn find_target(
             .fetch_optional(&state.pool)
             .await?;
     if let Some(id) = exact_nis {
-        return Ok(Ok(id));
+        return Ok(Found::One(id));
     }
-    let (matches, _) = santri::search(&state.pool, user, &filter).await?;
+    let (matches, total) = santri::search(&state.pool, user, &filter).await?;
+    // A namesake could be among those not looked at.
+    if total > u64::from(PAGE_SIZE) {
+        return Ok(Found::TooMany);
+    }
     let wanted = text.to_lowercase();
     let mut named = matches
         .iter()
         .filter(|santri| santri.full_name.to_lowercase() == wanted);
     Ok(match (named.next(), named.next()) {
-        (Some(santri), None) => Ok(santri.id),
-        _ => Err(matches),
+        (Some(santri), None) => Found::One(santri.id),
+        _ => Found::Choose(matches),
     })
 }
 
 /// The list page reporting what was done.
 fn done(report: &GenerateReport) -> Response {
     let to = format!(
-        "{LIST_PATH}?dibuat={}&ada={}&bebas={}",
-        report.created, report.existing, report.exempt
+        "{LIST_PATH}?dibuat={}&ada={}&bebas={}&lain={}",
+        report.created, report.existing, report.exempt, report.skipped_scope
     );
     Redirect::to(&to).into_response()
 }
@@ -349,8 +370,9 @@ async fn create(
     };
     let target = match fields.target.as_str() {
         "santri" => match find_target(&state, &user, &fields).await? {
-            Ok(id) => Target::Santri(id),
-            Err(matches) => {
+            Found::One(id) => Target::Santri(id),
+            Found::TooMany => return refuse(TOO_MANY_SANTRI).await,
+            Found::Choose(matches) => {
                 let error = if matches.is_empty() {
                     NO_SANTRI
                 } else {

@@ -3,7 +3,7 @@
 use serde_json::json;
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 
-use super::bills::{self, BillSource, CreateOutcome, NewBill, Refused};
+use super::bills::{self, BillSource, CodeAllocator, CreateOutcome, NewBill, Refused};
 use super::fees::{self, FeeType, Recurrence, applies_to};
 use super::{clock, settings};
 use crate::audit;
@@ -117,6 +117,9 @@ pub async fn generate_for(
     if title.chars().count() > MAX_TITLE_CHARS {
         return Err(Refused("Judul tagihan maksimal 100 karakter").into());
     }
+    if spec.gross_amount.is_some_and(|amount| amount <= 0) {
+        return Err(Refused("Nominal harus lebih dari 0").into());
+    }
     // Read before the transaction, which then needs no other connection.
     let today_period = current_period(pool).await?;
 
@@ -143,6 +146,7 @@ pub async fn generate_for(
     }
 
     let mut report = GenerateReport::default();
+    let mut codes = CodeAllocator::load(&mut tx).await?;
     for (santri_id, gender, class_id) in santri {
         if !single && !applies_to(&fee, &gender, class_id) {
             report.skipped_scope += 1;
@@ -157,11 +161,16 @@ pub async fn generate_for(
             source: BillSource::Manual,
             reissue_cancelled: single,
         };
-        match bills::create_in(&mut tx, Some(actor), new).await? {
+        match bills::create_with_codes_in(&mut tx, Some(actor), new, &mut codes).await? {
             CreateOutcome::Created(_) => report.created += 1,
             CreateOutcome::AlreadyExists => report.existing += 1,
             CreateOutcome::Exempt => report.exempt += 1,
         }
+    }
+    // The one santri chosen already has the bill: the caller refuses, and
+    // nothing has changed that the activity log would have to show.
+    if single && report.existing > 0 {
+        return Ok(report);
     }
     let detail = json!({
         "fee_type_id": fee.id,

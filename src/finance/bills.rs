@@ -3,6 +3,7 @@
 //! Every open bill has a unique code, added to the amount of a bank transfer so
 //! that the transfer can be told apart. No two open bills share a code.
 
+use std::collections::HashSet;
 use std::str::FromStr;
 
 use serde_json::json;
@@ -156,26 +157,49 @@ pub enum CreateOutcome {
     Exempt,
 }
 
-/// The smallest code that no open bill uses: 3 digits while there are any left.
-pub async fn next_code_in(conn: &mut SqliteConnection) -> anyhow::Result<i64> {
-    let used: Vec<i64> = sqlx::query_scalar(
-        "SELECT unique_code FROM bills WHERE status IN ('belum','sebagian') \
-         ORDER BY unique_code",
-    )
-    .fetch_all(conn)
-    .await?;
-    // The codes are distinct and sorted, so the first gap is the answer.
-    let mut code = 1;
-    for taken in used {
-        if taken != code {
-            break;
+/// Hands out unique codes for many new bills without reading the open bills
+/// again for each. Only valid inside the `BEGIN IMMEDIATE` transaction it was
+/// loaded in, and only while that transaction does nothing but add bills with
+/// its codes.
+#[derive(Debug)]
+pub struct CodeAllocator {
+    /// The codes of the bills that were open when it was loaded.
+    used: HashSet<i64>,
+    /// No free code below this one is left.
+    next: i64,
+}
+
+impl CodeAllocator {
+    pub async fn load(conn: &mut SqliteConnection) -> anyhow::Result<Self> {
+        let used: Vec<i64> = sqlx::query_scalar(
+            "SELECT unique_code FROM bills WHERE status IN ('belum','sebagian')",
+        )
+        .fetch_all(conn)
+        .await?;
+        Ok(Self {
+            used: used.into_iter().collect(),
+            next: 1,
+        })
+    }
+
+    /// The smallest free code: 3 digits while there are any left.
+    pub fn take(&mut self) -> anyhow::Result<i64> {
+        while self.used.contains(&self.next) {
+            self.next += 1;
         }
-        code += 1;
+        if self.next > MAX_CODE {
+            return Err(Refused("Kode unik habis").into());
+        }
+        let code = self.next;
+        self.next += 1;
+        Ok(code)
     }
-    if code > MAX_CODE {
-        return Err(Refused("Kode unik habis").into());
-    }
-    Ok(code)
+}
+
+/// The smallest code that no open bill uses. For many bills at once, use a
+/// [`CodeAllocator`].
+pub async fn next_code_in(conn: &mut SqliteConnection) -> anyhow::Result<i64> {
+    CodeAllocator::load(conn).await?.take()
 }
 
 /// A refusal whose message is meant for the user.
@@ -190,6 +214,10 @@ impl std::fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
+/// The statuses of the earlier bills of the same santri, fee type and period.
+pub const DUPLICATE_CHECK: &str =
+    "SELECT status FROM bills WHERE santri_id = ? AND fee_type_id = ? AND period = ?";
+
 /// Adds a bill, with the santri's discount on the fee type taken off and a
 /// unique code. `actor` is `None` for bills made by the program itself. Runs in
 /// the caller's transaction, which must be started with `BEGIN IMMEDIATE`; the
@@ -199,18 +227,36 @@ pub async fn create_in(
     actor: Option<i64>,
     new: NewBill,
 ) -> anyhow::Result<CreateOutcome> {
-    let exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM bills \
-         WHERE santri_id = ? AND fee_type_id = ? AND period = ? \
-         AND (status <> 'batal' OR NOT ?))",
-    )
-    .bind(new.santri_id)
-    .bind(new.fee_type_id)
-    .bind(&new.period)
-    .bind(new.reissue_cancelled)
-    .fetch_one(&mut *conn)
-    .await?;
-    if exists {
+    create(conn, actor, new, None).await
+}
+
+/// [`create_in`] for a run that makes many bills, taking the codes from `codes`.
+pub async fn create_with_codes_in(
+    conn: &mut SqliteConnection,
+    actor: Option<i64>,
+    new: NewBill,
+    codes: &mut CodeAllocator,
+) -> anyhow::Result<CreateOutcome> {
+    create(conn, actor, new, Some(codes)).await
+}
+
+async fn create(
+    conn: &mut SqliteConnection,
+    actor: Option<i64>,
+    new: NewBill,
+    codes: Option<&mut CodeAllocator>,
+) -> anyhow::Result<CreateOutcome> {
+    let earlier: Vec<String> = sqlx::query_scalar(DUPLICATE_CHECK)
+        .bind(new.santri_id)
+        .bind(new.fee_type_id)
+        .bind(&new.period)
+        .fetch_all(&mut *conn)
+        .await?;
+    let cancelled = BillStatus::Batal.as_str();
+    if earlier
+        .iter()
+        .any(|status| status != cancelled || !new.reissue_cancelled)
+    {
         return Ok(CreateOutcome::AlreadyExists);
     }
     let discount = fees::discount_for_in(conn, new.santri_id, new.fee_type_id).await?;
@@ -227,7 +273,10 @@ pub async fn create_in(
     if amount == 0 {
         return Ok(CreateOutcome::Exempt);
     }
-    let code = next_code_in(conn).await?;
+    let code = match codes {
+        Some(codes) => codes.take()?,
+        None => next_code_in(conn).await?,
+    };
     let id = sqlx::query(
         "INSERT INTO bills(santri_id, fee_type_id, period, title, gross_amount, \
          discount_amount, discount_reason, amount, status, unique_code, source, created_by, \
