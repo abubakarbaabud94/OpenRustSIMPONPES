@@ -136,7 +136,7 @@ pub async fn search(pool: &SqlitePool, q: &str) -> anyhow::Result<Vec<Guardian>>
         (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
             .then(|| format!("%{digits}%"))
     };
-    let typed = pattern(phone::compact(q));
+    let typed = pattern(phone::compact(q).trim_start_matches('+').to_owned());
     let stored = pattern(phone::to_international(q));
     // `instr` takes the text literally, unlike `LIKE`.
     let sql = format!(
@@ -205,8 +205,9 @@ pub async fn attach(
 
 /// Links a guardian to a santri as part of the caller's transaction, which
 /// should be started with `BEGIN IMMEDIATE`. The guardian becomes the primary
-/// contact if asked to, or if the santri has none. Returns `false`, changing
-/// nothing, if the two are linked already.
+/// contact if asked to, or if the santri has none. Returns `false` if the two
+/// are linked already: the relation then stays, but the guardian still becomes
+/// the primary contact if asked to.
 pub async fn attach_in(
     conn: &mut SqliteConnection,
     santri_id: i64,
@@ -215,7 +216,10 @@ pub async fn attach_in(
     is_primary: bool,
 ) -> anyhow::Result<bool> {
     ensure!(RELATIONS.contains(&relation), "Hubungan wali tidak dikenal");
-    if is_linked(conn, santri_id, guardian_id).await? {
+    if primary_flag(conn, santri_id, guardian_id).await?.is_some() {
+        if is_primary {
+            mark_primary(conn, santri_id, guardian_id).await?;
+        }
         return Ok(false);
     }
     let primary = if is_primary {
@@ -238,17 +242,19 @@ pub async fn attach_in(
     Ok(true)
 }
 
-async fn is_linked(
+/// Whether the guardian is the primary contact of the santri; `None` if the two
+/// are not linked.
+async fn primary_flag(
     conn: &mut SqliteConnection,
     santri_id: i64,
     guardian_id: i64,
-) -> anyhow::Result<bool> {
+) -> anyhow::Result<Option<bool>> {
     Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM santri_guardians WHERE santri_id = ? AND guardian_id = ?)",
+        "SELECT is_primary FROM santri_guardians WHERE santri_id = ? AND guardian_id = ?",
     )
     .bind(santri_id)
     .bind(guardian_id)
-    .fetch_one(conn)
+    .fetch_optional(conn)
     .await?)
 }
 
@@ -333,16 +339,23 @@ pub async fn add(
             }
         }
     };
+    let before = primary_flag(&mut tx, santri_id, guardian_id).await?;
     let linked = attach_in(&mut tx, santri_id, guardian_id, relation, is_primary).await?;
+    if before == Some(false) && is_primary {
+        let detail = json!({ "santri_id": santri_id });
+        audit::log(
+            &mut *tx,
+            Some(actor),
+            "set_primary",
+            ENTITY,
+            Some(guardian_id),
+            detail,
+        )
+        .await?;
+    }
     if linked {
         // The first guardian is primary even if that was not asked for.
-        let is_primary: bool = sqlx::query_scalar(
-            "SELECT is_primary FROM santri_guardians WHERE santri_id = ? AND guardian_id = ?",
-        )
-        .bind(santri_id)
-        .bind(guardian_id)
-        .fetch_one(&mut *tx)
-        .await?;
+        let is_primary = primary_flag(&mut tx, santri_id, guardian_id).await? == Some(true);
         let detail = json!({
             "santri_id": santri_id,
             "relation": relation,
@@ -366,7 +379,8 @@ pub async fn add(
     })
 }
 
-/// Changes a guardian. `wa_number` must be normalized already.
+/// Changes a guardian. `wa_number` must be normalized already. The opt-in
+/// belongs to the number, so a new number starts without one.
 pub async fn update(
     pool: &SqlitePool,
     actor: i64,
@@ -375,12 +389,19 @@ pub async fn update(
     wa_number: Option<&str>,
 ) -> Result<(), ChangeError> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let result = sqlx::query("UPDATE guardians SET full_name = ?, wa_number = ? WHERE id = ?")
-        .bind(full_name)
-        .bind(wa_number)
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
+    // Every expression sees the row as it was, so `wa_number` is the old number.
+    let result = sqlx::query(
+        "UPDATE guardians SET full_name = ?1, wa_number = ?2, \
+         wa_status = CASE WHEN wa_number IS ?2 THEN wa_status ELSE 'belum' END, \
+         opt_in_method = CASE WHEN wa_number IS ?2 THEN opt_in_method END, \
+         opt_in_at = CASE WHEN wa_number IS ?2 THEN opt_in_at END \
+         WHERE id = ?3",
+    )
+    .bind(full_name)
+    .bind(wa_number)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
     if result.rows_affected() == 0 {
         return Err(ChangeError::NotFound);
     }
@@ -398,14 +419,9 @@ pub async fn set_primary(
     guardian_id: i64,
 ) -> Result<(), ChangeError> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let is_primary: bool = sqlx::query_scalar(
-        "SELECT is_primary FROM santri_guardians WHERE santri_id = ? AND guardian_id = ?",
-    )
-    .bind(santri_id)
-    .bind(guardian_id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(ChangeError::NotFound)?;
+    let is_primary = primary_flag(&mut tx, santri_id, guardian_id)
+        .await?
+        .ok_or(ChangeError::NotFound)?;
     if !is_primary {
         mark_primary(&mut tx, santri_id, guardian_id).await?;
         let detail = json!({ "santri_id": santri_id });

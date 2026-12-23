@@ -459,3 +459,140 @@ async fn only_admin_manages_guardians() {
     assert_eq!(scalar(&app, "SELECT COUNT(*) FROM guardians").await, 1);
     assert_eq!(primaries(&app, santri).await, [gid]);
 }
+
+#[test]
+fn normalize_drops_the_trunk_zero_after_the_country_code() {
+    for input in [
+        "+62 0812-3456-7890",
+        "+62 (0)812 3456 7890",
+        "620812 3456 7890",
+        "0062 812 3456 7890",
+        "0062 0812 3456 7890",
+    ] {
+        assert_eq!(phone::normalize(input), Ok(WA.to_owned()), "{input}");
+    }
+}
+
+#[test]
+fn normalize_rejects_foreign_numbers_starting_with_8() {
+    for input in [
+        "+852 9123 4567",
+        "+886 912 345 678",
+        "+81 90 1234 5678",
+        "00852 9123 4567",
+    ] {
+        assert_eq!(
+            phone::normalize(input),
+            Err(PhoneError::NotIndonesian),
+            "{input}"
+        );
+    }
+}
+
+#[test]
+fn normalize_ignores_what_pasting_adds() {
+    for input in [
+        "\u{202A}+62 812\u{2013}3456\u{2013}7890\u{202C}",
+        "\u{FEFF}\u{200E}0812\u{00A0}3456\u{2212}7890\u{200F}",
+        "\u{2066}0812\u{2010}3456\u{2015}7890\u{2069}",
+    ] {
+        assert_eq!(phone::normalize(input), Ok(WA.to_owned()), "{input:?}");
+    }
+}
+
+#[tokio::test]
+async fn changing_the_number_resets_the_opt_in() {
+    let (app, _) = app_with_admin().await;
+    let santri = add_santri(&app, "1", "Anton").await;
+    post_new(&app, santri, "Pak Budi", "081234567890", "Ayah").await;
+    let id = guardian_id(&app, "Pak Budi").await;
+    let path = format!("/wali/{id}/ubah");
+    sqlx::query(
+        "UPDATE guardians SET wa_status = 'terdaftar', opt_in_method = 'pesan', \
+         opt_in_at = '2026-01-01T00:00:00Z'",
+    )
+    .execute(&app.state.pool)
+    .await
+    .unwrap();
+    let opt_in = async || {
+        let g = wali::find_by_wa(&app.state.pool, WA).await.unwrap();
+        g.map(|g| (g.wa_status, g.opt_in_method, g.opt_in_at))
+    };
+
+    // The same number written differently is not a change.
+    let form = [("full_name", "Budi"), ("wa_number", "+62 812-3456-7890")];
+    location(&app.post_form(&path, &form).await);
+    assert_eq!(
+        opt_in().await,
+        Some((
+            "terdaftar".into(),
+            Some("pesan".into()),
+            Some("2026-01-01T00:00:00Z".into())
+        ))
+    );
+
+    for wa in ["085711112222", ""] {
+        sqlx::query(
+            "UPDATE guardians SET wa_status = 'terdaftar', opt_in_method = 'pesan', \
+             opt_in_at = '2026-01-01T00:00:00Z'",
+        )
+        .execute(&app.state.pool)
+        .await
+        .unwrap();
+        location(
+            &app.post_form(&path, &[("full_name", "Budi"), ("wa_number", wa)])
+                .await,
+        );
+        let reset = "SELECT COUNT(*) FROM guardians WHERE wa_status = 'belum' \
+                     AND opt_in_method IS NULL AND opt_in_at IS NULL";
+        assert_eq!(scalar(&app, reset).await, 1, "{wa:?}");
+    }
+}
+
+#[tokio::test]
+async fn detaching_a_shared_guardian_leaves_the_sibling_alone() {
+    let (app, _) = app_with_admin().await;
+    let a = add_santri(&app, "1", "Anton").await;
+    let b = add_santri(&app, "2", "Budi").await;
+    post_new(&app, a, "Pak Hasan", "081234567890", "Ayah").await;
+    post_new(&app, b, "Pak Hasan", "081234567890", "Ayah").await;
+    let hasan = guardian_id(&app, "Pak Hasan").await;
+    let res = app
+        .post_form(&format!("/santri/{a}/wali/{hasan}/lepas"), &[])
+        .await;
+    location(&res);
+    assert!(primaries(&app, a).await.is_empty());
+    assert_eq!(primaries(&app, b).await, [hasan]);
+    assert_eq!(
+        scalar(&app, "SELECT COUNT(*) FROM santri_guardians").await,
+        1
+    );
+    assert_eq!(scalar(&app, "SELECT COUNT(*) FROM guardians").await, 1);
+}
+
+#[tokio::test]
+async fn linking_again_as_primary_switches_the_primary_contact() {
+    let (app, _) = app_with_admin().await;
+    let santri = add_santri(&app, "1", "Anton").await;
+    post_new(&app, santri, "Pak Budi", "", "Ayah").await;
+    post_new(&app, santri, "Bu Ani", "081234567890", "Ibu").await;
+    let ani = guardian_id(&app, "Bu Ani").await;
+    let path = format!("/santri/{santri}/wali/baru");
+    let id = ani.to_string();
+    let form = [
+        ("guardian_id", id.as_str()),
+        ("relation", "Ayah"),
+        ("is_primary", "1"),
+    ];
+    for _ in 0..2 {
+        let res = app.post_form(&path, &form).await;
+        let page = app.get(&location(&res)).await.body;
+        assert!(page.contains("Wali Bu Ani sudah terhubung dengan santri ini"));
+        assert_eq!(primaries(&app, santri).await, [ani]);
+    }
+    assert_eq!(logged(&app, "set_primary").await, 1);
+    assert_eq!(logged(&app, "attach").await, 2);
+    // The stored relation stays.
+    let sql = "SELECT COUNT(*) FROM santri_guardians WHERE relation = 'Ibu'";
+    assert_eq!(scalar(&app, sql).await, 1);
+}
