@@ -201,13 +201,21 @@ pub struct Overpayment {
     pub returned_on: Option<String>,
 }
 
-/// A refund has no date of its own: it has that of the payments of its proof.
+/// A refund has no date of its own: it has that of the payments of its proof, or
+/// without any payment the local date it was recorded on. The first parameter is
+/// the zone's offset, such as `+7 hours`.
 const OVERPAYMENTS: &str = "SELECT * FROM (SELECT r.id, r.santri_id, s.full_name AS santri_name, \
     s.nis, r.amount, \
     COALESCE((SELECT MIN(p.paid_on) FROM payments p WHERE p.proof_id = r.proof_id), \
-        substr(r.created_at, 1, 10)) AS received_on, \
+        date(r.created_at, ?)) AS received_on, \
     r.status = 'sudah_dikembalikan' AS returned, r.returned_on \
     FROM refunds r JOIN santri s ON s.id = r.santri_id)";
+
+/// The offset of the pondok's zone as SQLite's `date()` takes it.
+async fn zone_modifier(pool: &SqlitePool) -> anyhow::Result<String> {
+    let offset = settings::zone(pool).await?.offset();
+    Ok(format!("+{} hours", offset.whole_hours()))
+}
 
 /// The overpayments that came in from `from` to `to`, oldest first.
 pub async fn overpayments(
@@ -217,6 +225,7 @@ pub async fn overpayments(
 ) -> anyhow::Result<Vec<Overpayment>> {
     let sql = format!("{OVERPAYMENTS} WHERE received_on BETWEEN ? AND ? ORDER BY received_on, id");
     Ok(sqlx::query_as(AssertSqlSafe(sql))
+        .bind(zone_modifier(pool).await?)
         .bind(from.to_string())
         .bind(to.to_string())
         .fetch_all(pool)
@@ -229,6 +238,7 @@ pub async fn overpayments_of(
 ) -> anyhow::Result<Vec<Overpayment>> {
     let sql = format!("{OVERPAYMENTS} WHERE santri_id = ? ORDER BY received_on, id");
     Ok(sqlx::query_as(AssertSqlSafe(sql))
+        .bind(zone_modifier(pool).await?)
         .bind(santri_id)
         .fetch_all(pool)
         .await?)

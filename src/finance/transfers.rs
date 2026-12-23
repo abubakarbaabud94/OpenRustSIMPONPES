@@ -211,6 +211,7 @@ pub struct Acceptance {
     pub received_amount: i64,
     pub santri_id: i64,
     /// (bill id, how much it takes off that bill). Zero amounts are left out.
+    /// None at all is only possible with [`Leftover::Refund`].
     pub allocations: Vec<(i64, i64)>,
     /// Only matters when the allocations leave something over.
     pub leftover: Leftover,
@@ -336,7 +337,8 @@ async fn check_allocations(
 
 /// Accepts a waiting proof: records one transfer payment per allocation, and
 /// puts what is left over on the first payment as rounding or notes it to be
-/// given back. All or nothing. Returns the ids of the payments.
+/// given back. Without any allocation, the whole amount is noted to be given
+/// back. All or nothing. Returns the ids of the payments.
 pub async fn accept(
     pool: &SqlitePool,
     actor: i64,
@@ -368,8 +370,11 @@ pub async fn accept(
         return Err(refused("Pilih santri dulu"));
     }
     allocations.retain(|&(_, amount)| amount != 0);
-    if allocations.is_empty() {
-        return Err(refused("Isi alokasi minimal satu tagihan"));
+    // Without a bill there is no payment that could carry a rounding.
+    if allocations.is_empty() && leftover == Leftover::Rounding {
+        return Err(refused(
+            "Pilih tagihan, atau catat seluruhnya sebagai kelebihan bayar",
+        ));
     }
     let allocated = check_allocations(&mut tx, santri_id, &allocations).await?;
     if allocated > received_amount {

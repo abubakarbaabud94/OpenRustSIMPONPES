@@ -7,7 +7,7 @@ use openrustsimponpes::finance::bills::{
     self, Bill, BillSource, BillStatus, CreateOutcome, NewBill,
 };
 use openrustsimponpes::finance::transfers::{self, ProofError};
-use openrustsimponpes::finance::{clock, settings};
+use openrustsimponpes::finance::{clock, reports, settings};
 
 const PHOTO: &[u8] = include_bytes!("fixtures/bukti.jpg");
 const TOO_LARGE: &str = "Foto terlalu besar (maksimal 5 MB)";
@@ -519,6 +519,82 @@ async fn rounding_limit() {
     assert_done(&res, &detail_path(proof));
 }
 
+const NOTHING_CHOSEN: &str = "Pilih tagihan, atau catat seluruhnya sebagai kelebihan bayar";
+
+#[tokio::test]
+async fn whole_amount_to_refund() {
+    let (app, user, santri, id) = with_bill().await;
+    let proof = proof(&app, Some(santri)).await;
+    // The form says how, also for money that belongs to no bill.
+    let page = app.get(&detail_path(proof)).await;
+    assert!(
+        page.body.contains("kosongkan semua alokasi"),
+        "{}",
+        page.body
+    );
+    let empty = [(id, "")];
+    let res = accept(&app, proof, "350.000", santri, &empty, "kelebihan").await;
+    assert_done(&res, &detail_path(proof));
+
+    assert_eq!(status_of(&app, proof).await, "diterima");
+    assert_eq!(number(&app, "SELECT COUNT(*) FROM payments").await, 0);
+    assert_eq!(number(&app, "SELECT paid_amount FROM bills").await, 0);
+    assert_eq!(number(&app, "SELECT COUNT(*) FROM refunds").await, 1);
+    let (amount, of, from, by): (i64, i64, i64, i64) =
+        sqlx::query_as("SELECT amount, santri_id, proof_id, created_by FROM refunds")
+            .fetch_one(&app.state.pool)
+            .await
+            .unwrap();
+    assert_eq!((amount, of, from, by), (350_000, santri, proof, user));
+    let audited = "SELECT COUNT(*) FROM audit_log WHERE action = 'accept'";
+    assert_eq!(number(&app, audited).await, 1);
+
+    // It is listed under today's date of the pondok.
+    let zone = settings::zone(&app.state.pool).await.unwrap();
+    let today = clock::local_today(zone);
+    let listed = reports::overpayments(&app.state.pool, today, today)
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].received_on, today.to_string());
+}
+
+/// A refund without a payment is dated when it was recorded, as a local date.
+#[tokio::test]
+async fn refund_without_payment_has_a_local_date() {
+    let (app, user, santri, _) = with_bill().await;
+    let proof = proof(&app, Some(santri)).await;
+    // 06:30 on 2 January in WIB.
+    sqlx::query(
+        "INSERT INTO refunds(santri_id, proof_id, amount, created_by, created_at) \
+         VALUES (?, ?, 1000, ?, '2026-01-01T23:30:00Z')",
+    )
+    .bind(santri)
+    .bind(proof)
+    .bind(user)
+    .execute(&app.state.pool)
+    .await
+    .unwrap();
+    let listed = reports::overpayments_of(&app.state.pool, santri)
+        .await
+        .unwrap();
+    assert_eq!(listed[0].received_on, "2026-01-02");
+}
+
+#[tokio::test]
+async fn nothing_allocated_is_not_rounding() {
+    let (app, _, santri, id) = with_bill().await;
+    let proof = proof(&app, Some(santri)).await;
+    // Also an amount small enough to be a rounding, and no choice at all.
+    for (received, leftover) in [("350.000", "pembulatan"), ("7", "pembulatan"), ("7", "")] {
+        for allocations in [&[][..], &[(id, "0")][..]] {
+            let res = accept(&app, proof, received, santri, allocations, leftover).await;
+            assert_refused(&res, NOTHING_CHOSEN);
+            assert_untouched(&app, proof).await;
+        }
+    }
+}
+
 /// Received amount, allocations and the message expected.
 type Case<'a> = (&'a str, &'a [(i64, &'a str)], &'a str);
 
@@ -530,7 +606,7 @@ async fn allocation_validation() {
     let theirs = new_bill(&app, other, "SPP", 300_000, 8).await;
     let proof = proof(&app, None).await;
 
-    let cases: [Case; 7] = [
+    let cases: [Case; 5] = [
         (
             "400.000",
             &[(spp, "300.000"), (makan, "200.000")],
@@ -545,12 +621,6 @@ async fn allocation_validation() {
             "600.000",
             &[(spp, "300.000"), (makan, "200.001")],
             "Alokasi melebihi sisa tagihan Makan Januari 2026",
-        ),
-        ("300.000", &[], "Isi alokasi minimal satu tagihan"),
-        (
-            "300.000",
-            &[(spp, "0"), (makan, "")],
-            "Isi alokasi minimal satu tagihan",
         ),
         ("300.000", &[(spp, "1,5jt")], "Tulis nominal dalam rupiah"),
         ("", &[(spp, "300.000")], "Tulis nominal dalam rupiah"),

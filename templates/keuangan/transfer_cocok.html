@@ -44,6 +44,7 @@
   </fieldset>
   <fieldset>
     <legend>Kalau nominal diterima lebih dari alokasi</legend>
+    <p class="muted">Kalau uang ini bukan untuk tagihan mana pun, kosongkan semua alokasi lalu pilih Kelebihan.</p>
     {% if let Some(difference) = &suggestion.difference %}<p class="muted">Selisih {{ difference }} (kode unik)</p>{% endif %}
     <label><input type="radio" name="leftover" value="pembulatan"{% if suggestion.leftover == "pembulatan" %} checked{% endif %}>Pembulatan (paling banyak Rp 9.999)</label>
     <label><input type="radio" name="leftover" value="kelebihan"{% if suggestion.leftover == "kelebihan" %} checked{% endif %}>Kelebihan, harus dikembalikan</label>

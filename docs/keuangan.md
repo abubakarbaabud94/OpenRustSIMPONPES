@@ -95,12 +95,18 @@ di halaman **Bayar** santri.
    dibayar.
 5. Cek **Tanggal transfer**, lalu tekan **Terima dan catat pembayaran**.
 
+**Uang yang bukan untuk tagihan mana pun** (misalnya tagihannya sudah lunas): pilih santrinya,
+kosongkan semua **Alokasi**, pilih **Kelebihan, harus dikembalikan**, lalu
+**Terima dan catat pembayaran**. Seluruh nominal dicatat di **Kelebihan bayar**. Di rekap,
+kelebihan seperti ini tercatat pada tanggal diterima di aplikasi, bukan **Tanggal transfer**.
+
 Kalau buktinya salah atau uangnya tidak masuk, isi **Alasan penolakan** lalu **Tolak bukti**.
 Bukti yang sudah diterima atau ditolak tidak bisa diproses lagi.
 
 Transfer yang sudah dipastikan masuk tetapi tidak ada fotonya dicatat lewat **Bayar**, dengan
 **Metode** **Transfer (tanpa bukti)**. Kelebihan angka kode unik diisi di
-**Selisih kode unik**.
+**Selisih kode unik** (paling banyak Rp 9.999). Kalau uang lebihnya di atas Rp 9.999, foto atau
+tangkap layar mutasi rekeningnya, lalu catat lewat **Unggah bukti transfer**.
 
 ### Pembulatan atau kelebihan bayar?
 
@@ -133,9 +139,15 @@ Aman ditekan berkali-kali: tagihan yang sudah ada tidak dibuat dua kali.
 ### Tagihan manual
 
 **Keuangan** → **Tagihan** → **Buat tagihan**, untuk tagihan **Sekali**, bulan tertentu, atau
-nominal khusus. Pilih **Jenis tagihan**, **Ditagihkan kepada** (**Satu santri**, **Kelas**,
-**Putra**, **Putri**, atau **Semua santri aktif**), **Bulan tagihan**, lalu tekan
-**Buat tagihan**.
+nominal khusus.
+
+1. Pilih **Jenis tagihan** dan **Ditagihkan kepada** (**Satu santri**, **Kelas**, **Putra**,
+   **Putri**, atau **Semua santri aktif**).
+2. Untuk satu santri, isi **NIS atau nama santri (untuk satu santri)**. Untuk satu kelas, pilih
+   **Kelas (untuk tagihan per kelas)**.
+3. Isi **Bulan tagihan**. Kalau nominalnya khusus, isi
+   **Nominal (Rp), kosongkan untuk nominal bawaan**.
+4. Tekan **Buat tagihan**.
 
 ### Tunggakan
 
@@ -176,9 +188,31 @@ Buka pembayarannya, tekan **Batalkan pembayaran**, isi **Alasan pembatalan**, la
 - kode unik tagihan tetap, kecuali sudah dipakai tagihan lain; kalau begitu tagihan mendapat
   kode baru. Cek **Nominal transfer** di halaman tagihan sebelum memberi tahu wali.
 
-Kalau pembayaran itu berasal dari bukti transfer, buktinya tetap **Diterima** dan catatan
-kelebihan bayarnya (kalau ada) **tidak** ikut batal. Catat ulang pembayaran yang benar lewat
-**Bayar** → **Transfer (tanpa bukti)**.
+### Kalau pembayaran yang dibatalkan berasal dari bukti transfer
+
+Buktinya tetap **Diterima** dan tidak bisa diproses lagi, padahal uangnya sudah masuk. Catat
+ulang uang itu dengan salah satu cara:
+
+- **Untuk tagihan yang benar**: **Bayar** → pilih tagihan, **Metode**
+  **Transfer (tanpa bukti)**, isi **Tanggal bayar** sama dengan tanggal transfer aslinya, dan
+  angka kode uniknya di **Selisih kode unik**.
+- **Kalau uangnya bukan untuk tagihan mana pun, atau lebih besar dari sisa tagihan**: unggah
+  foto yang sama sebagai bukti baru (**Unggah bukti transfer**), lalu terima dengan
+  **Kelebihan, harus dikembalikan**. Alokasi boleh diisi sebagian atau dikosongkan semua. Tulis
+  di **Alasan pembatalan** pembayaran lama bahwa uangnya dicatat ulang lewat bukti baru
+  (sebutkan tanggal unggahnya). Karena itu, unggah dulu buktinya, baru batalkan.
+
+Catatan **Kelebihan bayar** dari bukti lama **tidak** ikut batal. Jadi yang dicatat ulang hanya
+uang yang belum ada di **Kelebihan bayar**. Contoh: transfer Rp 350.000 dicatat sebagai
+pembayaran Rp 300.000 dan kelebihan Rp 50.000. Setelah pembayarannya dibatalkan, catat ulang
+Rp 300.000 saja.
+
+### Catatan kelebihan bayar yang salah
+
+Catatan **Kelebihan bayar** belum bisa dibatalkan. Kalau salah, **jangan** bayarkan uangnya dan
+**jangan** tekan **Tandai sudah dikembalikan**. Tulis keterangannya di **Catatan (boleh kosong)**
+saat mencatat ulang pembayaran yang benar (atau di buku catatan bendahara), lalu beri tahu
+admin. Fitur pembatalan kelebihan akan ditambahkan nanti.
 
 ### Membatalkan tagihan
 
@@ -204,8 +238,13 @@ terima buktinya dengan mencari nama santri.
 ### Jam komputer server salah. Bagaimana?
 
 Tanggal pembayaran dan bulan tagihan mengikuti jam komputer server. Betulkan dulu jam dan
-tanggalnya. Kalau tanggalnya sangat tidak wajar (sebelum tahun 2000 atau sesudah 2100) muncul
-pesan **Tanggal di komputer server tidak wajar. Periksa jam komputer.** dan tagihan tidak dibuat.
+tanggalnya.
+
+- Kalau tahunnya sangat tidak wajar (sebelum 2000 atau sesudah 2100), tagihan tidak dibuat.
+  Pesan **Tanggal di komputer server tidak wajar. Periksa jam komputer.** hanya muncul saat
+  menekan **Buat tagihan bulan ini**. Tagihan otomatis diam saja, tidak membuat apa pun.
+- Kalau jam server **terlambat**, tanggal hari ini yang sebenarnya dianggap tanggal masa depan
+  dan ditolak, misalnya **Tanggal bayar tidak boleh setelah hari ini**.
 
 Kalau jam sempat maju dan tagihan bulan yang belum waktunya sudah terbuat:
 
