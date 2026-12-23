@@ -33,7 +33,7 @@ const ZONES: [(Zone, &str); 3] = [
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/keuangan", get(menu))
+        .route("/keuangan", get(super::report_routes::menu))
         .route(SETTINGS_PATH, get(settings_page).post(save_settings))
         .route(
             "/keuangan/rekening/baru",
@@ -59,12 +59,7 @@ pub fn router() -> Router<AppState> {
         .merge(super::bill_routes::router())
         .merge(super::payment_routes::router())
         .merge(super::transfer_routes::router())
-}
-
-#[derive(Template)]
-#[template(path = "keuangan/menu.html")]
-struct MenuPage<'a> {
-    user: Option<&'a CurrentUser>,
+        .merge(super::report_routes::router())
 }
 
 #[derive(Template)]
@@ -144,11 +139,6 @@ async fn find(state: &AppState, id: i64) -> Result<BankAccount, AppError> {
     settings::find_account(&state.pool, id)
         .await?
         .ok_or(AppError::NotFound)
-}
-
-async fn menu(user: CurrentUser) -> Result<Response, AppError> {
-    require_finance(&user)?;
-    render(MenuPage { user: Some(&user) })
 }
 
 /// The settings page with `fields` in the general form.

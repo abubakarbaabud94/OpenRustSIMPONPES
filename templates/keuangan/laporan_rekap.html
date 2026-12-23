@@ -1,0 +1,68 @@
+{% extends "layout.html" %}
+{% block title %}Rekap pemasukan - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Rekap pemasukan</h1>
+<p><a href="/keuangan">Kembali ke menu keuangan</a></p>
+<form method="get" action="/keuangan/laporan/rekap" class="stack">
+  <label>Dari tanggal
+    <input type="date" name="dari" value="{{ from }}">
+  </label>
+  <label>Sampai tanggal
+    <input type="date" name="sampai" value="{{ to }}">
+  </label>
+  <button type="submit">Rekap harian</button>
+</form>
+<form method="get" action="/keuangan/laporan/rekap" class="stack">
+  <label>Tahun
+    <input type="number" name="tahun" value="{{ year }}" min="2000" max="9999">
+  </label>
+  <button type="submit">Rekap bulanan</button>
+</form>
+{% if let Some(error) = error %}
+<p class="error" role="alert">{{ error }}</p>
+{% endif %}
+{% if let Some(recap) = recap %}
+<p>Jumlah uang masuk</p>
+<p class="big">{{ recap.sum.total }}</p>
+<p>Tunai {{ recap.sum.cash }} · Transfer {{ recap.sum.transfer }} · Selisih kode unik {{ recap.sum.rounding }}</p>
+<p><a href="/keuangan/laporan/rekap?{{ recap.csv }}">Unduh CSV</a></p>
+<ul class="items">
+  {% for row in recap.rows %}
+  <li>
+    {{ row.label }} · <strong>{{ row.total }}</strong>
+    <div class="muted">Tunai {{ row.cash }} · Transfer {{ row.transfer }} · Selisih kode unik {{ row.rounding }}</div>
+  </li>
+  {% else %}
+  <li class="muted">Tidak ada uang masuk.</li>
+  {% endfor %}
+</ul>
+{% if !recap.cancelled.is_empty() %}
+<h2>Pembayaran dibatalkan</h2>
+<p class="muted">Tidak dihitung dalam jumlah di atas.</p>
+<ul class="items">
+  {% for line in recap.cancelled %}
+  <li>
+    <a href="/pembayaran/{{ line.id }}">{{ line.receipt_no }}</a> · <s>{{ line.amount }}</s>
+    <span class="error">Dibatalkan</span>
+    <div class="muted">{{ line.date }} · {{ line.santri_name }} · {{ line.reason }}</div>
+  </li>
+  {% endfor %}
+</ul>
+{% endif %}
+<h2>Kelebihan bayar</h2>
+<p class="muted">Bukan pemasukan dan tidak dihitung dalam jumlah di atas.</p>
+{% for group in recap.overpayments %}
+<h3>{{ group.title }}: {{ group.total }}</h3>
+<ul class="items">
+  {% for line in group.lines %}
+  <li>
+    {{ line.santri }} · {{ line.amount }}
+    <div class="muted">Transfer {{ line.date }}{% if let Some(date) = line.returned_on %} · dikembalikan {{ date }}{% endif %}</div>
+  </li>
+  {% else %}
+  <li class="muted">Tidak ada.</li>
+  {% endfor %}
+</ul>
+{% endfor %}
+{% endif %}
+{% endblock %}

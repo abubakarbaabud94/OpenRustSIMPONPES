@@ -583,6 +583,16 @@ pub async fn open_for_santri(pool: &SqlitePool, santri_id: i64) -> anyhow::Resul
     rows.into_iter().map(Bill::try_from).collect()
 }
 
+/// Every bill of a santri, cancelled ones too, oldest first.
+pub async fn all_for_santri(pool: &SqlitePool, santri_id: i64) -> anyhow::Result<Vec<Bill>> {
+    let sql = format!("{SELECT} WHERE b.santri_id = ? ORDER BY b.period, b.id");
+    let rows: Vec<BillRow> = sqlx::query_as(AssertSqlSafe(sql))
+        .bind(santri_id)
+        .fetch_all(pool)
+        .await?;
+    rows.into_iter().map(Bill::try_from).collect()
+}
+
 /// The open bills that a transfer of `received` pays exactly, see
 /// [`Bill::transfer_amount`].
 pub async fn open_by_transfer_amount(

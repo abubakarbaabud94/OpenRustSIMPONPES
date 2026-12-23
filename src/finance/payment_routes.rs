@@ -163,7 +163,7 @@ struct OpenBill {
 }
 
 /// A payment in a list.
-pub(super) struct PaymentLine {
+pub(crate) struct PaymentLine {
     pub id: i64,
     pub receipt_no: String,
     pub title: String,

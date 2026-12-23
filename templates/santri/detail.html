@@ -52,26 +52,59 @@
     {% endfor %}
   </ul>
 </section>
-{% if let Some(discounts) = discounts %}
-<section id="potongan">
-  <h2>Potongan</h2>
-  <p><a href="/santri/{{ santri.id }}/potongan/baru">Tambah potongan</a></p>
+{% if let Some(finance) = finance %}
+<section id="keuangan">
+  <h2>Keuangan</h2>
+  <p><a href="/santri/{{ santri.id }}/keuangan.csv">Unduh CSV</a></p>
+  <h3>Tagihan</h3>
   <ul class="items">
-    {% for discount in discounts %}
+    {% for bill in finance.bills %}
     <li>
-      <strong>{{ discount.fee_name }} {{ discount.value_label() }} ({{ discount.reason }})</strong>
-      <details>
-        <summary>Hapus potongan</summary>
-        <form method="post" action="/santri/{{ santri.id }}/potongan/{{ discount.id }}/hapus" class="stack">
-          <p>Potongan ini tidak lagi dipakai untuk tagihan baru.</p>
-          <button type="submit" class="danger">Ya, hapus</button>
-        </form>
-      </details>
+      <a href="/keuangan/tagihan/{{ bill.id }}">{{ bill.title }}</a>
+      <span class="muted">({{ bill.status }})</span>
+      <div class="muted">{{ bill.amount }} · Sisa {{ bill.remaining }}</div>
     </li>
     {% else %}
-    <li class="muted">Belum ada potongan.</li>
+    <li class="muted">Belum ada tagihan.</li>
     {% endfor %}
   </ul>
+  <h3>Pembayaran</h3>
+  {% if finance.payments.is_empty() %}
+  <p class="muted">Belum ada pembayaran.</p>
+  {% else %}
+  {% let payments = &finance.payments %}
+  {% include "keuangan/daftar_pembayaran.html" %}
+  {% endif %}
+  {% if !finance.overpayments.is_empty() %}
+  <h3>Kelebihan bayar</h3>
+  <ul class="items">
+    {% for line in finance.overpayments %}
+    <li>{{ line.amount }} · {{ line.status }}
+      <div class="muted">Transfer {{ line.date }}</div>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  <div id="potongan">
+    <h3>Potongan</h3>
+    <p><a href="/santri/{{ santri.id }}/potongan/baru">Tambah potongan</a></p>
+    <ul class="items">
+      {% for discount in finance.discounts %}
+      <li>
+        <strong>{{ discount.fee_name }} {{ discount.value_label() }} ({{ discount.reason }})</strong>
+        <details>
+          <summary>Hapus potongan</summary>
+          <form method="post" action="/santri/{{ santri.id }}/potongan/{{ discount.id }}/hapus" class="stack">
+            <p>Potongan ini tidak lagi dipakai untuk tagihan baru.</p>
+            <button type="submit" class="danger">Ya, hapus</button>
+          </form>
+        </details>
+      </li>
+      {% else %}
+      <li class="muted">Belum ada potongan.</li>
+      {% endfor %}
+    </ul>
+  </div>
 </section>
 {% endif %}
 {% endblock %}

@@ -1,0 +1,56 @@
+{% extends "layout.html" %}
+{% block title %}Laporan tunggakan - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Laporan tunggakan</h1>
+<p><a href="/keuangan">Kembali ke menu keuangan</a></p>
+<form method="get" action="/keuangan/laporan/tunggakan" class="stack">
+  <label>Kelas
+    <select name="class_id">
+      <option value="">Semua kelas</option>
+      {% for (id, name) in classes %}
+      <option value="{{ id }}"{% if filter.class_id.unwrap_or(0) == *id %} selected{% endif %}>{{ name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Kamar
+    <select name="room_id">
+      <option value="">Semua kamar</option>
+      {% for (id, name) in rooms %}
+      <option value="{{ id }}"{% if filter.room_id.unwrap_or(0) == *id %} selected{% endif %}>{{ name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Jenis tagihan
+    <select name="fee_type_id">
+      <option value="">Semua jenis</option>
+      {% for fee in fees %}
+      <option value="{{ fee.id }}"{% if filter.fee_type_id.unwrap_or(0) == fee.id %} selected{% endif %}>{{ fee.name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Jatuh tempo sampai bulan
+    <input type="month" name="sampai" value="{{ up_to }}" placeholder="TTTT-BB">
+  </label>
+  <button type="submit">Tampilkan</button>
+</form>
+<p>Total tunggakan</p>
+<p class="big">{{ total }}</p>
+<p class="muted">{{ santri_count }} santri, halaman {{ page }} dari {{ pages }} · <a href="/keuangan/laporan/tunggakan?{{ csv }}">Unduh CSV</a></p>
+<ul class="items">
+  {% for debtor in debtors %}
+  <li>
+    <a href="/santri/{{ debtor.santri_id }}">{{ debtor.name }}</a> · <strong>{{ debtor.total }}</strong>
+    <div class="muted">NIS {{ debtor.nis }} · Kelas {{ debtor.class }}</div>
+    {% for (title, remaining) in debtor.bills %}
+    <div>{{ title }}: {{ remaining }}</div>
+    {% endfor %}
+  </li>
+  {% else %}
+  <li class="muted">Tidak ada tunggakan.</li>
+  {% endfor %}
+</ul>
+<p class="pager">
+  {% if let Some(query) = previous %}<a href="/keuangan/laporan/tunggakan?{{ query }}">Sebelumnya</a>{% endif %}
+  {% if let Some(query) = next %}<a href="/keuangan/laporan/tunggakan?{{ query }}">Berikutnya</a>{% endif %}
+</p>
+{% endblock %}

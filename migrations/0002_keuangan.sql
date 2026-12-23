@@ -109,6 +109,11 @@ CREATE TABLE payments (
     created_at      TEXT NOT NULL
 );
 
+-- Reports by date, a bill's payments and a proof's payments.
+CREATE INDEX payments_paid_on ON payments(paid_on);
+CREATE INDEX payments_bill ON payments(bill_id);
+CREATE INDEX payments_proof ON payments(proof_id);
+
 CREATE TABLE refunds (
     id          INTEGER PRIMARY KEY,
     santri_id   INTEGER NOT NULL REFERENCES santri(id) ON DELETE RESTRICT,

@@ -2,6 +2,13 @@
 {% block title %}Keuangan - OpenRustSIMPONPES{% endblock %}
 {% block content %}
 <h1>Keuangan</h1>
+<dl>
+  <dt>Uang masuk hari ini</dt><dd>{{ today }}</dd>
+  <dt>Uang masuk bulan ini</dt><dd>{{ month }}</dd>
+  <dt>Tunggakan</dt><dd>{{ arrears }} ({{ santri_in_arrears }} santri)</dd>
+  <dt>Transfer menunggu verifikasi</dt><dd>{{ waiting_transfers }}</dd>
+  <dt>Kelebihan belum dikembalikan</dt><dd>{{ to_return }}</dd>
+</dl>
 <ul class="items">
   <li><a href="/bayar">Bayar</a>
     <div class="muted">Catat pembayaran santri dan cetak kuitansi</div>
@@ -14,6 +21,12 @@
   </li>
   <li><a href="/keuangan/tagihan">Tagihan</a>
     <div class="muted">Daftar tagihan santri dan pembuatan manual</div>
+  </li>
+  <li><a href="/keuangan/laporan/tunggakan">Laporan tunggakan</a>
+    <div class="muted">Santri yang belum melunasi tagihan</div>
+  </li>
+  <li><a href="/keuangan/laporan/rekap">Rekap pemasukan</a>
+    <div class="muted">Uang masuk harian dan bulanan</div>
   </li>
   <li><a href="/keuangan/jenis">Jenis tagihan</a>
     <div class="muted">SPP dan biaya lainnya</div>

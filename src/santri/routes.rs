@@ -13,7 +13,7 @@ use super::{ChangeError, Input, PAGE_SIZE, STATUSES, Santri, SantriFilter};
 use crate::app::AppState;
 use crate::auth::{self, CurrentUser, Role};
 use crate::error::AppError;
-use crate::finance::fees::{self, Discount};
+use crate::finance::{self, FinanceSection};
 use crate::{db, master, santri, wali};
 
 pub(crate) const NIS_REQUIRED: &str = "NIS wajib diisi";
@@ -99,7 +99,7 @@ struct DetailPage<'a> {
     notice: Option<String>,
     can_edit: bool,
     /// `None` for those who may not see anything about money.
-    discounts: Option<Vec<Discount>>,
+    finance: Option<FinanceSection>,
 }
 
 /// Asks for a notice about one of the guardians, after adding them.
@@ -359,8 +359,8 @@ async fn detail(
         .iter()
         .find(|guardian| query.wali.parse() == Ok(guardian.id))
         .and_then(|guardian| wali::routes::notice(&query.pemberitahuan, &guardian.full_name));
-    let discounts = if user.is_finance() {
-        Some(fees::discounts_for(&state.pool, id).await?)
+    let finance = if user.is_finance() {
+        Some(finance::santri_section(&state.pool, id).await?)
     } else {
         None
     };
@@ -370,7 +370,7 @@ async fn detail(
         guardians: &guardians,
         notice,
         can_edit: user.has(Role::Admin),
-        discounts,
+        finance,
     })
 }
 

@@ -8,11 +8,15 @@ pub mod fees;
 pub mod money;
 mod payment_routes;
 pub mod payments;
+mod report_routes;
+pub mod reports;
 pub mod routes;
 pub mod scheduler;
 pub mod settings;
 mod transfer_routes;
 pub mod transfers;
+
+pub(crate) use report_routes::{FinanceSection, santri_section};
 
 use crate::auth::{self, CurrentUser, Role};
 use crate::error::AppError;
