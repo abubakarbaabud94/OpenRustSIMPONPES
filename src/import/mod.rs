@@ -11,6 +11,7 @@ pub enum ImportError {
     Unsupported,
     Unreadable,
     NoHeader,
+    TooManyCells,
 }
 
 impl fmt::Display for ImportError {
@@ -22,6 +23,9 @@ impl fmt::Display for ImportError {
                 "File tidak bisa dibaca. Pastikan formatnya CSV atau Excel (.xlsx)."
             }
             Self::NoHeader => "File kosong atau tidak punya baris judul.",
+            Self::TooManyCells => {
+                "File terlalu besar untuk diimpor (maksimal 10.000 baris dan 100 kolom)"
+            }
         })
     }
 }

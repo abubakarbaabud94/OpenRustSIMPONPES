@@ -1,10 +1,11 @@
 //! Turns an uploaded CSV or Excel file into a table of text cells.
 
 use std::borrow::Cow;
-use std::io::Cursor;
+use std::collections::BTreeMap;
+use std::io::{Cursor, Read, Seek};
 use std::path::Path;
 
-use calamine::{Data, Reader};
+use calamine::{Data, Reader, Xls, Xlsx, XlsxError};
 use sha2::{Digest, Sha256};
 
 use super::ImportError;
@@ -12,7 +13,12 @@ use super::ImportError;
 /// Largest file accepted for import.
 pub const MAX_BYTES: usize = 5 * 1024 * 1024;
 
-const BOM: char = '\u{feff}';
+/// Largest table accepted. Both are checked before anything proportional to
+/// them is allocated, as a small file can describe a huge table.
+pub const MAX_ROWS: usize = 10_000;
+pub const MAX_COLUMNS: usize = 100;
+
+const UTF8_BOM: &[u8] = b"\xef\xbb\xbf";
 
 /// The contents of an imported file. Every row has exactly one cell per header,
 /// cells are trimmed, and rows without any value are left out. Header names may
@@ -57,20 +63,35 @@ pub fn read(bytes: &[u8], filename: &str) -> Result<RawTable, ImportError> {
 }
 
 /// The first row with a value is the header row.
-fn table(rows: impl IntoIterator<Item = Vec<String>>) -> Result<RawTable, ImportError> {
-    let mut rows = rows
-        .into_iter()
-        .filter(|row| row.iter().any(|cell| !cell.is_empty()));
-    let headers = rows.next().ok_or(ImportError::NoHeader)?;
-    let rows = rows
-        .map(|mut row| {
-            row.resize(headers.len(), String::new());
-            row
-        })
-        // Again: the only values of a row may have been beyond the last header.
-        .filter(|row| row.iter().any(|cell| !cell.is_empty()))
-        .collect();
-    Ok(RawTable { headers, rows })
+fn table(
+    rows: impl IntoIterator<Item = Result<Vec<String>, ImportError>>,
+) -> Result<RawTable, ImportError> {
+    let mut headers: Option<Vec<String>> = None;
+    let mut data = Vec::new();
+    for row in rows {
+        let mut row = row?;
+        // Values beyond the last header are dropped.
+        let width = headers.as_ref().map_or(row.len(), Vec::len);
+        if row.iter().take(width).all(String::is_empty) {
+            continue;
+        }
+        if headers.is_none() {
+            if width > MAX_COLUMNS {
+                return Err(ImportError::TooManyCells);
+            }
+            headers = Some(row);
+        } else if data.len() == MAX_ROWS {
+            return Err(ImportError::TooManyCells);
+        } else {
+            row.resize(width, String::new());
+            data.push(row);
+        }
+    }
+    let headers = headers.ok_or(ImportError::NoHeader)?;
+    Ok(RawTable {
+        headers,
+        rows: data,
+    })
 }
 
 fn read_csv(bytes: &[u8]) -> Result<RawTable, ImportError> {
@@ -78,22 +99,17 @@ fn read_csv(bytes: &[u8]) -> Result<RawTable, ImportError> {
     if bytes.contains(&0) {
         return Err(ImportError::Unreadable);
     }
-    let text = decode(bytes);
-    let text = text.strip_prefix(BOM).unwrap_or(&text);
-    let (delimiter, text) = header_line(text);
+    let text = decode(bytes.strip_prefix(UTF8_BOM).unwrap_or(bytes));
+    let (delimiter, text) = header_line(&text);
     let mut reader = csv::ReaderBuilder::new()
         .delimiter(delimiter)
         .has_headers(false)
         .flexible(true)
         .from_reader(text.as_bytes());
-    let rows = reader
-        .records()
-        .map(|record| {
-            record.map(|record| record.iter().map(|cell| cell.trim().to_owned()).collect())
-        })
-        .collect::<Result<Vec<Vec<String>>, _>>()
-        .map_err(|_| ImportError::Unreadable)?;
-    table(rows)
+    table(reader.records().map(|record| {
+        let record = record.map_err(|_| ImportError::Unreadable)?;
+        Ok(record.iter().map(|cell| cell.trim().to_owned()).collect())
+    }))
 }
 
 /// UTF-8, or else Windows-1252, which Excel on Windows uses when saving CSV.
@@ -138,15 +154,74 @@ fn header_line(text: &str) -> (u8, &str) {
     (delimiter, if has_name { &text[start..] } else { "" })
 }
 
-/// Reads the first worksheet.
+/// Reads the first worksheet. The content, not the extension, tells .xlsx from
+/// .xls; other spreadsheet formats are not accepted.
 fn read_excel(bytes: &[u8]) -> Result<RawTable, ImportError> {
-    let mut workbook = calamine::open_workbook_auto_from_rs(Cursor::new(bytes))
-        .map_err(|_| ImportError::Unreadable)?;
+    if let Ok(workbook) = Xlsx::new(Cursor::new(bytes)) {
+        return read_xlsx(workbook);
+    }
+    let mut workbook = Xls::new(Cursor::new(bytes)).map_err(|_| ImportError::Unreadable)?;
     let range = workbook
         .worksheet_range_at(0)
         .ok_or(ImportError::NoHeader)?
         .map_err(|_| ImportError::Unreadable)?;
-    table(range.rows().map(|row| row.iter().map(cell_text).collect()))
+    // The format itself limits a sheet to 65,536 x 256, so checking afterwards
+    // is enough.
+    if let Some((row, column)) = range.end() {
+        check_position(row, column)?;
+    }
+    table(
+        range
+            .rows()
+            .map(|row| Ok(row.iter().map(cell_text).collect())),
+    )
+}
+
+/// Walks the cells one by one: calamine's own `worksheet_range` allocates the
+/// whole rectangle between the outermost cells, however far apart they are.
+fn read_xlsx<R: Read + Seek>(mut workbook: Xlsx<R>) -> Result<RawTable, ImportError> {
+    let name = workbook
+        .sheet_names()
+        .into_iter()
+        .next()
+        .ok_or(ImportError::NoHeader)?;
+    let mut reader = match workbook.worksheet_cells_reader(&name) {
+        Ok(reader) => reader,
+        Err(XlsxError::NotAWorksheet(_)) => return Err(ImportError::NoHeader),
+        Err(_) => return Err(ImportError::Unreadable),
+    };
+
+    let mut cells = BTreeMap::new();
+    while let Some(cell) = reader.next_cell().map_err(|_| ImportError::Unreadable)? {
+        let (row, column) = cell.get_position();
+        let text = cell_text(&cell.get_value().clone().into());
+        // Formatting alone can reach far beyond the data.
+        if text.is_empty() {
+            continue;
+        }
+        check_position(row, column)?;
+        cells.insert((row, column), text);
+    }
+
+    // The table spans the columns that hold a value.
+    let columns = cells.keys().map(|&(_, column)| column);
+    let first = columns.clone().min().unwrap_or(0);
+    let width = columns.max().map_or(0, |last| (last - first) as usize + 1);
+    let mut rows = BTreeMap::new();
+    for ((row, column), text) in cells {
+        rows.entry(row)
+            .or_insert_with(|| vec![String::new(); width])[(column - first) as usize] = text;
+    }
+    table(rows.into_values().map(Ok))
+}
+
+/// Rejects a worksheet position (zero-based) outside the header row plus
+/// `MAX_ROWS` rows, or outside `MAX_COLUMNS` columns.
+fn check_position(row: u32, column: u32) -> Result<(), ImportError> {
+    if row as usize > MAX_ROWS || column as usize >= MAX_COLUMNS {
+        return Err(ImportError::TooManyCells);
+    }
+    Ok(())
 }
 
 fn cell_text(cell: &Data) -> String {

@@ -268,3 +268,102 @@ fn signature_stable() {
         "6f7eb5a6578871643e64ebb8d1839efacd37942e747cdbc77f1dba83be10e979"
     );
 }
+
+const TOO_MANY_CELLS: &str =
+    "File terlalu besar untuk diimpor (maksimal 10.000 baris dan 100 kolom)";
+
+fn assert_too_many_cells(bytes: &[u8], name: &str) {
+    let error = parse::read(bytes, name).unwrap_err();
+    assert!(
+        matches!(error, ImportError::TooManyCells),
+        "{name}: {error:?}"
+    );
+    assert_eq!(error.to_string(), TOO_MANY_CELLS);
+}
+
+/// A workbook with a text value in each of the given (row, column) cells.
+fn workbook(cells: &[(u32, u16)]) -> Vec<u8> {
+    let mut book = Workbook::new();
+    let sheet = book.add_worksheet();
+    for &(row, col) in cells {
+        sheet.write(row, col, "x").unwrap();
+    }
+    book.save_to_buffer().unwrap()
+}
+
+#[test]
+fn csv_column_limit() {
+    let header = |columns: usize| format!("{}\n1\n", vec!["h"; columns].join(","));
+    assert_eq!(csv(&header(100)).headers.len(), 100);
+    assert_too_many_cells(header(101).as_bytes(), "data.csv");
+
+    // A very wide header is rejected before any short row is padded to it.
+    let wide = format!("nis{}\n{}", ",".repeat(1_000_000), "1\n".repeat(2_000_000));
+    assert_too_many_cells(wide.as_bytes(), "data.csv");
+}
+
+#[test]
+fn csv_row_limit() {
+    // Empty rows do not count.
+    let text = |rows: usize| format!("nis\n\n{}", "1\n\n".repeat(rows));
+    assert_eq!(csv(&text(10_000)).rows.len(), 10_000);
+    assert_too_many_cells(text(10_001).as_bytes(), "data.csv");
+}
+
+#[test]
+fn xlsx_limits() {
+    let table = parse::read(&workbook(&[(0, 0), (10_000, 99)]), "data.xlsx").unwrap();
+    assert_eq!(table.headers.len(), 100);
+    assert_eq!(table.rows.len(), 1);
+
+    for far in [
+        (10_001, 0),
+        (0, 100),
+        (199_999, 0),
+        (0, 499),
+        (1_048_575, 16_383),
+    ] {
+        assert_too_many_cells(&workbook(&[(0, 0), far]), "data.xlsx");
+    }
+}
+
+#[test]
+fn xlsx_formatted_empty_cells_are_ignored() {
+    let mut book = Workbook::new();
+    let sheet = book.add_worksheet();
+    sheet.write(0, 0, "nis").unwrap();
+    sheet.write(1, 0, "1").unwrap();
+    sheet
+        .write_blank(199_999, 499, &Format::new().set_bold())
+        .unwrap();
+    sheet.write(200_000, 500, "   ").unwrap();
+    let bytes = book.save_to_buffer().unwrap();
+
+    let table = parse::read(&bytes, "data.xlsx").unwrap();
+    assert_eq!(table.headers, ["nis"]);
+    assert_eq!(table.rows, [["1"]]);
+}
+
+#[test]
+fn xlsx_table_need_not_start_at_a1() {
+    let mut book = Workbook::new();
+    let sheet = book.add_worksheet();
+    sheet.write(2, 1, "nis").unwrap();
+    sheet.write(2, 3, "nama").unwrap();
+    // A value left of the first header widens the table.
+    sheet.write(3, 0, "a").unwrap();
+    sheet.write(3, 1, "1").unwrap();
+    sheet.write(5, 3, "Budi").unwrap();
+    let bytes = book.save_to_buffer().unwrap();
+
+    let table = parse::read(&bytes, "data.xlsx").unwrap();
+    assert_eq!(table.headers, ["", "nis", "", "nama"]);
+    assert_eq!(table.rows, [["a", "1", "", ""], ["", "", "", "Budi"]]);
+}
+
+#[test]
+fn bom_removed_before_windows_1252_fallback() {
+    let table = parse::read(b"\xef\xbb\xbfnama\nAndr\xe9\n", "data.csv").unwrap();
+    assert_eq!(table.headers, ["nama"]);
+    assert_eq!(table.rows, [["Andr\u{e9}"]]);
+}
