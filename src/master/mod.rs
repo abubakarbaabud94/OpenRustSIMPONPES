@@ -174,27 +174,38 @@ pub async fn find_or_create(
     kind: MasterKind,
     name: &str,
 ) -> anyhow::Result<i64> {
+    // Takes the write lock first, so that the name cannot be added in between.
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let (id, _) = find_or_create_in(&mut tx, kind, name).await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
+/// [`find_or_create`] as part of the caller's transaction, which should be
+/// started with `BEGIN IMMEDIATE`. Also tells whether the row was added.
+pub async fn find_or_create_in(
+    conn: &mut SqliteConnection,
+    kind: MasterKind,
+    name: &str,
+) -> anyhow::Result<(i64, bool)> {
     let name = name.trim();
     ensure!(!name.is_empty(), "Nama wajib diisi");
     let table = Kind::Placement(kind).table();
-    // Takes the write lock first, so that the name cannot be added in between.
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let sql = format!("SELECT id FROM {table} WHERE name = ?");
     let found: Option<i64> = sqlx::query_scalar(AssertSqlSafe(sql))
         .bind(name)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut *conn)
         .await?;
     if let Some(id) = found {
-        return Ok(id);
+        return Ok((id, false));
     }
     let sql = format!("INSERT INTO {table}(name) VALUES (?)");
     let id = sqlx::query(AssertSqlSafe(sql))
         .bind(name)
-        .execute(&mut *tx)
+        .execute(conn)
         .await?
         .last_insert_rowid();
-    tx.commit().await?;
-    Ok(id)
+    Ok((id, true))
 }
 
 /// Adds a row (`id` is `None`) or changes one, and returns its id. Saving an

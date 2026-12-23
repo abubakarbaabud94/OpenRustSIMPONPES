@@ -459,3 +459,65 @@ async fn find_or_create_reuses_names() {
         ["1a wustha"]
     );
 }
+
+#[tokio::test]
+async fn find_or_create_in_joins_the_callers_transaction() {
+    let app = TestApp::new().await;
+    let pool = &app.state.pool;
+    for (kind, table) in [
+        (MasterKind::Class, "classes"),
+        (MasterKind::Room, "rooms"),
+        (MasterKind::Halaqah, "halaqahs"),
+    ] {
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let (id, created) = master::find_or_create_in(&mut tx, kind, " 1A Wustha ")
+            .await
+            .unwrap();
+        assert!(created);
+        let again = master::find_or_create_in(&mut tx, kind, "1a wustha")
+            .await
+            .unwrap();
+        assert_eq!(again, (id, false));
+        assert!(
+            master::find_or_create_in(&mut tx, kind, "  ")
+                .await
+                .is_err()
+        );
+        tx.rollback().await.unwrap();
+        assert_eq!(
+            scalar(&app, &format!("SELECT COUNT(*) FROM {table}")).await,
+            0
+        );
+    }
+}
+
+#[tokio::test]
+async fn delete_academic_year_even_when_active() {
+    let (app, admin) = app_with_admin().await;
+    let mut active = year("2025/2026", "2025-07-01", "2026-06-30").to_vec();
+    active.push(("active", "on"));
+    create(&app, "/tahun-ajaran", &active).await;
+    let other = year("2026/2027", "2026-07-01", "2027-06-30");
+    create(&app, "/tahun-ajaran", &other).await;
+
+    for name in ["2026/2027", "2025/2026"] {
+        let id = scalar(
+            &app,
+            &format!("SELECT id FROM academic_years WHERE name = '{name}'"),
+        )
+        .await;
+        let res = app
+            .post_form(&format!("/tahun-ajaran/{id}/hapus"), &[])
+            .await;
+        assert_redirects(&res, "/tahun-ajaran");
+
+        let rows = audit(&app).await;
+        let row = rows.last().unwrap();
+        assert_eq!(
+            (row.0, row.1.as_str(), row.2.as_str(), row.3),
+            (Some(admin), "delete", "academic_year", Some(id))
+        );
+        assert!(row.4.contains(name));
+    }
+    assert_eq!(scalar(&app, "SELECT COUNT(*) FROM academic_years").await, 0);
+}
