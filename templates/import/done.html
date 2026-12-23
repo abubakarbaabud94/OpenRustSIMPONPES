@@ -1,0 +1,17 @@
+{% extends "layout.html" %}
+{% block title %}Impor selesai - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Impor selesai</h1>
+<p>{{ saved.imported }} santri diimpor, {{ saved.skipped }} baris dilewati</p>
+{% if !saved.classes.is_empty() %}
+<p>Kelas baru: {{ saved.classes.join(", ") }}</p>
+{% endif %}
+{% if !saved.rooms.is_empty() %}
+<p>Kamar baru: {{ saved.rooms.join(", ") }}</p>
+{% endif %}
+{% if !saved.halaqahs.is_empty() %}
+<p>Halaqah baru: {{ saved.halaqahs.join(", ") }}</p>
+{% endif %}
+<p><a href="/santri">Lihat daftar santri</a></p>
+<p><a href="/impor">Impor file lain</a></p>
+{% endblock %}

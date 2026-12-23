@@ -1,0 +1,44 @@
+{% extends "layout.html" %}
+{% block title %}Pratinjau impor - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Pratinjau impor</h1>
+<p>{{ filename }}</p>
+<ul>
+  <li>{{ total }} baris dibaca</li>
+  <li>{{ ready }} baris siap</li>
+  <li>{{ failed }} baris bermasalah</li>
+</ul>
+{% if failed > 0 %}
+<h2>Baris bermasalah</h2>
+<p>Baris ini dilewati. Kalau ingin ikut diimpor, perbaiki filenya lalu unggah lagi.</p>
+<ul class="items">
+  {% for row in errors %}
+  <li>
+    <strong>Baris {{ row.row_no }}:</strong> {{ row.values.nis }} {{ row.values.full_name }}
+    {% for error in row.errors %}
+    <div class="error">{{ error }}</div>
+    {% endfor %}
+  </li>
+  {% endfor %}
+</ul>
+{% if more_errors > 0 %}
+<p class="muted">dan {{ more_errors }} baris lain</p>
+{% endif %}
+{% endif %}
+{% if ready > 0 %}
+<h2>Baris siap</h2>
+<ul class="items">
+  {% for row in samples %}
+  <li><strong>Baris {{ row.row_no }}:</strong> {{ row.values.nis }} {{ row.values.full_name }} <span class="muted">Siap</span></li>
+  {% endfor %}
+</ul>
+{% if more_samples > 0 %}
+<p class="muted">dan {{ more_samples }} baris lain</p>
+{% endif %}
+<form method="post" action="/impor/{{ id }}/simpan" class="stack">
+  <button type="submit">Simpan {{ ready }} santri</button>
+</form>
+{% endif %}
+<p><a href="/impor/{{ id }}/kolom">Ubah pencocokan kolom</a></p>
+<p><a href="/impor">Unggah file lain</a></p>
+{% endblock %}

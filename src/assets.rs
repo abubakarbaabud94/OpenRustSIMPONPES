@@ -16,6 +16,7 @@ pub async fn serve(Path(path): Path<String>) -> Result<Response, AppError> {
     let content_type = match path.rsplit_once('.').map(|(_, ext)| ext) {
         Some("css") => "text/css; charset=utf-8",
         Some("js") => "text/javascript; charset=utf-8",
+        Some("csv") => "text/csv; charset=utf-8",
         _ => "application/octet-stream",
     };
     Ok(([(header::CONTENT_TYPE, content_type)], file.data).into_response())

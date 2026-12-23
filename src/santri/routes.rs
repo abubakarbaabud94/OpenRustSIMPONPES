@@ -15,9 +15,9 @@ use crate::auth::{self, CurrentUser, Role};
 use crate::error::AppError;
 use crate::{db, master, santri, wali};
 
-const NIS_REQUIRED: &str = "NIS wajib diisi";
-const NIS_TAKEN: &str = "NIS sudah dipakai";
-const NAME_REQUIRED: &str = "Nama wajib diisi";
+pub(crate) const NIS_REQUIRED: &str = "NIS wajib diisi";
+pub(crate) const NIS_TAKEN: &str = "NIS sudah dipakai";
+pub(crate) const NAME_REQUIRED: &str = "Nama wajib diisi";
 const GENDER_REQUIRED: &str = "Jenis kelamin wajib dipilih";
 const BAD_BIRTH_DATE: &str = "Tanggal lahir tidak valid (format TTTT-BB-HH)";
 const BAD_ENTRY_DATE: &str = "Tanggal masuk tidak valid (format TTTT-BB-HH)";

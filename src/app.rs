@@ -12,6 +12,7 @@ use crate::assets;
 use crate::auth::routes as auth_routes;
 use crate::config::DataDir;
 use crate::error::AppError;
+use crate::import::routes as import_routes;
 use crate::master::routes as master_routes;
 use crate::santri::routes as santri_routes;
 use crate::setup::code::SetupCode;
@@ -61,6 +62,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(master_routes::router())
         .merge(santri_routes::router())
         .merge(wali_routes::router())
+        .merge(import_routes::router())
         .route("/health", get(health))
         .route("/static/{*path}", get(assets::serve))
         .fallback(not_found)

@@ -1,0 +1,17 @@
+{% extends "layout.html" %}
+{% block title %}Impor data - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Impor data santri dan wali</h1>
+{% if let Some(error) = error %}
+<p class="error" role="alert">{{ error }}</p>
+{% endif %}
+<p>Unggah file CSV atau Excel (.xlsx), maksimal 5 MB. Baris pertama berisi judul kolom. Setelah ini Anda mencocokkan kolom dan melihat pratinjau sebelum data disimpan.</p>
+<p><a href="/static/templat-impor-santri.csv" download>Unduh templat CSV</a></p>
+<p class="muted">Kalau NIS diawali angka 0, atur kolom NIS sebagai teks di Excel supaya angka 0 tidak hilang.</p>
+<form method="post" action="/impor" enctype="multipart/form-data" class="stack">
+  <label>File
+    <input type="file" name="file" accept=".csv,.xlsx" required>
+  </label>
+  <button type="submit">Unggah</button>
+</form>
+{% endblock %}

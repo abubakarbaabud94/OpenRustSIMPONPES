@@ -1,0 +1,23 @@
+{% extends "layout.html" %}
+{% block title %}Cocokkan kolom - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Cocokkan kolom</h1>
+<p>{{ filename }}: {{ rows }} baris data. Pilih kolom file untuk setiap isian. Tanda * wajib dipilih.</p>
+{% for error in errors %}
+<p class="error" role="alert">{{ error }}</p>
+{% endfor %}
+<form method="post" action="/impor/{{ id }}/kolom" class="stack">
+  {% for choice in choices %}
+  <label>{{ choice.label }}{% if choice.required %} *{% endif %}
+    <select name="{{ choice.key }}">
+      <option value="">(tidak dipakai)</option>
+      {% for column in columns %}
+      <option value="{{ loop.index0 }}"{% if choice.column == Some(loop.index0 + 0) %} selected{% endif %}>{{ column }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  {% endfor %}
+  <button type="submit">Lihat pratinjau</button>
+</form>
+<p><a href="/impor">Unggah file lain</a></p>
+{% endblock %}

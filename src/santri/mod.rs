@@ -4,6 +4,7 @@
 pub mod routes;
 
 use serde_json::json;
+use sqlx::sqlite::SqliteQueryResult;
 use sqlx::{AssertSqlSafe, QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 use time::OffsetDateTime;
 
@@ -208,26 +209,13 @@ async fn exists(conn: &mut SqliteConnection, table: &'static str, id: i64) -> an
         .await?)
 }
 
-/// Adds a santri (`id` is `None`) or changes one, and returns the id.
-pub async fn save(
-    pool: &SqlitePool,
-    actor: i64,
+/// Inserts (`id` is `None`) or updates the row, without any check.
+async fn write_in(
+    conn: &mut SqliteConnection,
     id: Option<i64>,
     input: &Input,
-) -> Result<i64, ChangeError> {
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    for (table, wanted, unknown) in [
-        ("classes", input.class_id, ChangeError::UnknownClass),
-        ("rooms", input.room_id, ChangeError::UnknownRoom),
-        ("halaqahs", input.halaqah_id, ChangeError::UnknownHalaqah),
-    ] {
-        if let Some(wanted) = wanted
-            && !exists(&mut tx, table, wanted).await?
-        {
-            return Err(unknown);
-        }
-    }
-    let now = db::timestamp(OffsetDateTime::now_utc())?;
+    now: &str,
+) -> sqlx::Result<SqliteQueryResult> {
     // Both statements take the values in this order, followed by one more.
     let sql = match id {
         None => {
@@ -252,12 +240,43 @@ pub async fn save(
         .bind(input.halaqah_id)
         .bind(&input.status)
         .bind(&input.entry_date)
-        .bind(&now);
+        .bind(now);
     let query = match id {
-        None => query.bind(&now),
+        None => query.bind(now),
         Some(id) => query.bind(id),
     };
-    let result = query.execute(&mut *tx).await?;
+    query.execute(conn).await
+}
+
+/// Adds a santri as part of the caller's transaction and returns the id. The
+/// caller has checked everything and writes the activity log entry.
+pub async fn insert_in(conn: &mut SqliteConnection, input: &Input) -> anyhow::Result<i64> {
+    let now = db::timestamp(OffsetDateTime::now_utc())?;
+    let result = write_in(conn, None, input, &now).await?;
+    Ok(result.last_insert_rowid())
+}
+
+/// Adds a santri (`id` is `None`) or changes one, and returns the id.
+pub async fn save(
+    pool: &SqlitePool,
+    actor: i64,
+    id: Option<i64>,
+    input: &Input,
+) -> Result<i64, ChangeError> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    for (table, wanted, unknown) in [
+        ("classes", input.class_id, ChangeError::UnknownClass),
+        ("rooms", input.room_id, ChangeError::UnknownRoom),
+        ("halaqahs", input.halaqah_id, ChangeError::UnknownHalaqah),
+    ] {
+        if let Some(wanted) = wanted
+            && !exists(&mut tx, table, wanted).await?
+        {
+            return Err(unknown);
+        }
+    }
+    let now = db::timestamp(OffsetDateTime::now_utc())?;
+    let result = write_in(&mut tx, id, input, &now).await?;
     let saved = match id {
         None => result.last_insert_rowid(),
         Some(_) if result.rows_affected() == 0 => return Err(ChangeError::NotFound),
