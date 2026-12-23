@@ -32,6 +32,7 @@ const SEVERAL_SANTRI: &str = "Pilih salah satu santri di bawah, lalu simpan lagi
 pub(super) fn router() -> Router<AppState> {
     Router::new()
         .route(LIST_PATH, get(list))
+        .route("/keuangan/tagihan/buat-bulan-ini", post(create_current))
         .route("/keuangan/tagihan/baru", get(new_page).post(create))
         .route("/keuangan/tagihan/{id}", get(detail))
         .route("/keuangan/tagihan/{id}/batalkan", post(cancel))
@@ -424,6 +425,17 @@ async fn create(
             .ok_or(AppError::NotFound)?;
         return refuse(&format!("Sudah ada tagihan {title} untuk santri ini")).await;
     }
+    Ok(done(&report))
+}
+
+/// Makes this month's monthly bills that are still missing.
+async fn create_current(
+    State(state): State<AppState>,
+    user: CurrentUser,
+) -> Result<Response, AppError> {
+    require_finance(&user)?;
+    let zone = settings::zone(&state.pool).await?;
+    let report = billing::generate_current(&state.pool, user.id, clock::local_today(zone)).await?;
     Ok(done(&report))
 }
 

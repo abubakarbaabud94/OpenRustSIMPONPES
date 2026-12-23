@@ -8,6 +8,7 @@ use anyhow::Context;
 use clap::{Args, Parser, Subcommand};
 use openrustsimponpes::app::{AppState, build_router};
 use openrustsimponpes::config::{self, DataDir};
+use openrustsimponpes::finance::scheduler;
 use openrustsimponpes::setup::code::SetupCode;
 use openrustsimponpes::{db, setup};
 
@@ -88,6 +89,9 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
             }
         });
     }
+
+    // Monthly bills, including those missed while the program was not running.
+    scheduler::spawn(pool.clone());
 
     let router = build_router(AppState {
         pool,

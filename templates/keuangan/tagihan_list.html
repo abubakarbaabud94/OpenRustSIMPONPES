@@ -4,6 +4,9 @@
 <h1>Tagihan</h1>
 <p><a href="/keuangan">Kembali ke menu keuangan</a></p>
 <p><a href="/keuangan/tagihan/baru">Buat tagihan</a></p>
+<form method="post" action="/keuangan/tagihan/buat-bulan-ini">
+  <button type="submit">Buat tagihan bulan ini</button>
+</form>
 {% if let Some(notice) = notice %}
 <p role="status"><strong>{{ notice }}</strong></p>
 {% endif %}

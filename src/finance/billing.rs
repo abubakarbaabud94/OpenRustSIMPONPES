@@ -1,7 +1,9 @@
-//! Creating bills for one santri or a group of them.
+//! Creating bills: by hand for one santri or a group of them, and the monthly
+//! bills that are made automatically.
 
 use serde_json::json;
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
+use time::Date;
 
 use super::bills::{self, BillSource, CodeAllocator, CreateOutcome, NewBill, Refused};
 use super::fees::{self, FeeType, Recurrence, applies_to};
@@ -10,6 +12,13 @@ use crate::audit;
 
 /// The longest typed bill title, in characters.
 const MAX_TITLE_CHARS: usize = 100;
+/// How many months, the latest included, are made up for after the program did
+/// not run.
+const MAX_CATCH_UP: i32 = 12;
+/// Dates outside these years mean a broken PC clock or a damaged setting.
+const YEARS: std::ops::RangeInclusive<i32> = 2000..=2100;
+/// The setting with the latest period that monthly bills were made for.
+const LAST_PERIOD: &str = "last_generated_period";
 
 /// Who is billed. Only active santri are.
 #[derive(Debug, Clone)]
@@ -184,6 +193,144 @@ pub async fn generate_for(
         "skipped_scope": report.skipped_scope,
     });
     audit::log(&mut *tx, Some(actor), "generate", "bill", None, detail).await?;
+    tx.commit().await?;
+    Ok(report)
+}
+
+/// Months since year 0 of a stored period, or `None` if it is not a `YYYY-MM`
+/// within [`YEARS`].
+fn month_index(period: &str) -> Option<i32> {
+    if !clock::valid_period(period) {
+        return None;
+    }
+    let (year, month) = period.split_once('-')?;
+    let year: i32 = year.parse().ok().filter(|year| YEARS.contains(year))?;
+    Some(year * 12 + month.parse::<i32>().ok()? - 1)
+}
+
+fn period_at(index: i32) -> String {
+    format!("{:04}-{:02}", index / 12, index % 12 + 1)
+}
+
+/// The periods to make bills for, oldest first. A month is due from its billing
+/// day on. After `last` come all due months, at most [`MAX_CATCH_UP`] of them;
+/// without it only the month of `today`.
+fn due_periods(last: Option<i32>, today: Date, billing_day: u8) -> Vec<String> {
+    if !YEARS.contains(&today.year()) {
+        return Vec::new();
+    }
+    let current = today.year() * 12 + i32::from(u8::from(today.month())) - 1;
+    let latest = if today.day() >= billing_day {
+        current
+    } else {
+        current - 1
+    };
+    let first = match last {
+        Some(last) => (last + 1).max(latest - MAX_CATCH_UP + 1),
+        None => current,
+    };
+    (first..=latest).map(period_at).collect()
+}
+
+/// Makes the monthly bills that are due on `today`, one transaction per period,
+/// and returns what was done for each.
+pub async fn generate_due(
+    pool: &SqlitePool,
+    today: Date,
+) -> anyhow::Result<Vec<(String, GenerateReport)>> {
+    let billing_day = settings::billing_day(pool).await?;
+    let stored = settings::get(pool, LAST_PERIOD).await?;
+    let last = stored.as_deref().and_then(month_index);
+    if let Some(value) = &stored
+        && last.is_none()
+    {
+        eprintln!("warning: ignoring invalid {LAST_PERIOD}: {value:?}");
+    }
+    let mut reports = Vec::new();
+    for period in due_periods(last, today, billing_day) {
+        let report = generate_monthly(pool, None, &period).await?;
+        reports.push((period, report));
+    }
+    Ok(reports)
+}
+
+/// Makes the monthly bills of the month of `today` at once, whatever the billing
+/// day, for santri and fee types added since the automatic run.
+pub async fn generate_current(
+    pool: &SqlitePool,
+    actor: i64,
+    today: Date,
+) -> anyhow::Result<GenerateReport> {
+    generate_monthly(pool, Some(actor), &clock::period_of(today)).await
+}
+
+/// Bills every active monthly fee of one period to the active santri it applies
+/// to. Bills that exist, cancelled ones too, are left alone. `actor` is `None`
+/// for the automatic run.
+async fn generate_monthly(
+    pool: &SqlitePool,
+    actor: Option<i64>,
+    period: &str,
+) -> anyhow::Result<GenerateReport> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let fee_ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM fee_types WHERE active = 1 AND recurrence = 'bulanan' ORDER BY name",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    let santri = targeted(&mut tx, &Target::AllActive).await?;
+
+    let mut report = GenerateReport::default();
+    let mut codes = CodeAllocator::load(&mut tx).await?;
+    for fee_id in fee_ids {
+        let fee = fees::find_in(&mut tx, fee_id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("fee type {fee_id} disappeared"))?;
+        let title = format!("{} {}", fee.name, clock::period_label(period));
+        for (santri_id, gender, class_id) in &santri {
+            if !applies_to(&fee, gender, *class_id) {
+                report.skipped_scope += 1;
+                continue;
+            }
+            let new = NewBill {
+                santri_id: *santri_id,
+                fee_type_id: fee.id,
+                period: period.to_owned(),
+                title: title.clone(),
+                gross_amount: fee.default_amount,
+                source: BillSource::Otomatis,
+                reissue_cancelled: false,
+            };
+            match bills::create_with_codes_in(&mut tx, actor, new, &mut codes).await? {
+                CreateOutcome::Created(_) => report.created += 1,
+                CreateOutcome::AlreadyExists => report.existing += 1,
+                CreateOutcome::Exempt => report.exempt += 1,
+            }
+        }
+    }
+
+    // Read in this transaction, so that the setting never moves backwards.
+    let last: Option<String> = sqlx::query_scalar("SELECT value FROM app_settings WHERE key = ?")
+        .bind(LAST_PERIOD)
+        .fetch_optional(&mut *tx)
+        .await?;
+    if last.as_deref().and_then(month_index) < month_index(period) {
+        settings::set_in(&mut tx, LAST_PERIOD, period).await?;
+    }
+    let source = if actor.is_some() {
+        "tombol"
+    } else {
+        "otomatis"
+    };
+    let detail = json!({
+        "period": period,
+        "source": source,
+        "created": report.created,
+        "existing": report.existing,
+        "exempt": report.exempt,
+        "skipped_scope": report.skipped_scope,
+    });
+    audit::log(&mut *tx, actor, "generate", "bill", None, detail).await?;
     tx.commit().await?;
     Ok(report)
 }

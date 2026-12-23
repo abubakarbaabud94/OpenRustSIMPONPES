@@ -7,6 +7,7 @@ pub mod clock;
 pub mod fees;
 pub mod money;
 pub mod routes;
+pub mod scheduler;
 pub mod settings;
 
 use crate::auth::{self, CurrentUser, Role};

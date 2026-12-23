@@ -26,7 +26,7 @@ serde_urlencoded = "0.7.1"
 sha2 = "0.11.3"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
 time = { version = "0.3.55", features = ["formatting", "parsing"] }
-tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread", "net", "sync"] }
+tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
 toml = "1.2.3"
 webbrowser = "1.2.8"
 zip = { version = "9.1", default-features = false, features = ["deflate"] }
