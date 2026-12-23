@@ -1,0 +1,45 @@
+{% extends "layout.html" %}
+{% block title %}Pengaturan keuangan - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Pengaturan keuangan</h1>
+<p><a href="/keuangan">Kembali ke menu keuangan</a></p>
+{% if let Some(error) = error %}
+<p class="error" role="alert">{{ error }}</p>
+{% endif %}
+<form method="post" action="/keuangan/pengaturan" class="stack">
+  <label>Tanggal pembuatan tagihan bulanan (1 sampai 28)
+    <input type="number" name="billing_day" value="{{ fields.billing_day }}" min="1" max="28" inputmode="numeric" required>
+  </label>
+  <label>Zona waktu pondok
+    <select name="zone">
+      {% for (zone, label) in zones %}
+      <option value="{{ zone.as_str() }}"{% if zone.as_str() == fields.zone %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <button type="submit">Simpan</button>
+</form>
+<h2>Rekening tujuan</h2>
+<p><a href="/keuangan/rekening/baru">Tambah rekening</a></p>
+<ul class="items">
+  {% for account in active %}
+  <li>
+    <a href="/keuangan/rekening/{{ account.id }}">{{ account.bank_name }} {{ account.account_number }}</a>
+    <div class="muted">a.n. {{ account.account_holder }}</div>
+  </li>
+  {% else %}
+  <li class="muted">Belum ada rekening aktif.</li>
+  {% endfor %}
+</ul>
+{% if !inactive.is_empty() %}
+<h2>Rekening nonaktif</h2>
+<ul class="items">
+  {% for account in inactive %}
+  <li>
+    <a href="/keuangan/rekening/{{ account.id }}">{{ account.bank_name }} {{ account.account_number }}</a>
+    <div class="muted">a.n. {{ account.account_holder }}</div>
+  </li>
+  {% endfor %}
+</ul>
+{% endif %}
+{% endblock %}

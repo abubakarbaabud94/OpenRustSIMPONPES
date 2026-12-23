@@ -6,7 +6,7 @@ use time::OffsetDateTime;
 use crate::db;
 
 /// Adds one entry. `action` is `create`, `update`, `delete`, `deactivate`,
-/// `reset_password`, `import`, or for guardians `attach`, `detach` or
+/// `activate`, `reset_password`, `import`, or for guardians `attach`, `detach` or
 /// `set_primary`. `detail` must never hold a password or a
 /// password hash.
 ///

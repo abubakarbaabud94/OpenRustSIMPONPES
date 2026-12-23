@@ -2,6 +2,7 @@
 
 pub mod clock;
 pub mod money;
+pub mod routes;
 pub mod settings;
 
 use crate::auth::{self, CurrentUser, Role};

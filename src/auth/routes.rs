@@ -17,6 +17,7 @@ use sqlx::SqlitePool;
 use super::{CurrentUser, SESSION_COOKIE, password, rate_limit, session, session_token};
 use crate::app::AppState;
 use crate::error::AppError;
+use crate::finance::settings;
 
 const WRONG_CREDENTIALS: &str = "Username atau password salah";
 const TOO_MANY_ATTEMPTS: &str = "Terlalu banyak percobaan. Coba lagi dalam 15 menit.";
@@ -44,6 +45,8 @@ struct HomePage<'a> {
     full_name: &'a str,
     lan_url: &'a str,
     qr_svg: &'a str,
+    /// Set for finance users while there is no active bank account.
+    missing_account: bool,
 }
 
 #[derive(Deserialize)]
@@ -161,11 +164,14 @@ pub async fn logout(
 pub async fn home(State(state): State<AppState>, user: CurrentUser) -> Result<Response, AppError> {
     let lan_url = lan_url(local_ip_address::local_ip().ok(), state.port);
     let qr_svg = qr_svg(&lan_url)?;
+    let missing_account =
+        user.is_finance() && settings::list_accounts(&state.pool, true).await?.is_empty();
     render(HomePage {
         user: Some(&user),
         full_name: &user.full_name,
         lan_url: &lan_url,
         qr_svg: &qr_svg,
+        missing_account,
     })
 }
 

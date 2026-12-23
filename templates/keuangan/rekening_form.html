@@ -1,0 +1,36 @@
+{% extends "layout.html" %}
+{% block title %}{% if target.is_some() %}Ubah{% else %}Tambah{% endif %} rekening - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>{% if target.is_some() %}Ubah{% else %}Tambah{% endif %} rekening</h1>
+<p><a href="/keuangan/pengaturan">Kembali ke pengaturan keuangan</a></p>
+{% if let Some(error) = error %}
+<p class="error" role="alert">{{ error }}</p>
+{% endif %}
+<form method="post" action="/keuangan/rekening/{% if let Some(account) = target %}{{ account.id }}{% else %}baru{% endif %}" class="stack">
+  <label>Nama bank
+    <input type="text" name="bank_name" value="{{ fields.bank_name }}" maxlength="100" autocomplete="off" required>
+  </label>
+  <label>Nomor rekening
+    <input type="text" name="account_number" value="{{ fields.account_number }}" inputmode="numeric" autocomplete="off" required>
+  </label>
+  <label>Atas nama
+    <input type="text" name="account_holder" value="{{ fields.account_holder }}" maxlength="100" autocomplete="off" required>
+  </label>
+  <button type="submit">Simpan</button>
+</form>
+{% if let Some(account) = target %}
+{% if account.active %}
+<h2>Nonaktifkan</h2>
+<p>Rekening nonaktif tidak lagi ditampilkan sebagai tujuan transfer.</p>
+<form method="post" action="/keuangan/rekening/{{ account.id }}/nonaktifkan" class="stack">
+  <button type="submit" class="danger">Nonaktifkan</button>
+</form>
+{% else %}
+<h2>Aktifkan</h2>
+<p>Rekening ini nonaktif.</p>
+<form method="post" action="/keuangan/rekening/{{ account.id }}/aktifkan" class="stack">
+  <button type="submit">Aktifkan</button>
+</form>
+{% endif %}
+{% endif %}
+{% endblock %}

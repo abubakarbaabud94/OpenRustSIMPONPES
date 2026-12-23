@@ -3,6 +3,9 @@
 {% block content %}
 <h1>Beranda</h1>
 <p>Assalamu'alaikum, {{ full_name }}.</p>
+{% if missing_account %}
+<p class="error">Rekening tujuan belum diisi. <a href="/keuangan/pengaturan">Isi di pengaturan keuangan</a>.</p>
+{% endif %}
 <h2>Buka dari HP</h2>
 <p>Sambungkan HP ke jaringan Wi-Fi yang sama, lalu pindai kode QR ini atau ketik alamatnya.</p>
 <p><a href="{{ lan_url }}">{{ lan_url }}</a></p>

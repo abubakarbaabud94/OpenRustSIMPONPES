@@ -13,6 +13,9 @@
     <nav>
       <a href="/">Beranda</a>
       <a href="/santri">Santri</a>
+      {% if user.is_finance() %}
+      <a href="/keuangan">Keuangan</a>
+      {% endif %}
       {% if user.is_admin() %}
       <a href="/pengguna">Pengguna</a>
       <a href="/impor">Impor data</a>

@@ -33,6 +33,17 @@
   <label>Ulangi password
     <input type="password" name="password_confirm" autocomplete="new-password" minlength="8" required>
   </label>
+  <h2>Rekening tujuan transfer (boleh dikosongkan)</h2>
+  <label>Nama bank
+    <input type="text" name="bank_name" value="{{ form.bank_name }}" maxlength="100" autocomplete="off">
+  </label>
+  <label>Nomor rekening
+    <input type="text" name="account_number" value="{{ form.account_number }}" inputmode="numeric" autocomplete="off">
+  </label>
+  <label>Atas nama
+    <input type="text" name="account_holder" value="{{ form.account_holder }}" maxlength="100" autocomplete="off">
+  </label>
+  <h2>Logo</h2>
   <!-- Keep last: the server reports a too large upload after reading the other fields. -->
   <label>Logo pondok (boleh dikosongkan; PNG atau JPG, maksimal 1 MB)
     <input type="file" name="logo" accept="image/png,image/jpeg">

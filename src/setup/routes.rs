@@ -16,6 +16,7 @@ use crate::auth::routes::start_session;
 use crate::auth::{CurrentUser, Role, password, rate_limit};
 use crate::db;
 use crate::error::AppError;
+use crate::finance::settings::{self, AccountInput};
 use crate::setup;
 use crate::setup::code::Verdict;
 use crate::users;
@@ -41,6 +42,9 @@ struct SetupForm {
     password: String,
     password_confirm: String,
     setup_code: String,
+    bank_name: String,
+    account_number: String,
+    account_holder: String,
     logo: Option<Logo>,
 }
 
@@ -159,8 +163,8 @@ pub async fn submit(
             return show(&form, needs_code, Some(message));
         }
     }
-    let logo_extension = match validate(&form) {
-        Ok(extension) => extension,
+    let (logo_extension, account) = match validate(&form) {
+        Ok(checked) => checked,
         Err(message) => return show(&form, needs_code, Some(message)),
     };
 
@@ -168,7 +172,7 @@ pub async fn submit(
     let hash = tokio::task::spawn_blocking(move || password::hash(&password))
         .await
         .map_err(anyhow::Error::from)??;
-    let user_id = save(&state, &form, logo_extension, &hash).await?;
+    let user_id = save(&state, &form, logo_extension, account.as_ref(), &hash).await?;
     let response = start_session(&state.pool, user_id, &hash).await?;
     Ok(response.unwrap_or_else(|| Redirect::to("/login").into_response()))
 }
@@ -185,6 +189,9 @@ async fn read_form(mut multipart: Multipart, form: &mut SetupForm) -> Result<(),
             "password" => &mut form.password,
             "password_confirm" => &mut form.password_confirm,
             "setup_code" => &mut form.setup_code,
+            "bank_name" => &mut form.bank_name,
+            "account_number" => &mut form.account_number,
+            "account_holder" => &mut form.account_holder,
             "logo" => {
                 let filename = field.file_name().unwrap_or_default().to_owned();
                 let content = field.bytes().await?.to_vec();
@@ -210,8 +217,10 @@ async fn read_form(mut multipart: Multipart, form: &mut SetupForm) -> Result<(),
     Ok(())
 }
 
-/// Returns the extension of the logo, if one was uploaded.
-fn validate(form: &SetupForm) -> Result<Option<&'static str>, &'static str> {
+/// The extension of the logo and the bank account, each only if filled in.
+type Checked = (Option<&'static str>, Option<AccountInput>);
+
+fn validate(form: &SetupForm) -> Result<Checked, &'static str> {
     if form.pondok_name.is_empty() {
         return Err("Nama pondok wajib diisi");
     }
@@ -233,15 +242,30 @@ fn validate(form: &SetupForm) -> Result<Option<&'static str>, &'static str> {
     if form.password != form.password_confirm {
         return Err("Konfirmasi password tidak sama");
     }
-    form.logo.as_ref().map(Logo::extension).transpose()
+    let account = bank_account(form)?;
+    let logo_extension = form.logo.as_ref().map(Logo::extension).transpose()?;
+    Ok((logo_extension, account))
 }
 
-/// Stores the profile, the logo and the admin, returning the admin's id. Fails
-/// with `Forbidden` if another request completed the setup first.
+/// The bank account is optional, but all three of its fields go together.
+fn bank_account(form: &SetupForm) -> Result<Option<AccountInput>, &'static str> {
+    let fields = [&form.bank_name, &form.account_number, &form.account_holder];
+    if fields.iter().all(|field| field.is_empty()) {
+        return Ok(None);
+    }
+    if fields.iter().any(|field| field.is_empty()) {
+        return Err("Lengkapi nama bank, nomor rekening, dan atas nama, atau kosongkan ketiganya");
+    }
+    AccountInput::new(&form.bank_name, &form.account_number, &form.account_holder).map(Some)
+}
+
+/// Stores the profile, the logo, the admin and the bank account, returning the
+/// admin's id. Fails with `Forbidden` if another request completed the setup first.
 async fn save(
     state: &AppState,
     form: &SetupForm,
     logo_extension: Option<&str>,
+    account: Option<&AccountInput>,
     password_hash: &str,
 ) -> Result<i64, AppError> {
     // Takes the write lock first, so that two setups cannot both pass the check.
@@ -276,6 +300,9 @@ async fn save(
         .bind(Role::Admin.as_str())
         .execute(&mut *tx)
         .await?;
+    if let Some(account) = account {
+        settings::add_account_in(&mut tx, user_id, account).await?;
+    }
     // Written only by the request that won, before the profile becomes visible.
     if let (Some(name), Some(logo)) = (&logo_name, &form.logo) {
         let path = state.data_dir.uploads.join(name);
