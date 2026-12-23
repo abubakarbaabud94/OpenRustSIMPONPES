@@ -1,6 +1,6 @@
 // Browser test of a fresh installation on a phone-sized screen: setup wizard,
-// users, master data, import, guardians, the finance pages as the treasurer and
-// what an ustadz may see.
+// users, master data, import, guardians, the finance pages as the treasurer,
+// what an ustadz may see and the hafalan pages.
 //
 // Run with tests/e2e/run.sh. To run against a server started by hand (with an
 // empty data folder): BASE_URL=http://127.0.0.1:8080 node tests/e2e/smoke.mjs
@@ -95,6 +95,17 @@ const text = () => page.locator('main').innerText();
 const value = (term) => page.locator(`dt:text-is("${term}") + dd`).innerText();
 /** Rupiah as the program writes them. */
 const rupiah = (amount) => `Rp ${String(amount).replace(/\B(?=(\d{3})+$)/g, '.')}`;
+
+/** Waits until htmx has finished swapping and settling. */
+async function settled() {
+  await page.waitForFunction(() => !document.querySelector('.htmx-request, .htmx-swapping, .htmx-settling, .htmx-added'));
+}
+
+/** Waits for the line under the setoran form that says how long the surah is. */
+async function surahHint(expected) {
+  await page.locator('#surah-hint', { hasText: expected }).waitFor();
+  await settled();
+}
 
 /** Downloads the CSV behind the link and checks that a spreadsheet can read it. */
 async function downloadCsv(header) {
@@ -430,6 +441,148 @@ try {
   await openRefused('/keuangan', 403, 'ustadz-keuangan-ditolak');
   await expectText('Akses ditolak');
   await openRefused('/tidak-ada', 404, 'tidak-ditemukan');
+
+  // 12. Hafalan settings, by the admin: the types, the order and one more grade.
+  await page.goto('/');
+  await logout();
+  await login(ADMIN);
+  await follow(link('Hafalan'), '/hafalan');
+  await expectText('Jenis setoran belum diatur.', 'Ahmad Fauzi');
+  assert.equal(await link('Setor').count(), 0, 'setoran are offered before the types are chosen');
+  await capture('hafalan-belum-diatur');
+  await follow(link('Pengaturan'), '/hafalan/pengaturan');
+  await capture('hafalan-pengaturan-awal');
+  await page.getByLabel('2 jenis: Ziyadah, Murajaah').check();
+  await follow(button('Pakai susunan ini'), '/hafalan/pengaturan');
+  await link('Ziyadah').waitFor();
+  await expectText('Ziyadah', 'Murajaah', 'Menambah hafalan', 'Tidak menambah hafalan');
+  assert.equal(await button('Pakai susunan ini').count(), 0, 'the preset is offered twice');
+  await page.getByLabel('Urutan surah').selectOption('juz30');
+  // The address does not change, so wait for the answer itself.
+  await Promise.all([page.waitForNavigation(), button('Simpan').click()]);
+  assert.equal(await page.getByLabel('Urutan surah').inputValue(), 'juz30', 'the order was not saved');
+  await capture('hafalan-pengaturan');
+  await follow(link('Tambah nilai'), '/hafalan/nilai/baru');
+  await page.getByLabel('Nama', { exact: true }).fill('Jayyid Jiddan');
+  assert.ok(await page.getByLabel('Dihitung ke total hafalan').isChecked());
+  await capture('hafalan-nilai-baru');
+  await follow(button('Simpan'), '/hafalan/pengaturan');
+  await expectText('Jayyid Jiddan');
+  await capture('hafalan-pengaturan-nilai');
+  await follow(link('Ziyadah'), /^\/hafalan\/jenis\/\d+$/);
+  await capture('hafalan-jenis-ubah');
+  await open('/hafalan', 'hafalan-beranda-admin');
+  await expectText('Ahmad Fauzi');
+  assert.ok(!(await text()).includes('Siti Aminah'), 'two halaqahs are listed at once');
+  await page.locator('[name=halaqah]').selectOption({ label: 'Halaqah Umar' });
+  await page.getByText('Siti Aminah').waitFor();
+  await settled();
+  await capture('hafalan-beranda-admin-halaqah');
+
+  // 13. The ustadz records a setoran from the list of their santri.
+  await logout();
+  await login(USTADZ);
+  await follow(link('Hafalan'), '/hafalan');
+  await expectText('Ahmad Fauzi', 'Setoran terakhir: belum pernah');
+  assert.ok(!(await text()).includes('Siti Aminah'), 'santri of another halaqah is listed');
+  await capture('hafalan-beranda-ustadz');
+  // The button keeps its word on one line, however long the text beside it.
+  const lines = await link('Setor').evaluate((a) => {
+    const range = document.createRange();
+    range.selectNodeContents(a);
+    return range.getClientRects().length;
+  });
+  assert.equal(lines, 1, 'the Setor button wraps');
+
+  const setorPath = `/hafalan${own}/setor`;
+  const field = (label) => page.getByLabel(label, { exact: true });
+  const surahStart = page.locator('[name=start_surah]');
+  const surahEnd = page.locator('[name=end_surah]');
+
+  // The flow a setoran takes, timed: from the list to the saved message.
+  const before = performance.now();
+  await follow(link('Setor'), setorPath);
+  await field('Ayat akhir').fill('7');
+  await page.getByLabel('Mumtaz').check();
+  await follow(button('Simpan'), '/hafalan');
+  await page.getByRole('status').filter({ hasText: 'tersimpan' }).waitFor();
+  const flow = Math.round(performance.now() - before);
+  console.log(`waktu alur Setor (daftar sampai tersimpan): ${flow} ms`);
+  await expectText('Setoran Ahmad Fauzi tersimpan', 'Al-Fatihah 1–7');
+  await capture('hafalan-tersimpan');
+
+  // The next one starts where this one ended, in the order chosen.
+  await follow(link('Setor'), setorPath);
+  assert.equal(await surahStart.inputValue(), '114', 'Juz 30 first continues with An-Nas');
+  assert.equal(await field('Ayat awal').inputValue(), '1');
+  assert.equal(await surahEnd.inputValue(), '114');
+  assert.ok(await page.getByLabel('Ziyadah').isChecked(), 'the type used last is not chosen');
+  await surahHint('Surah An-Nas: 6 ayat');
+  await capture('hafalan-setor-lanjutan');
+
+  // The end surah follows the start surah and can be changed; htmx keeps the
+  // number of ayat below up to date.
+  await surahStart.selectOption('112');
+  await surahHint('Surah Al-Ikhlas: 4 ayat');
+  assert.equal(await surahEnd.inputValue(), '112', 'the end surah does not follow');
+  await surahEnd.selectOption('114');
+  await surahHint('Surah An-Nas: 6 ayat');
+  await field('Ayat akhir').fill('6');
+  await page.getByLabel('Jayyid Jiddan').check();
+  await field('Catatan (boleh kosong)').fill('Lancar, perhatikan mad');
+  await capture('hafalan-setor-lintas-surah');
+  await follow(button('Simpan'), '/hafalan');
+  await expectText('tersimpan', 'Al-Ikhlas 1 – An-Nas 6');
+  await follow(link('Lihat'), /^\/hafalan\/setoran\/\d+$/);
+  await expectText('Al-Ikhlas 1 – An-Nas 6', 'Ustadz Muhammad Hasan Basri', 'Lancar, perhatikan mad');
+  await capture('hafalan-setoran-detail');
+
+  // A wrong setoran is cancelled, not deleted.
+  await follow(link('Setor lagi'), setorPath);
+  await field('Ayat akhir').fill('1');
+  await page.getByLabel('Ulang').check();
+  await follow(button('Simpan'), '/hafalan');
+  await follow(link('Lihat'), /^\/hafalan\/setoran\/\d+$/);
+  await page.getByText('Batalkan setoran', { exact: true }).click();
+  await field('Alasan pembatalan').fill('Salah santri');
+  await capture('hafalan-batal');
+  await Promise.all([page.waitForNavigation(), button('Ya, batalkan').click()]);
+  await expectText('DIBATALKAN', 'Salah santri');
+  await capture('hafalan-dibatalkan');
+
+  // 14. The santri's recap: 7 + 15 ayat; the cancelled one is not counted.
+  await open(own, 'hafalan-santri-detail');
+  await expectText('22 ayat');
+  await follow(link('Rekap hafalan'), `/hafalan${own}`);
+  await expectText('22 ayat', 'halaman', 'juz', 'Juz selesai: belum ada', 'Al-Fatihah 1–7', 'dibatalkan');
+  assert.ok(await page.locator('svg.chart').isVisible(), 'no chart');
+  assert.equal(await page.locator('svg.chart rect').count(), 12, 'not 12 weeks');
+  await capture('hafalan-rekap-santri');
+
+  // The halaqah recap: Ahmad recited today, so nobody is waiting.
+  await follow(link('Daftar santri'), '/hafalan');
+  await follow(link('Santri belum setor'), '/hafalan/halaqah');
+  await expectText('0 santri belum setor sejak');
+  await capture('hafalan-rekap-halaqah');
+
+  // Another halaqah's santri is refused, and so is a treasurer.
+  await openRefused(`/hafalan${other}`, 403, 'hafalan-santri-lain-ditolak');
+  await openRefused(`/hafalan${other}/setor`, 403, 'hafalan-setor-lain-ditolak');
+  assert.ok(!(await page.content()).includes('Siti Aminah'), 'the refusal names the santri');
+  await openRefused('/hafalan/pengaturan', 403, 'hafalan-pengaturan-ditolak');
+  await page.goto('/');
+  await logout();
+  await login(BENDAHARA);
+  assert.equal(await link('Hafalan').count(), 0, 'no hafalan menu for a treasurer');
+  await openRefused('/hafalan', 403, 'hafalan-bendahara-ditolak');
+  await expectText('Akses ditolak');
+
+  // The admin sees who has not recited, in every halaqah.
+  await page.goto('/');
+  await logout();
+  await login(ADMIN);
+  await open('/hafalan/halaqah', 'hafalan-rekap-halaqah-admin');
+  await expectText('1 santri belum setor', 'Siti Aminah', 'belum pernah setor');
 
   console.log(`Lulus: ${shots} halaman, tangkapan layar di ${SCREENSHOTS}`);
 } catch (error) {

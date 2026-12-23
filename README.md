@@ -22,13 +22,20 @@ kuitansi A5, verifikasi foto bukti transfer dengan kode unik, kelebihan bayar, p
 laporan tunggakan dan rekap pemasukan, serta ekspor CSV. Cara pakainya:
 [Panduan Keuangan untuk Bendahara](docs/keuangan.md).
 
+## Hafalan
+
+Setoran hafalan per santri dengan isian otomatis, jenis dan nilai setoran yang bisa diatur,
+pembatalan, rekap santri (total ayat, perkiraan halaman dan juz, grafik mingguan), dan daftar
+santri yang belum setor. Cara pakainya:
+[Panduan Hafalan untuk Ustadz dan Admin](docs/hafalan.md).
+
 ## Ukuran program
 
 Program hasil `cargo build --release` (Linux x86_64) berukuran 14,3 MB. Target: ≤ 25 MB.
 
 ## Uji browser
 
-Uji menyeluruh di layar selebar 360 px, termasuk alur keuangan bendahara. Butuh Node.js serta paket `playwright` dan Chromium-nya
+Uji menyeluruh di layar selebar 360 px, termasuk alur keuangan bendahara dan hafalan. Butuh Node.js serta paket `playwright` dan Chromium-nya
 yang dipasang di luar repositori ini. Untuk pemasangan global, `run.sh` mengisi `NODE_PATH`
 dengan `npm root -g` kalau belum diisi; kalau menjalankan `smoke.mjs` langsung, awali dengan
 `NODE_PATH="$(npm root -g)"`.
