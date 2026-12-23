@@ -8,7 +8,7 @@ use anyhow::Context;
 use clap::{Args, Parser, Subcommand};
 use openrustsimponpes::app::{AppState, build_router};
 use openrustsimponpes::config::{self, DataDir};
-use openrustsimponpes::db;
+use openrustsimponpes::{db, setup};
 
 /// Sistem informasi pesantren.
 #[derive(Parser)]
@@ -58,6 +58,12 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     let port = args.port.unwrap_or(config.port);
     let pool = db::connect(&data_dir.db_path).await?;
 
+    let setup_code = if setup::is_done(&pool).await? {
+        None
+    } else {
+        Some(setup::new_code())
+    };
+
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))
         .await
         .with_context(|| format!("port {port} tidak bisa dipakai"))?;
@@ -68,6 +74,9 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     match local_ip_address::local_ip() {
         Ok(ip) => println!("Dari HP/LAN : http://{}/", SocketAddr::new(ip, port)),
         Err(_) => println!("Alamat LAN tidak ditemukan. Periksa sambungan jaringan."),
+    }
+    if let Some(code) = &setup_code {
+        println!("Kode pengaturan awal: {code}");
     }
 
     if !args.no_browser {
@@ -83,6 +92,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         pool,
         data_dir: Arc::new(data_dir),
         port,
+        setup_code,
     });
     axum::serve(
         listener,

@@ -1,8 +1,11 @@
 //! The setup wizard, open only until it has been completed once.
 
+use std::net::SocketAddr;
+
 use askama::Template;
+use axum::Extension;
 use axum::extract::multipart::{Multipart, MultipartError};
-use axum::extract::{Request, State};
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Redirect, Response};
@@ -10,7 +13,7 @@ use time::OffsetDateTime;
 
 use crate::app::AppState;
 use crate::auth::routes::start_session;
-use crate::auth::{CurrentUser, Role, password};
+use crate::auth::{CurrentUser, Role, password, rate_limit};
 use crate::db;
 use crate::error::AppError;
 use crate::setup;
@@ -21,6 +24,7 @@ const MAX_LOGO_BYTES: usize = 1024 * 1024;
 /// on the form instead of a dropped connection.
 pub const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 
+const WRONG_CODE: &str = "Kode pengaturan awal salah";
 const LOGO_TOO_BIG: &str = "Ukuran logo maksimal 1 MB";
 const LOGO_WRONG_TYPE: &str = "Logo harus berupa gambar PNG atau JPG";
 
@@ -32,6 +36,7 @@ struct SetupForm {
     full_name: String,
     password: String,
     password_confirm: String,
+    setup_code: String,
     logo: Option<Logo>,
 }
 
@@ -68,13 +73,15 @@ impl Logo {
 struct SetupPage<'a> {
     user: Option<&'a CurrentUser>,
     form: &'a SetupForm,
+    needs_code: bool,
     error: Option<&'a str>,
 }
 
-fn show(form: &SetupForm, error: Option<&str>) -> Result<Response, AppError> {
+fn show(form: &SetupForm, needs_code: bool, error: Option<&str>) -> Result<Response, AppError> {
     let page = SetupPage {
         user: None,
         form,
+        needs_code,
         error,
     };
     let html = page.render().map_err(anyhow::Error::from)?;
@@ -95,31 +102,55 @@ pub async fn require_setup(
     Ok(next.run(request).await)
 }
 
-pub async fn setup_page(State(state): State<AppState>) -> Result<Response, AppError> {
+type Peer = Option<Extension<ConnectInfo<SocketAddr>>>;
+
+/// Only the browser on the server PC may set up without the code.
+fn needs_code(peer: Peer) -> bool {
+    !rate_limit::is_loopback_peer(peer.map(|Extension(ConnectInfo(addr))| addr))
+}
+
+/// Compares in time that depends only on the length, which is not a secret.
+fn code_matches(expected: Option<&str>, given: &str) -> bool {
+    let Some(expected) = expected else {
+        return false;
+    };
+    let difference = expected
+        .bytes()
+        .zip(given.bytes())
+        .fold(0, |acc, (a, b)| acc | (a ^ b));
+    expected.len() == given.len() && std::hint::black_box(difference) == 0
+}
+
+pub async fn setup_page(State(state): State<AppState>, peer: Peer) -> Result<Response, AppError> {
     if setup::is_done(&state.pool).await? {
         return Ok(Redirect::to("/").into_response());
     }
-    show(&SetupForm::default(), None)
+    show(&SetupForm::default(), needs_code(peer), None)
 }
 
 pub async fn submit(
     State(state): State<AppState>,
+    peer: Peer,
     multipart: Multipart,
 ) -> Result<Response, AppError> {
     if setup::is_done(&state.pool).await? {
         return Err(AppError::Forbidden);
     }
+    let needs_code = needs_code(peer);
     let mut form = SetupForm::default();
     if let Err(error) = read_form(multipart, &mut form).await {
         // Only the logo, the last field, can be large enough for this.
         if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
-            return show(&form, Some(LOGO_TOO_BIG));
+            return show(&form, needs_code, Some(LOGO_TOO_BIG));
         }
         return Err(AppError::BadRequest("Formulir tidak bisa dibaca.".into()));
     }
+    if needs_code && !code_matches(state.setup_code.as_deref(), &form.setup_code) {
+        return show(&form, needs_code, Some(WRONG_CODE));
+    }
     let logo_extension = match validate(&form) {
         Ok(extension) => extension,
-        Err(message) => return show(&form, Some(message)),
+        Err(message) => return show(&form, needs_code, Some(message)),
     };
 
     let password = form.password.clone();
@@ -141,6 +172,7 @@ async fn read_form(mut multipart: Multipart, form: &mut SetupForm) -> Result<(),
             "full_name" => &mut form.full_name,
             "password" => &mut form.password,
             "password_confirm" => &mut form.password_confirm,
+            "setup_code" => &mut form.setup_code,
             "logo" => {
                 let filename = field.file_name().unwrap_or_default().to_owned();
                 let content = field.bytes().await?.to_vec();

@@ -20,6 +20,8 @@ pub struct AppState {
     pub data_dir: Arc<DataDir>,
     /// The port the server listens on, for the address shown to users.
     pub port: u16,
+    /// Asked from other devices by the setup wizard. `None` once set up.
+    pub setup_code: Option<Arc<str>>,
 }
 
 pub fn build_router(state: AppState) -> Router {

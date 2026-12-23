@@ -7,6 +7,12 @@
 <p class="error" role="alert">{{ error }}</p>
 {% endif %}
 <form method="post" action="/setup" enctype="multipart/form-data" class="stack">
+  {% if needs_code %}
+  <label>Kode pengaturan awal
+    <input type="text" name="setup_code" value="{{ form.setup_code }}" inputmode="numeric" autocomplete="off" required>
+    <small>Lihat di layar/konsol PC server</small>
+  </label>
+  {% endif %}
   <h2>Data pondok</h2>
   <label>Nama pondok
     <input type="text" name="pondok_name" value="{{ form.pondok_name }}" required>

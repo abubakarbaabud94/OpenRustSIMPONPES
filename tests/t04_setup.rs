@@ -1,9 +1,14 @@
 mod common;
 
-use axum::http::{StatusCode, header};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
 use common::{TestApp, TestResponse};
 use openrustsimponpes::setup;
 
+const WRONG_CODE: &str = "Kode pengaturan awal salah";
+const CODE_FIELD: &str = r#"name="setup_code""#;
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nisi gambar";
 const JPG: &[u8] = b"\xFF\xD8\xFF\xE0isi gambar";
 
@@ -25,6 +30,20 @@ fn fields_with<'a>(changes: &[(&str, &'a str)]) -> Vec<(&'static str, &'a str)> 
             (name, changed.map_or(value, |&(_, new)| new))
         })
         .collect()
+}
+
+/// A fresh install opened in the browser of the server PC, which needs no code.
+async fn fresh_on_server_pc() -> TestApp {
+    let mut app = TestApp::new_fresh().await;
+    app.ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    app
+}
+
+/// The valid form plus the setup code field.
+async fn submit_with_code(app: &TestApp, code: &str) -> TestResponse {
+    let mut fields = FIELDS.to_vec();
+    fields.push(("setup_code", code));
+    app.post_multipart("/setup", &fields, None).await
 }
 
 async fn submit(app: &TestApp) -> TestResponse {
@@ -71,7 +90,7 @@ async fn fresh_install_redirects_everything_to_setup() {
 
 #[tokio::test]
 async fn setup_creates_profile_and_admin_and_logs_in() {
-    let app = TestApp::new_fresh().await;
+    let app = fresh_on_server_pc().await;
     let res = submit(&app).await;
     assert_redirects(&res, "/");
     let cookie = res.headers[header::SET_COOKIE].to_str().unwrap();
@@ -106,7 +125,7 @@ async fn setup_creates_profile_and_admin_and_logs_in() {
 
 #[tokio::test]
 async fn setup_validates() {
-    let app = TestApp::new_fresh().await;
+    let app = fresh_on_server_pc().await;
     type Case = (&'static [(&'static str, &'static str)], &'static str);
     let cases: [Case; 6] = [
         (
@@ -148,7 +167,7 @@ async fn setup_saves_logo() {
         ("foto.jpeg", JPG, "logo.jpg"),
     ];
     for (filename, content, saved) in cases {
-        let app = TestApp::new_fresh().await;
+        let app = fresh_on_server_pc().await;
         let res = app
             .post_multipart("/setup", &FIELDS, Some(("logo", filename, content)))
             .await;
@@ -166,7 +185,7 @@ async fn setup_saves_logo() {
 #[tokio::test]
 async fn empty_logo_field_is_ignored() {
     // What browsers send when no file is chosen.
-    let app = TestApp::new_fresh().await;
+    let app = fresh_on_server_pc().await;
     let res = app
         .post_multipart("/setup", &FIELDS, Some(("logo", "", b"")))
         .await;
@@ -201,7 +220,7 @@ async fn setup_rejects_bad_logo() {
         ("logo.png", &huge, SIZE),
         ("logo.png", &enormous, SIZE),
     ];
-    let app = TestApp::new_fresh().await;
+    let app = fresh_on_server_pc().await;
     for (filename, content, message) in cases {
         let res = app
             .post_multipart("/setup", &FIELDS, Some(("logo", filename, content)))
@@ -225,7 +244,7 @@ async fn setup_rejects_bad_logo() {
 
 #[tokio::test]
 async fn is_done_follows_the_profile_row() {
-    let app = TestApp::new_fresh().await;
+    let app = fresh_on_server_pc().await;
     assert!(!setup::is_done(&app.state.pool).await.unwrap());
     submit(&app).await;
     assert!(setup::is_done(&app.state.pool).await.unwrap());
@@ -233,7 +252,7 @@ async fn is_done_follows_the_profile_row() {
 
 #[tokio::test]
 async fn setup_closed_after_done() {
-    let app = TestApp::new_fresh().await;
+    let app = fresh_on_server_pc().await;
     assert_redirects(&submit(&app).await, "/");
     assert_redirects(&app.get("/setup").await, "/");
     let res = app
@@ -246,7 +265,7 @@ async fn setup_closed_after_done() {
 
 #[tokio::test]
 async fn simultaneous_setups_create_one_admin() {
-    let app = TestApp::new_fresh().await;
+    let app = fresh_on_server_pc().await;
     let other = fields_with(&[("username", "admin2")]);
     let (a, b) = tokio::join!(submit(&app), app.post_multipart("/setup", &other, None));
     let mut statuses = [a.status, b.status];
@@ -267,4 +286,73 @@ async fn home_shows_lan_address_and_qr() {
     assert!(res.body.contains(":8080"));
     assert!(res.body.contains("<svg"));
     assert!(!res.body.contains("<?xml"));
+}
+
+#[tokio::test]
+async fn setup_from_lan_requires_code() {
+    let app = TestApp::new_fresh().await;
+    let code = app
+        .state
+        .setup_code
+        .clone()
+        .expect("code on a fresh install");
+    assert_eq!(code.len(), 6);
+    assert!(code.bytes().all(|b| b.is_ascii_digit()));
+
+    let page = app.get("/setup").await;
+    assert!(page.body.contains(CODE_FIELD));
+    assert!(page.body.contains("Lihat di layar/konsol PC server"));
+    assert!(!page.body.contains(&*code));
+
+    // Differs from the real code in the last digit only.
+    let last = if code.ends_with('0') { "1" } else { "0" };
+    let near = format!("{}{last}", &code[..5]);
+    let long = format!("{code}0");
+    for wrong in [near.as_str(), &code[..5], long.as_str(), ""] {
+        let res = submit_with_code(&app, wrong).await;
+        assert_eq!(res.status, StatusCode::OK, "{wrong:?}");
+        assert!(res.body.contains(WRONG_CODE), "{wrong:?}");
+        assert!(!res.headers.contains_key(header::SET_COOKIE));
+    }
+    // No code field at all.
+    assert!(submit(&app).await.body.contains(WRONG_CODE));
+    assert_nothing_created(&app).await;
+
+    // Pasted with spaces around it.
+    assert_redirects(&submit_with_code(&app, &format!(" {code} ")).await, "/");
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM pondok_profile").await, 1);
+}
+
+#[tokio::test]
+async fn setup_from_loopback_needs_no_code() {
+    let peers = [
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V4(Ipv4Addr::new(127, 1, 2, 3)),
+        IpAddr::V6(Ipv6Addr::LOCALHOST),
+        IpAddr::V6(Ipv4Addr::LOCALHOST.to_ipv6_mapped()),
+    ];
+    for peer in peers {
+        let mut app = TestApp::new_fresh().await;
+        app.ip = peer;
+        let page = app.get("/setup").await;
+        assert!(!page.body.contains(CODE_FIELD), "{peer}");
+        assert!(!page.body.contains("Kode pengaturan awal"), "{peer}");
+        assert_redirects(&submit(&app).await, "/");
+    }
+}
+
+#[tokio::test]
+async fn forwarded_header_does_not_waive_the_code() {
+    let app = TestApp::new_fresh().await;
+    let get = Request::get("/setup")
+        .header("CF-Connecting-IP", "127.0.0.1")
+        .body(Body::empty())
+        .unwrap();
+    assert!(app.send(get).await.body.contains(CODE_FIELD));
+    let post = Request::post("/setup")
+        .header("CF-Connecting-IP", "127.0.0.1")
+        .header(header::CONTENT_TYPE, "multipart/form-data; boundary=x")
+        .body(Body::from("--x--\r\n"))
+        .unwrap();
+    assert!(app.send(post).await.body.contains(WRONG_CODE));
 }

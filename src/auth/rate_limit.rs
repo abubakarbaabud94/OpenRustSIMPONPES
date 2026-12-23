@@ -21,6 +21,13 @@ const WINDOW: Duration = Duration::minutes(15);
 /// Attempts older than this are deleted on the next successful login.
 const KEEP: Duration = Duration::days(1);
 
+/// Whether the connection itself comes from this machine (127.0.0.0/8, ::1 or
+/// IPv4-mapped loopback). No request header is consulted; unknown peers do not
+/// count.
+pub fn is_loopback_peer(peer: Option<SocketAddr>) -> bool {
+    peer.is_some_and(|addr| addr.ip().to_canonical().is_loopback())
+}
+
 /// The address attempts are counted against. `CF-Connecting-IP` is believed only
 /// from a loopback peer, where cloudflared runs; anyone on the LAN can send it.
 pub fn client_ip(peer: Option<SocketAddr>, headers: &HeaderMap) -> String {
