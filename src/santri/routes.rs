@@ -69,6 +69,10 @@ struct ListPage<'a> {
     /// The query strings of the neighbouring pages.
     previous: Option<String>,
     next: Option<String>,
+    /// The query string of this search, sent along by the bulk form.
+    current: String,
+    /// The santri to show as ticked.
+    ticked: &'a [i64],
     can_edit: bool,
     error: Option<&'a str>,
 }
@@ -267,6 +271,7 @@ async fn list_page(
     user: &CurrentUser,
     filter: &SantriFilter,
     partial: bool,
+    ticked: &[i64],
     error: Option<&str>,
 ) -> Result<Response, AppError> {
     let (rows, total) = santri::search(&state.pool, user, filter).await?;
@@ -292,6 +297,8 @@ async fn list_page(
         pages,
         previous,
         next,
+        current: page_link(filter, page)?,
+        ticked,
         can_edit: user.has(Role::Admin),
         error,
     };
@@ -317,7 +324,7 @@ async fn list(
     // When restoring its history htmx wants the whole page.
     let partial =
         headers.contains_key("HX-Request") && !headers.contains_key("HX-History-Restore-Request");
-    list_page(&state, &user, &query.filter(), partial, None).await
+    list_page(&state, &user, &query.filter(), partial, &[], None).await
 }
 
 async fn detail(
@@ -411,10 +418,12 @@ async fn update(
     submit(&state, &user, Some(id), &fields).await
 }
 
-/// Moves the ticked santri (`ids[]`) to the class `class_id`.
+/// Moves the ticked santri (`ids[]`) to the class `class_id`. The query string
+/// holds the search they were ticked in, to show it again if refused.
 async fn move_class(
     State(state): State<AppState>,
     user: CurrentUser,
+    Query(query): Query<ListQuery>,
     // A list of pairs, because `ids[]` is sent once for every ticked santri.
     Form(pairs): Form<Vec<(String, String)>>,
 ) -> Result<Response, AppError> {
@@ -450,6 +459,5 @@ async fn move_class(
     } else {
         UNKNOWN_CLASS
     };
-    let filter = SantriFilter::default();
-    list_page(&state, &user, &filter, false, Some(error)).await
+    list_page(&state, &user, &query.filter(), false, &ids, Some(error)).await
 }

@@ -457,3 +457,37 @@ async fn bulk_move_class() {
     app.post_form("/santri/pindah-kelas", &form).await;
     assert_eq!(scalar(&app, "SELECT COUNT(*) FROM audit_log").await, 3);
 }
+
+#[tokio::test]
+async fn refused_move_keeps_filter_and_ticks() {
+    let (app, _) = app_with_admin().await;
+    let class = add_class(&app, "1A").await;
+    let mut ids = Vec::new();
+    for n in 0..60 {
+        let id = add_santri(&app, &format!("{n:05}"), &format!("Santri {n:03}")).await;
+        set(&app, id, "class_id", &class.to_string()).await;
+        ids.push(id.to_string());
+    }
+    // The bulk form sends the search it was shown with.
+    let query = format!("q=Santri&class_id={class}&page=2");
+    let list = app.get(&format!("/santri?{query}")).await.body;
+    let action = list
+        .split("action=\"/santri/pindah-kelas?")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("bulk form action")
+        .replace("&#38;", "&")
+        .replace("&amp;", "&");
+    assert_eq!(action, query);
+
+    let form = [("ids[]", ids[55].as_str()), ("class_id", "")];
+    let res = app
+        .post_form(&format!("/santri/pindah-kelas?{action}"), &form)
+        .await;
+    assert_refused(&res, "Pilih kelas tujuan");
+    assert!(res.body.contains("value=\"Santri\""), "{}", res.body);
+    assert!(res.body.contains(&format!("value=\"{class}\" selected")));
+    assert!(res.body.contains("60 santri, halaman 2 dari 2"));
+    assert!(res.body.contains(&format!("value=\"{}\" checked", ids[55])));
+    assert!(!res.body.contains(&format!("value=\"{}\" checked", ids[56])));
+}

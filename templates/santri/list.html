@@ -8,7 +8,9 @@
 {% if let Some(error) = error %}
 <p class="error" role="alert">{{ error }}</p>
 {% endif %}
-<form method="get" action="/santri" class="stack" hx-get="/santri" hx-trigger="change, submit" hx-target="#results" hx-swap="outerHTML" hx-replace-url="true">
+{# Only the selects: the change event of the search box fires when it loses focus,
+   and replacing the results then would undo the click that took the focus. #}
+<form method="get" action="/santri" class="stack" hx-get="/santri" hx-trigger="change[target.tagName=='SELECT'], submit" hx-target="#results" hx-swap="outerHTML" hx-replace-url="true">
   <label>Cari nama atau NIS
     <input type="search" name="q" value="{{ filter.q.as_deref().unwrap_or_default() }}" autocomplete="off"
       hx-get="/santri" hx-trigger="keyup changed delay:300ms, search" hx-include="closest form">
@@ -51,13 +53,13 @@
 <div id="results">
   <p class="muted" aria-live="polite">{{ total }} santri, halaman {{ page }} dari {{ pages }}</p>
   {% if can_edit %}
-  <form method="post" action="/santri/pindah-kelas">
+  <form method="post" action="/santri/pindah-kelas?{{ current }}">
   {% endif %}
   <ul class="items">
     {% for row in rows %}
     <li>
       {% if can_edit %}
-      <input type="checkbox" class="pick" name="ids[]" value="{{ row.id }}" aria-label="Pilih {{ row.full_name }}">
+      <input type="checkbox" class="pick" name="ids[]" value="{{ row.id }}"{% if ticked.contains(&row.id) %} checked{% endif %} aria-label="Pilih {{ row.full_name }}">
       {% endif %}
       <a href="/santri/{{ row.id }}">{{ row.full_name }}</a>
       {% if row.status != "aktif" %}<span class="muted">({{ row.status }})</span>{% endif %}
