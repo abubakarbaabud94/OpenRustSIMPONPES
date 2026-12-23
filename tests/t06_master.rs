@@ -521,3 +521,21 @@ async fn delete_academic_year_even_when_active() {
     }
     assert_eq!(scalar(&app, "SELECT COUNT(*) FROM academic_years").await, 0);
 }
+
+#[tokio::test]
+async fn academic_year_name_is_unique_whatever_the_case() {
+    let (app, _) = app_with_admin().await;
+    let year = |name| {
+        [
+            ("name", name),
+            ("start_date", "2025-07-01"),
+            ("end_date", "2026-06-30"),
+        ]
+    };
+    create(&app, "/tahun-ajaran", &year("TA 2025/2026")).await;
+    let res = app
+        .post_form("/tahun-ajaran/baru", &year("ta 2025/2026"))
+        .await;
+    assert_refused(&res, NAME_TAKEN);
+    assert_eq!(scalar(&app, "SELECT COUNT(*) FROM academic_years").await, 1);
+}

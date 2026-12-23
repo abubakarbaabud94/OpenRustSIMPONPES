@@ -129,3 +129,33 @@ async fn errors_render_indonesian_html() {
     assert_eq!(res.status, StatusCode::NOT_FOUND);
     assert!(res.body.contains("Halaman tidak ditemukan"));
 }
+
+#[tokio::test]
+async fn key_columns_refuse_null() {
+    let app = TestApp::new().await;
+    for sql in [
+        "INSERT INTO user_roles(user_id, role) VALUES (NULL, 'admin')",
+        "INSERT INTO santri_guardians(santri_id, guardian_id, relation) VALUES (NULL, NULL, 'Ayah')",
+    ] {
+        let error = sqlx::query(sql)
+            .execute(&app.state.pool)
+            .await
+            .expect_err(sql);
+        assert!(error.to_string().contains("NOT NULL"), "{error}");
+    }
+    for (table, column) in [
+        ("user_roles", "user_id"),
+        ("user_roles", "role"),
+        ("santri_guardians", "santri_id"),
+        ("santri_guardians", "guardian_id"),
+    ] {
+        let not_null: bool =
+            sqlx::query_scalar("SELECT \"notnull\" FROM pragma_table_info(?) WHERE name = ?")
+                .bind(table)
+                .bind(column)
+                .fetch_one(&app.state.pool)
+                .await
+                .unwrap();
+        assert!(not_null, "{table}.{column}");
+    }
+}

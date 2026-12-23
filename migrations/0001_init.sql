@@ -18,7 +18,7 @@ CREATE TABLE users (
 );
 
 CREATE TABLE user_roles (
-    user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     role    TEXT NOT NULL CHECK (role IN ('admin','bendahara','ustadz')),
     PRIMARY KEY (user_id, role)
 );
@@ -50,7 +50,7 @@ CREATE TABLE audit_log (
 
 CREATE TABLE academic_years (
     id         INTEGER PRIMARY KEY,
-    name       TEXT UNIQUE NOT NULL,
+    name       TEXT UNIQUE NOT NULL COLLATE NOCASE,
     start_date TEXT NOT NULL,
     end_date   TEXT NOT NULL,
     active     INTEGER NOT NULL DEFAULT 0
@@ -100,8 +100,8 @@ CREATE TABLE guardians (
 );
 
 CREATE TABLE santri_guardians (
-    santri_id   INTEGER REFERENCES santri(id) ON DELETE CASCADE,
-    guardian_id INTEGER REFERENCES guardians(id) ON DELETE CASCADE,
+    santri_id   INTEGER NOT NULL REFERENCES santri(id) ON DELETE CASCADE,
+    guardian_id INTEGER NOT NULL REFERENCES guardians(id) ON DELETE CASCADE,
     relation    TEXT NOT NULL,
     is_primary  INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (santri_id, guardian_id)
