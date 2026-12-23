@@ -14,6 +14,13 @@
       <a href="/">Beranda</a>
       {% if user.is_admin() %}
       <a href="/pengguna">Pengguna</a>
+      <span class="group" role="group" aria-label="Data induk">
+        <span class="muted">Data induk:</span>
+        <a href="/tahun-ajaran">Tahun ajaran</a>
+        <a href="/kelas">Kelas</a>
+        <a href="/kamar">Kamar</a>
+        <a href="/halaqah">Halaqah</a>
+      </span>
       {% endif %}
     </nav>
     <form method="post" action="/logout">

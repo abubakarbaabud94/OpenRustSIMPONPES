@@ -15,7 +15,7 @@ main {
 }
 a { color: #14633a; }
 .stack { display: flex; flex-direction: column; gap: 0.75rem; max-width: 24rem; }
-input, button { width: 100%; padding: 0.6rem; font: inherit; }
+input, button, select { width: 100%; padding: 0.6rem; font: inherit; }
 button { color: #fff; background: #14633a; border: 0; border-radius: 0.25rem; cursor: pointer; }
 .error { color: #a11212; }
 textarea { width: 100%; padding: 0.6rem; font: inherit; }
@@ -29,6 +29,7 @@ textarea { width: 100%; padding: 0.6rem; font: inherit; }
   border-bottom: 1px solid #ddd;
 }
 .bar nav { display: flex; flex-wrap: wrap; gap: 1rem; }
+.group { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; }
 .bar button { width: auto; padding: 0.4rem 0.9rem; }
 .qr svg { display: block; max-width: 100%; height: auto; }
 label input[type="checkbox"] { width: auto; margin-right: 0.5rem; }

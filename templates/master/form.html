@@ -1,0 +1,44 @@
+{% extends "layout.html" %}
+{% block title %}{% if id.is_some() %}Ubah{% else %}Tambah{% endif %} {{ section.noun }} - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>{% if id.is_some() %}Ubah{% else %}Tambah{% endif %} {{ section.noun }}</h1>
+<p><a href="{{ section.path }}">Kembali ke daftar {{ section.noun }}</a></p>
+{% if let Some(error) = error %}
+<p class="error" role="alert">{{ error }}</p>
+{% endif %}
+<form method="post" action="{{ section.path }}/{% if let Some(id) = id %}{{ id }}{% else %}baru{% endif %}" class="stack">
+  <label>Nama
+    <input type="text" name="name" value="{{ fields.name }}" autocomplete="off" required>
+  </label>
+  {% if section.is_year() %}
+  <label>Tanggal mulai
+    <input type="date" name="start_date" value="{{ fields.start_date }}" required>
+  </label>
+  <label>Tanggal selesai
+    <input type="date" name="end_date" value="{{ fields.end_date }}" required>
+  </label>
+  <label><input type="checkbox" name="active" {% if fields.active.is_some() %}checked{% endif %}>Tahun ajaran aktif (hanya satu yang bisa aktif)</label>
+  {% endif %}
+  {% if section.is_halaqah() %}
+  <label>Ustadz
+    <select name="ustadz_user_id">
+      <option value="">Belum ditentukan</option>
+      {% for option in ustadz %}
+      <option value="{{ option.value }}"{% if option.value == fields.ustadz_user_id %} selected{% endif %}>{{ option.label }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  {% endif %}
+  <button type="submit">Simpan</button>
+</form>
+{% if let Some(id) = id %}
+<h2>Hapus</h2>
+<details>
+  <summary>Hapus {{ section.noun }} ini</summary>
+  <p>Data yang dihapus tidak bisa dikembalikan.</p>
+  <form method="post" action="{{ section.path }}/{{ id }}/hapus" class="stack">
+    <button type="submit" class="danger">Ya, hapus</button>
+  </form>
+</details>
+{% endif %}
+{% endblock %}

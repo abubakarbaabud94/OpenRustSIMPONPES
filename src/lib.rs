@@ -7,5 +7,6 @@ pub mod auth;
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod master;
 pub mod setup;
 pub mod users;

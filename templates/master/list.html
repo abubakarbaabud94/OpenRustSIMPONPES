@@ -1,0 +1,22 @@
+{% extends "layout.html" %}
+{% block title %}{{ section.title }} - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>{{ section.title }}</h1>
+<p><a href="{{ section.path }}/baru">Tambah {{ section.noun }}</a></p>
+<ul class="items">
+  {% for row in rows %}
+  <li>
+    <a href="{{ section.path }}/{{ row.id }}">{{ row.name }}</a>
+    {% if row.active %}<strong>(aktif)</strong>{% endif %}
+    {% if let Some(start) = row.start_date %}{% if let Some(end) = row.end_date %}
+    <div class="muted">{{ start }} sampai {{ end }}</div>
+    {% endif %}{% endif %}
+    {% if section.is_halaqah() %}
+    <div class="muted">Ustadz: {% if let Some(name) = row.ustadz_name %}{{ name }}{% else %}belum ditentukan{% endif %}</div>
+    {% endif %}
+  </li>
+  {% else %}
+  <li class="muted">Belum ada data.</li>
+  {% endfor %}
+</ul>
+{% endblock %}
