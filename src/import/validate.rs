@@ -132,18 +132,15 @@ pub fn check(table: &RawTable, mapping: &Mapping, existing: &Existing) -> Vec<Ro
             if full_name.is_empty() {
                 refuse(NAME_REQUIRED);
             }
-            let gender = match value(Field::Gender).to_lowercase().as_str() {
-                "l" | "laki-laki" | "putra" => "L",
-                "p" | "perempuan" | "putri" => "P",
-                "" => {
-                    refuse(GENDER_REQUIRED);
-                    ""
-                }
-                _ => {
-                    refuse(BAD_GENDER);
-                    ""
-                }
-            };
+            let typed_gender = value(Field::Gender);
+            let gender = parse_gender(&typed_gender).unwrap_or_else(|| {
+                refuse(if typed_gender.is_empty() {
+                    GENDER_REQUIRED
+                } else {
+                    BAD_GENDER
+                });
+                ""
+            });
             let mut date = |field, message| {
                 let typed = text(field)?;
                 let date = parse_date(&typed);
@@ -164,11 +161,11 @@ pub fn check(table: &RawTable, mapping: &Mapping, existing: &Existing) -> Vec<Ro
             // Without a name or a number there is no guardian to speak of.
             let guardian_name = text(Field::GuardianName);
             let guardian = (guardian_name.is_some() || wa_number.is_some()).then(|| {
-                let typed = value(Field::Relation).to_lowercase();
+                let typed = value(Field::Relation);
                 let relation = if typed.is_empty() {
                     None
                 } else {
-                    let found = RELATIONS.into_iter().find(|r| r.to_lowercase() == typed);
+                    let found = parse_relation(&typed);
                     if found.is_none() {
                         refuse(BAD_RELATION);
                     }
@@ -234,6 +231,26 @@ fn add_notes(results: &mut [RowResult], known: &HashMap<String, String>) {
         } else {
             first.insert(wa.clone(), (row.row_no, guardian.full_name.clone()));
         }
+    }
+}
+
+/// `L` or `P` from the ways it is written in school spreadsheets.
+fn parse_gender(value: &str) -> Option<&'static str> {
+    match value.trim().to_lowercase().as_str() {
+        "l" | "laki-laki" | "laki laki" | "lk" | "pria" | "ikhwan" | "putra" => Some("L"),
+        "p" | "perempuan" | "pr" | "wanita" | "akhwat" | "putri" => Some("P"),
+        _ => None,
+    }
+}
+
+/// One of [`RELATIONS`] from the ways it is written.
+fn parse_relation(value: &str) -> Option<&'static str> {
+    let [father, mother, other] = RELATIONS;
+    match value.trim().to_lowercase().as_str() {
+        "ayah" | "bapak" | "abi" | "abah" => Some(father),
+        "ibu" | "umi" | "ummi" | "mama" => Some(mother),
+        "wali lain" | "orang tua" | "ortu" | "wali" | "lainnya" => Some(other),
+        _ => None,
     }
 }
 

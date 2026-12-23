@@ -304,6 +304,15 @@ fn assert_too_many_cells(bytes: &[u8], name: &str) {
     assert_eq!(error.to_string(), TOO_MANY_CELLS);
 }
 
+const ARCHIVE_TOO_LARGE: &str =
+    "Isi file Excel terlalu besar setelah dibuka. Simpan ulang file lalu coba lagi.";
+
+fn assert_archive_too_large(bytes: &[u8]) {
+    let error = parse::read(bytes, "data.xlsx").unwrap_err();
+    assert!(matches!(error, ImportError::ArchiveTooLarge), "{error:?}");
+    assert_eq!(error.to_string(), ARCHIVE_TOO_LARGE);
+}
+
 /// A workbook with a text value in each of the given (row, column) cells.
 fn workbook(cells: &[(u32, u16)]) -> Vec<u8> {
     let mut book = Workbook::new();
@@ -500,8 +509,23 @@ fn zip_of(entries: &[&[u8]]) -> Vec<u8> {
 
 #[test]
 fn xlsx_highly_compressed_entry_rejected() {
-    let bytes = zip_of(&[b"<sheet/>", &vec![b' '; 1_000_000]]);
-    assert_too_many_cells(&bytes, "data.xlsx");
+    // One repeated byte deflates at about 1030:1.
+    let bytes = zip_of(&[b"<sheet/>", &vec![b' '; 10_000_000]]);
+    assert_archive_too_large(&bytes);
+}
+
+#[test]
+fn xlsx_formatting_that_compresses_well_is_accepted() {
+    // Far beyond 100:1, as long runs of formatted empty cells are.
+    let content = "<c r=\"A1\" s=\"1\"/>".repeat(100_000);
+    let bytes = zip_of(&[content.as_bytes()]);
+    let ratio = content.len() / bytes.len();
+    assert!((150..900).contains(&ratio), "{ratio}");
+    // Not a workbook, but it gets past the size check.
+    assert!(matches!(
+        parse::read(&bytes, "data.xlsx"),
+        Err(ImportError::Unreadable)
+    ));
 }
 
 #[test]
@@ -521,7 +545,7 @@ fn xlsx_unpacked_size_limit() {
     ));
     let over = zip_of(&[&content, &content[..half], &content[..half]]);
     assert!(over.len() < LIMIT);
-    assert_too_many_cells(&over, "data.xlsx");
+    assert_archive_too_large(&over);
 }
 
 #[test]

@@ -23,7 +23,7 @@ pub const MAX_COLUMNS: usize = 100;
 const MAX_TEXT_BYTES: usize = 20 * 1024 * 1024;
 /// Limits on an .xlsx, which is a zip: calamine loads some of its parts whole.
 const MAX_UNPACKED_BYTES: u64 = 50 * 1024 * 1024;
-const MAX_COMPRESSION_RATIO: u64 = 100;
+const MAX_COMPRESSION_RATIO: u64 = 1000;
 const UTF8_BOM: &[u8] = b"\xef\xbb\xbf";
 /// Start of an OLE compound file, the container of legacy .xls.
 const CFB_SIGNATURE: &[u8] = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1";
@@ -235,7 +235,7 @@ fn check_archive(bytes: &[u8]) -> Result<(), ImportError> {
             .compressed_size()
             .saturating_mul(MAX_COMPRESSION_RATIO);
         if total > MAX_UNPACKED_BYTES || entry.size() > ratio_limit {
-            return Err(ImportError::TooManyCells);
+            return Err(ImportError::ArchiveTooLarge);
         }
     }
     Ok(())

@@ -16,6 +16,8 @@ pub enum ImportError {
     Unreadable,
     NoHeader,
     TooManyCells,
+    /// An .xlsx that unpacks to far more than a spreadsheet would.
+    ArchiveTooLarge,
 }
 
 impl fmt::Display for ImportError {
@@ -32,6 +34,9 @@ impl fmt::Display for ImportError {
             Self::NoHeader => "File kosong atau tidak punya baris judul.",
             Self::TooManyCells => {
                 "File terlalu besar untuk diimpor (maksimal 10.000 baris dan 100 kolom)"
+            }
+            Self::ArchiveTooLarge => {
+                "Isi file Excel terlalu besar setelah dibuka. Simpan ulang file lalu coba lagi."
             }
         })
     }

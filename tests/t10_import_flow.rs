@@ -743,3 +743,71 @@ async fn preview_lists_as_many_ready_rows_as_errors() {
     assert!(!res.body.contains("Baris 202:"));
     assert!(res.body.contains("dan 3 baris lain"));
 }
+
+#[tokio::test]
+async fn gender_and_relation_synonyms() {
+    let app = app_with_admin().await;
+    let cases = [
+        ("L", " Ayah ", "L", "Ayah"),
+        ("laki-laki", "BAPAK", "L", "Ayah"),
+        ("Laki Laki", "abi", "L", "Ayah"),
+        ("LK", "Abah", "L", "Ayah"),
+        ("Pria", "ibu", "L", "Ibu"),
+        ("ikhwan", "Umi", "L", "Ibu"),
+        ("P", "ummi", "P", "Ibu"),
+        ("perempuan", "Mama", "P", "Ibu"),
+        ("PR", "orang tua", "P", "Wali lain"),
+        ("Wanita", "Ortu", "P", "Wali lain"),
+        ("akhwat", "wali", "P", "Wali lain"),
+        ("p", "Lainnya", "P", "Wali lain"),
+        ("l", "Wali lain", "L", "Wali lain"),
+    ];
+    let mut file = "NIS;Nama;JK;Nama Wali;Hubungan\n".to_owned();
+    for (number, (gender, relation, ..)) in cases.iter().enumerate() {
+        file.push_str(&format!(
+            "{number};Santri;{gender};Wali {number};{relation}\n"
+        ));
+    }
+    let mapping = [
+        ("nis", "0"),
+        ("nama", "1"),
+        ("jenis_kelamin", "2"),
+        ("nama_wali", "3"),
+        ("hubungan_wali", "4"),
+    ];
+    let import = upload_mapped(&app, &file, &mapping).await;
+    let res = commit(&app, &import).await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+    for (number, (gender, relation, stored_gender, stored_relation)) in cases.iter().enumerate() {
+        let stored: (String, String) = sqlx::query_as(
+            "SELECT s.gender, sg.relation FROM santri s \
+             JOIN santri_guardians sg ON sg.santri_id = s.id WHERE s.nis = ?",
+        )
+        .bind(number.to_string())
+        .fetch_one(&app.state.pool)
+        .await
+        .unwrap_or_else(|error| panic!("{gender} {relation}: {error}"));
+        assert_eq!(
+            (stored.0.as_str(), stored.1.as_str()),
+            (*stored_gender, *stored_relation),
+            "{gender} {relation}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn unknown_gender_or_relation_is_still_a_row_error() {
+    let app = app_with_admin().await;
+    let file = "NIS;Nama;JK;Nama Wali;Hubungan\n1;A;cowok;W;Ayah\n2;B;L;W;Paman\n";
+    let mapping = [
+        ("nis", "0"),
+        ("nama", "1"),
+        ("jenis_kelamin", "2"),
+        ("nama_wali", "3"),
+        ("hubungan_wali", "4"),
+    ];
+    let import = upload_mapped(&app, file, &mapping).await;
+    let res = app.get(&format!("{import}/pratinjau")).await;
+    assert!(item(&res, 2).contains("Jenis kelamin tidak dikenal"));
+    assert!(item(&res, 3).contains("Hubungan wali tidak dikenal"));
+}
