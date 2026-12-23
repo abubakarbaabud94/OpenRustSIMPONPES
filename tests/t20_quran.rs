@@ -156,3 +156,14 @@ fn next_after_a_range() {
         assert_eq!(next(Maju, start, end), next_after(Maju, end));
     }
 }
+
+#[test]
+fn reversed_across_surah_names_the_mushaf_order() {
+    // An-Nas down to Al-Ikhlas, the way a juz30 santri recites it.
+    assert_eq!(
+        err(a(114, 1), a(112, 4)),
+        "Tulis menurut urutan mushaf: Surah awal Al-Ikhlas, Surah akhir An-Nas"
+    );
+    // An invalid ayah is still reported first.
+    assert_eq!(err(a(114, 1), a(112, 5)), "Surah Al-Ikhlas hanya 4 ayat");
+}

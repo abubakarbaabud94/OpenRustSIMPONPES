@@ -968,3 +968,54 @@ async fn corrupt_row_is_skipped() {
         1
     );
 }
+
+#[tokio::test]
+async fn reversed_surah_names_the_mushaf_order() {
+    let p = pondok().await;
+    login(&p.app, "u1").await;
+    let mut fields = filled(&p.app, p.ahmad).await;
+    set(&mut fields, "start_surah", "114");
+    set(&mut fields, "start_ayah", "1");
+    set(&mut fields, "end_surah", "112");
+    set(&mut fields, "end_ayah", "4");
+    assert_shows(
+        &post(&p.app, &setor_path(p.ahmad), &fields).await,
+        "Tulis menurut urutan mushaf: Surah awal Al-Ikhlas, Surah akhir An-Nas",
+    );
+    assert_eq!(rows(&p.app).await, 0);
+}
+
+/// Without a usable last type, the form starts on a type that adds to the
+/// hafalan, wherever it stands in the list.
+#[tokio::test]
+async fn fallback_type_adds_to_the_hafalan() {
+    let p = pondok().await;
+    let pool = &p.app.state.pool;
+    record(&p, p.u1, p.ahmad, "Ziyadah", (1, 1), (1, 5), "Mumtaz").await;
+    let new = settings::save_type(pool, p.admin, None, "Ziyadah Baru", true, true)
+        .await
+        .unwrap();
+    let old = type_id(&p.app, "Ziyadah").await;
+    settings::save_type(pool, p.admin, Some(old), "Ziyadah", true, false)
+        .await
+        .unwrap();
+    // No previous setoran.
+    let budi = setoran::suggestion(pool, p.budi).await.unwrap();
+    assert_eq!(budi.type_id, Some(new));
+    // The last type used is inactive.
+    assert_eq!(suggestion(&p).await.type_id, Some(new));
+    // None adds: the first active one.
+    settings::save_type(pool, p.admin, Some(new), "Ziyadah Baru", false, true)
+        .await
+        .unwrap();
+    let budi = setoran::suggestion(pool, p.budi).await.unwrap();
+    assert_eq!(budi.type_id, Some(type_id(&p.app, "Murajaah").await));
+}
+
+#[tokio::test]
+async fn list_names_link_to_the_recap() {
+    let p = pondok().await;
+    login(&p.app, "u1").await;
+    let link = format!(r#"<a href="/hafalan/santri/{}">Ahmad</a>"#, p.ahmad);
+    assert_shows(&p.app.get("/hafalan").await, &link);
+}

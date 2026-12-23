@@ -234,7 +234,8 @@ impl Span {
 
 /// What the form for a santri's next setoran starts with.
 pub struct Suggestion {
-    /// The type used last, if still active; else the first active one.
+    /// The type used last, if still active; else the first active one that adds
+    /// to the hafalan, if any, else the first active one.
     pub type_id: Option<i64>,
     /// The first ayah; `None` once the order is finished.
     pub start: Option<Ayah>,
@@ -260,7 +261,10 @@ pub async fn suggestion(pool: &SqlitePool, santri_id: i64) -> anyhow::Result<Sug
     .await?;
     let type_id = used
         .filter(|used| types.iter().any(|t| t.id == *used))
-        .or_else(|| types.first().map(|t| t.id));
+        .or_else(|| {
+            let adding = types.iter().find(|t| t.adds);
+            adding.or_else(|| types.first()).map(|t| t.id)
+        });
 
     // A few rows, in case the latest one cannot be read.
     let previous: Vec<Previous> = sqlx::query_as(

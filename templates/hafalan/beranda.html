@@ -42,7 +42,7 @@
     {% for line in group.lines %}
     <li class="row">
       <div>
-        <strong>{{ line.santri.full_name }}</strong>
+        <strong><a href="/hafalan/santri/{{ line.santri.id }}">{{ line.santri.full_name }}</a></strong>
         <div class="muted">NIS {{ line.santri.nis }} · Setoran terakhir: {{ line.last.as_deref().unwrap_or("belum pernah") }}</div>
       </div>
       {% if ready %}

@@ -508,3 +508,15 @@ async fn volume() {
         }
     }
 }
+
+/// 0 is how the list page names "Tanpa halaqah"; here it means no choice.
+#[tokio::test]
+async fn halaqah_zero_means_all() {
+    let p = idle_pondok().await;
+    login(&p.app, "admin").await;
+    assert_shows(&p.app.get("/hafalan/halaqah?id=0&hari=3").await, "Dewi");
+    login(&p.app, "u1").await;
+    let res = p.app.get("/hafalan/halaqah?id=0&hari=3").await;
+    assert_shows(&res, "Budi");
+    assert!(!res.body.contains("Dewi"), "{}", res.body);
+}

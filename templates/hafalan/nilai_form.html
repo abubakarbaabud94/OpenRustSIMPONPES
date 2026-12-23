@@ -15,6 +15,7 @@
     Dihitung ke total hafalan
   </label>
   {% if id.is_some() %}
+  <p class="muted">Mengubah tanda ini juga mengubah total hafalan dari setoran lama.</p>
   <label>
     <input type="checkbox" name="active"{% if fields.active.is_some() %} checked{% endif %}>
     Aktif (bisa dipilih saat mencatat setoran)

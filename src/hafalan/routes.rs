@@ -807,8 +807,8 @@ async fn idle_page(
         let own = santri::halaqah_ids_of(&state.pool, user.id).await?;
         halaqahs.retain(|(id, _)| own.contains(id));
     }
-    // No number means all of them.
-    let picked: Option<i64> = query.id.parse().ok();
+    // No number means all of them, and so does the list page's "no halaqah".
+    let picked: Option<i64> = query.id.parse().ok().filter(|id| *id != NO_HALAQAH);
     if let Some(id) = picked
         && !halaqahs.iter().any(|(known, _)| *known == id)
     {

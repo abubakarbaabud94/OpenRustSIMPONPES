@@ -401,3 +401,36 @@ async fn audited() {
         ]
     );
 }
+
+#[tokio::test]
+async fn preset_promises_no_reordering() {
+    let (app, _) = logged_in("admin").await;
+    let page = app.get(SETTINGS).await;
+    assert!(page.body.contains(PICK_PRESET), "{}", page.body);
+    assert!(!page.body.contains("susunannya"), "{}", page.body);
+    let promise = "Nama jenis bisa diubah, dan jenis bisa ditambah atau dinonaktifkan sesudahnya.";
+    assert!(page.body.contains(promise), "{}", page.body);
+}
+
+#[tokio::test]
+async fn edit_forms_warn_about_past_setoran() {
+    const WARNING: &str = "Mengubah tanda ini juga mengubah total hafalan dari setoran lama.";
+    let (app, admin) = logged_in("admin").await;
+    settings::apply_preset(&app.state.pool, admin, Preset::Dua)
+        .await
+        .unwrap();
+    let kind = settings::types(&app.state.pool, true).await.unwrap()[0].id;
+    let grade = settings::grades(&app.state.pool, true).await.unwrap()[0].id;
+    for path in [
+        format!("/hafalan/jenis/{kind}"),
+        format!("/hafalan/nilai/{grade}"),
+    ] {
+        let page = app.get(&path).await;
+        assert!(page.body.contains(WARNING), "{path}: {}", page.body);
+    }
+    // There is no past to change for a new one.
+    for path in ["/hafalan/jenis/baru", "/hafalan/nilai/baru"] {
+        let page = app.get(path).await;
+        assert!(!page.body.contains(WARNING), "{path}: {}", page.body);
+    }
+}

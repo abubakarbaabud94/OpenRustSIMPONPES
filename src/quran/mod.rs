@@ -236,7 +236,14 @@ fn checked_index(at: Ayah) -> Result<u16, String> {
 /// Checks both ends and their order; the error is a message for the user.
 pub fn range(start: Ayah, end: Ayah) -> Result<Range, String> {
     if checked_index(start)? > checked_index(end)? {
-        return Err("Ayat akhir harus sama dengan atau setelah ayat awal".to_string());
+        // Across surah the user most likely wrote them in the order recited.
+        return Err(match (surah(start.surah), surah(end.surah)) {
+            (Some(later), Some(earlier)) if later.number != earlier.number => format!(
+                "Tulis menurut urutan mushaf: Surah awal {}, Surah akhir {}",
+                earlier.name, later.name
+            ),
+            _ => "Ayat akhir harus sama dengan atau setelah ayat awal".to_string(),
+        });
     }
     Ok(Range { start, end })
 }
