@@ -1,0 +1,53 @@
+{% extends "layout.html" %}
+{% block title %}{% if target.is_some() %}Ubah pengguna{% else %}Tambah pengguna{% endif %} - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>{% if target.is_some() %}Ubah pengguna{% else %}Tambah pengguna{% endif %}</h1>
+<p><a href="/pengguna">Kembali ke daftar pengguna</a></p>
+{% if let Some(error) = error %}
+<p class="error" role="alert">{{ error }}</p>
+{% endif %}
+<form method="post" action="{% if let Some(target) = target %}/pengguna/{{ target.id }}{% else %}/pengguna/baru{% endif %}" class="stack">
+  {% if let Some(target) = target %}
+  <p>Username: <strong>{{ target.username }}</strong>{% if !target.active %} <span class="muted">(nonaktif)</span>{% endif %}</p>
+  {% else %}
+  <label>Username
+    <input type="text" name="username" value="{{ fields.username }}" autocomplete="off" autocapitalize="none" minlength="3" maxlength="32" required>
+  </label>
+  {% endif %}
+  <label>Nama lengkap
+    <input type="text" name="full_name" value="{{ fields.full_name }}" autocomplete="off" required>
+  </label>
+  {% if target.is_none() %}
+  <label>Password (minimal 8 karakter)
+    <input type="password" name="password" autocomplete="new-password" minlength="8" required>
+  </label>
+  {% endif %}
+  <fieldset>
+    <legend>Peran</legend>
+    <label><input type="checkbox" name="role_admin" {% if fields.role_admin.is_some() %}checked{% endif %}>Admin</label>
+    <label><input type="checkbox" name="role_bendahara" {% if fields.role_bendahara.is_some() %}checked{% endif %}>Bendahara</label>
+    <label><input type="checkbox" name="role_ustadz" {% if fields.role_ustadz.is_some() %}checked{% endif %}>Ustadz</label>
+  </fieldset>
+  <button type="submit">Simpan</button>
+</form>
+{% if let Some(target) = target %}
+<h2>Atur ulang password</h2>
+<p>Pengguna ini akan keluar dari semua perangkat.</p>
+<form method="post" action="/pengguna/{{ target.id }}/reset-password" class="stack">
+  <label>Password baru (minimal 8 karakter)
+    <input type="password" name="password" autocomplete="new-password" minlength="8" required>
+  </label>
+  <button type="submit">Atur ulang password</button>
+</form>
+{% if target.active %}
+<h2>Nonaktifkan</h2>
+<details>
+  <summary>Nonaktifkan pengguna ini</summary>
+  <p>Pengguna tidak bisa masuk lagi dan keluar dari semua perangkat.</p>
+  <form method="post" action="/pengguna/{{ target.id }}/nonaktifkan" class="stack">
+    <button type="submit" class="danger">Ya, nonaktifkan</button>
+  </form>
+</details>
+{% endif %}
+{% endif %}
+{% endblock %}

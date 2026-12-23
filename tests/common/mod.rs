@@ -152,6 +152,11 @@ impl TestApp {
         id
     }
 
+    /// Replaces the cookie jar and returns the old one, to act as several users.
+    pub fn swap_cookies(&self, jar: BTreeMap<String, String>) -> BTreeMap<String, String> {
+        std::mem::replace(&mut self.cookies.lock().unwrap(), jar)
+    }
+
     /// Logs in through `/login`; the session cookie stays in the jar.
     pub async fn login(&self, username: &str, password: &str) -> TestResponse {
         self.post_form("/login", &[("username", username), ("password", password)])

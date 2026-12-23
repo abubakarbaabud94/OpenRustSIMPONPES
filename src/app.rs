@@ -14,6 +14,7 @@ use crate::config::DataDir;
 use crate::error::AppError;
 use crate::setup::code::SetupCode;
 use crate::setup::routes as setup_routes;
+use crate::users::routes as user_routes;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -39,6 +40,20 @@ pub fn build_router(state: AppState) -> Router {
                 .post(setup_routes::submit)
                 .layer(DefaultBodyLimit::max(setup_routes::MAX_BODY_BYTES)),
         )
+        .route("/pengguna", get(user_routes::list))
+        .route(
+            "/pengguna/baru",
+            get(user_routes::new_page).post(user_routes::create),
+        )
+        .route(
+            "/pengguna/{id}",
+            get(user_routes::edit_page).post(user_routes::update),
+        )
+        .route(
+            "/pengguna/{id}/reset-password",
+            post(user_routes::reset_password),
+        )
+        .route("/pengguna/{id}/nonaktifkan", post(user_routes::deactivate))
         .route("/health", get(health))
         .route("/static/{*path}", get(assets::serve))
         .fallback(not_found)

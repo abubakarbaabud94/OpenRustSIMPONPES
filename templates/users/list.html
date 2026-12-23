@@ -1,0 +1,18 @@
+{% extends "layout.html" %}
+{% block title %}Pengguna - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Pengguna</h1>
+<p><a href="/pengguna/baru">Tambah pengguna</a></p>
+<ul class="items">
+  {% for row in users %}
+  <li>
+    <a href="/pengguna/{{ row.id }}">{{ row.username }}</a>
+    {% if !row.active %}<span class="muted">(nonaktif)</span>{% endif %}
+    <div>{{ row.full_name }}</div>
+    <div class="muted">
+      {% for role in row.roles %}{% if !loop.first %}, {% endif %}{{ role.as_str() }}{% else %}Tanpa peran{% endfor %}
+    </div>
+  </li>
+  {% endfor %}
+</ul>
+{% endblock %}
