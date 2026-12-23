@@ -345,7 +345,8 @@ async fn access() {
     assert!(app.get("/").await.body.contains(NAV_LINK));
     let page = app.get("/hafalan").await;
     assert_eq!(page.status, StatusCode::OK);
-    assert!(page.body.contains("Belum ada santri"), "{}", page.body);
+    let empty = "Belum ada santri aktif di halaqah Anda. Minta admin mengatur halaqah.";
+    assert!(page.body.contains(empty), "{}", page.body);
 
     let (app, _) = logged_in("bendahara").await;
     assert!(!app.get("/").await.body.contains("/hafalan"));

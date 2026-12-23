@@ -237,6 +237,16 @@ pub async fn visible_for_hafalan(
     visible_for_hafalan_in(&mut conn, user, santri_id).await
 }
 
+/// The ids of the halaqahs this user teaches.
+pub async fn halaqah_ids_of(pool: &SqlitePool, user_id: i64) -> anyhow::Result<Vec<i64>> {
+    Ok(
+        sqlx::query_scalar("SELECT id FROM halaqahs WHERE ustadz_user_id = ?")
+            .bind(user_id)
+            .fetch_all(pool)
+            .await?,
+    )
+}
+
 /// The active santri whose hafalan the user may see, grouped by halaqah name
 /// (`None`, listed last, for those without one) and sorted by name.
 pub async fn in_halaqahs_of(

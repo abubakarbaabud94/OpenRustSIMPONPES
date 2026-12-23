@@ -279,7 +279,7 @@ pub async fn suggestion(pool: &SqlitePool, santri_id: i64) -> anyhow::Result<Sug
         .iter()
         .find_map(|row| Some((row.span.range(row.id)?, row.counts)));
     let start = match last {
-        Some((range, true)) => quran::next_after(order, range.end),
+        Some((range, true)) => quran::next_after_range(order, &range),
         // Not good enough: the same again.
         Some((range, false)) => Some(range.start),
         None => Some(quran::first(order)),

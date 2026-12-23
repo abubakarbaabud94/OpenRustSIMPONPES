@@ -1,6 +1,6 @@
 use openrustsimponpes::quran::{
-    Ayah, Coverage, Order, Range, at, decimal_id, first, index, juz_of, next_after, page_of, range,
-    surah, surahs,
+    Ayah, Coverage, Order, Range, at, decimal_id, first, index, juz_of, next_after,
+    next_after_range, page_of, range, surah, surahs,
 };
 
 fn a(surah: u8, ayah: u16) -> Ayah {
@@ -136,4 +136,23 @@ fn decimal_format() {
     assert_eq!(decimal_id(0.0), "0,0");
     assert_eq!(decimal_id(12.04), "12,0");
     assert_eq!(decimal_id(0.25), "0,3");
+}
+
+/// The auto-fill after a setoran of several surah: in `juz30` the order runs
+/// against the mushaf, so the range's end is not where the santri got to.
+#[test]
+fn next_after_a_range() {
+    use Order::{Juz30, Maju};
+    let next = |order, start, end| next_after_range(order, &r(start, end));
+    assert_eq!(next(Juz30, a(113, 1), a(114, 6)), Some(a(112, 1)));
+    assert_eq!(next(Juz30, a(1, 1), a(1, 7)), Some(a(114, 1)));
+    assert_eq!(next(Maju, a(113, 1), a(114, 6)), None);
+    assert_eq!(next(Juz30, a(77, 1), a(78, 40)), None);
+    // The latest surah in the order, partly covered.
+    assert_eq!(next(Juz30, a(2, 280), a(3, 4)), Some(a(3, 5)));
+    assert_eq!(next(Juz30, a(113, 2), a(113, 3)), Some(a(113, 4)));
+    // In mushaf order it is simply what follows the end.
+    for (start, end) in [(a(36, 1), a(36, 12)), (a(67, 25), a(68, 3))] {
+        assert_eq!(next(Maju, start, end), next_after(Maju, end));
+    }
 }

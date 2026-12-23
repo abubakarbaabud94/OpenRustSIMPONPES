@@ -21,7 +21,8 @@
     {% endfor %}
   </fieldset>
   <label>Surah awal
-    <select name="start_surah" required>
+    <select name="start_surah" required
+      hx-get="/hafalan/surah-akhir" hx-target="#end-surah" hx-swap="outerHTML">
       <option value=""{% if fields.start_surah.is_empty() %} selected{% endif %}>Pilih surah</option>
       {% for item in surahs %}
       <option value="{{ item.number }}"{% if fields.start_surah == item.number.to_string() %} selected{% endif %}>{{ item.number }}. {{ item.name }}</option>
@@ -32,17 +33,11 @@
     <input type="number" name="start_ayah" value="{{ fields.start_ayah }}" min="1" inputmode="numeric" required>
   </label>
   <label>Surah akhir
-    <select name="end_surah" required
-      hx-get="/hafalan/surah/" hx-trigger="change" hx-target="#surah-hint" hx-swap="innerHTML"
-      hx-on::config-request="event.detail.path += this.value">
-      <option value=""{% if fields.end_surah.is_empty() %} selected{% endif %}>Pilih surah</option>
-      {% for item in surahs %}
-      <option value="{{ item.number }}"{% if fields.end_surah == item.number.to_string() %} selected{% endif %}>{{ item.number }}. {{ item.name }}</option>
-      {% endfor %}
-    </select>
+    {% let selected = fields.end_surah.as_str() %}
+    {% include "hafalan/surah_akhir.html" %}
   </label>
   <label>Ayat akhir
-    <input type="number" name="end_ayah" value="{{ fields.end_ayah }}" min="1" inputmode="numeric" required autofocus aria-describedby="surah-hint">
+    <input type="number" name="end_ayah" value="{{ fields.end_ayah }}" min="1" inputmode="numeric" required{% if error.is_none() %} autofocus{% endif %} aria-describedby="surah-hint">
   </label>
   <p id="surah-hint" class="muted" aria-live="polite">{{ hint }}</p>
   <fieldset class="choices">

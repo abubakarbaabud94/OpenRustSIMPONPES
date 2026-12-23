@@ -1,0 +1,8 @@
+<select id="end-surah" name="end_surah" required
+  hx-get="/hafalan/surah/" hx-trigger="change" hx-target="#surah-hint" hx-swap="innerHTML"
+  hx-on::config-request="event.detail.path += this.value">
+  <option value=""{% if selected.is_empty() %} selected{% endif %}>Pilih surah</option>
+  {% for item in surahs %}
+  <option value="{{ item.number }}"{% if selected == item.number.to_string() %} selected{% endif %}>{{ item.number }}. {{ item.name }}</option>
+  {% endfor %}
+</select>

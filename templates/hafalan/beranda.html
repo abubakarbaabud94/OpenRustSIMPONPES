@@ -12,6 +12,15 @@
 {% include "hafalan/belum_diatur.html" %}
 {% endif %}
 <form method="get" action="/hafalan" class="stack" hx-get="/hafalan" hx-trigger="submit" hx-target="#results" hx-swap="outerHTML" hx-replace-url="true">
+  {% if !halaqahs.is_empty() %}
+  <label>Halaqah
+    <select name="halaqah" hx-get="/hafalan" hx-include="closest form">
+      {% for item in halaqahs %}
+      <option value="{{ item.id }}"{% if item.id == picked %} selected{% endif %}>{{ item.name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  {% endif %}
   <label>Cari nama atau NIS
     <input type="search" name="q" value="{{ q }}" autocomplete="off"
       hx-get="/hafalan" hx-trigger="keyup changed delay:300ms, search" hx-include="closest form">
@@ -21,7 +30,10 @@
 {% block results %}
 <div id="results">
   {% if groups.is_empty() %}
-  <p class="muted">{% if q.is_empty() %}Belum ada santri.{% else %}Tidak ada santri yang cocok.{% endif %}</p>
+  <p class="muted">{% if !q.is_empty() %}Tidak ada santri yang cocok.{% elif admin %}Belum ada santri.{% else %}Belum ada santri aktif di halaqah Anda. Minta admin mengatur halaqah.{% endif %}</p>
+  {% endif %}
+  {% if truncated %}
+  <p class="notice">Terlalu banyak santri, ketik nama atau NIS untuk mencari</p>
   {% endif %}
   {% for group in groups %}
   <h2>{{ group.name }}</h2>

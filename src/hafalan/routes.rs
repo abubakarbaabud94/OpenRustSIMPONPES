@@ -27,6 +27,10 @@ const BAD_PRESET: &str = "Pilih susunan jenis dari daftar";
 const BAD_ORDER: &str = "Pilih urutan hafalan dari daftar";
 const ORDERS: [Order; 2] = [Order::Maju, Order::Juz30];
 const BAD_DATE: &str = "Tanggal setoran tidak valid";
+/// The most santri listed at once.
+const MAX_LISTED: usize = 100;
+/// Stands for "no halaqah" in the picker and the address.
+const NO_HALAQAH: i64 = 0;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -35,7 +39,9 @@ pub fn router() -> Router<AppState> {
             "/hafalan/santri/{id}/setor",
             get(setor_page).post(submit_setoran),
         )
+        .route("/hafalan/surah/", get(no_surah_hint))
         .route("/hafalan/surah/{n}", get(surah_hint))
+        .route("/hafalan/surah-akhir", get(end_surah))
         .route("/hafalan/setoran/{id}", get(detail_page))
         .route("/hafalan/setoran/{id}/batal", post(cancel_setoran))
         .route(SETTINGS_PATH, get(settings_page))
@@ -144,6 +150,12 @@ struct Group {
     lines: Vec<Line>,
 }
 
+/// A halaqah in the admin's picker.
+struct Choice {
+    id: i64,
+    name: String,
+}
+
 /// The setoran just recorded.
 struct Saved {
     id: i64,
@@ -161,6 +173,11 @@ struct HomePage<'a> {
     /// Whether the setoran types have been chosen.
     ready: bool,
     admin: bool,
+    /// The admin's picker; empty for an ustadz.
+    halaqahs: &'a [Choice],
+    picked: i64,
+    /// More santri match than are listed.
+    truncated: bool,
 }
 
 #[derive(Deserialize)]
@@ -169,6 +186,8 @@ struct HomeQuery {
     q: String,
     #[serde(default)]
     disimpan: String,
+    #[serde(default)]
+    halaqah: String,
 }
 
 /// The setoran named in the address, if the user may see it.
@@ -187,6 +206,36 @@ async fn saved(state: &AppState, user: &CurrentUser, id: &str) -> Result<Option<
     }))
 }
 
+fn halaqah_of(members: &[Santri]) -> i64 {
+    members
+        .first()
+        .and_then(|s| s.halaqah_id)
+        .unwrap_or(NO_HALAQAH)
+}
+
+/// The halaqah the admin asked for; else their own, else the first.
+async fn pick_halaqah(
+    state: &AppState,
+    user: &CurrentUser,
+    halaqahs: &[Choice],
+    asked: &str,
+) -> Result<i64, AppError> {
+    let listed = |id: &i64| halaqahs.iter().any(|h| h.id == *id);
+    if let Some(id) = asked.parse().ok().filter(listed) {
+        return Ok(id);
+    }
+    let own = if user.has(Role::Ustadz) {
+        santri::halaqah_ids_of(&state.pool, user.id).await?
+    } else {
+        Vec::new()
+    };
+    let chosen = halaqahs
+        .iter()
+        .find(|h| own.contains(&h.id))
+        .or_else(|| halaqahs.first());
+    Ok(chosen.map_or(NO_HALAQAH, |h| h.id))
+}
+
 async fn home(
     State(state): State<AppState>,
     user: CurrentUser,
@@ -200,10 +249,32 @@ async fn home(
     let q = query.q.trim();
     let wanted = q.to_lowercase();
     let mut found = santri::in_halaqahs_of(&state.pool, &user).await?;
+    let halaqahs: Vec<Choice> = if user.is_admin() {
+        found
+            .iter()
+            .map(|(name, members)| Choice {
+                id: halaqah_of(members),
+                name: name.clone().unwrap_or_else(|| "Tanpa halaqah".to_owned()),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let picked = pick_halaqah(&state, &user, &halaqahs, &query.halaqah).await?;
+    // An admin sees one halaqah at a time; a search looks through all of them.
+    let one_halaqah = user.is_admin() && q.is_empty();
+    let mut room = MAX_LISTED;
+    let mut truncated = false;
     for (_, members) in &mut found {
+        if one_halaqah && halaqah_of(members) != picked {
+            members.clear();
+        }
         members.retain(|s| {
             s.full_name.to_lowercase().contains(&wanted) || s.nis.to_lowercase().contains(&wanted)
         });
+        truncated |= members.len() > room;
+        members.truncate(room);
+        room -= members.len();
     }
     let ids: Vec<i64> = found.iter().flat_map(|(_, m)| m).map(|s| s.id).collect();
     let mut dates = setoran::last_dates(&state.pool, &ids).await?;
@@ -229,6 +300,9 @@ async fn home(
         saved: saved.as_ref(),
         ready: !settings::types(&state.pool, false).await?.is_empty(),
         admin: user.is_admin(),
+        halaqahs: &halaqahs,
+        picked,
+        truncated,
     };
     let mut response = if partial {
         render(view.as_results())?
@@ -410,7 +484,12 @@ async fn submit_setoran(
         Err(message) => message,
         Ok(new) => match setoran::record(&state.pool, &user, new).await {
             Ok(saved) => {
-                return Ok(Redirect::to(&format!("/hafalan?disimpan={saved}")).into_response());
+                let mut to = format!("/hafalan?disimpan={saved}");
+                if user.is_admin() {
+                    let halaqah = santri.halaqah_id.unwrap_or(NO_HALAQAH);
+                    to.push_str(&format!("&halaqah={halaqah}"));
+                }
+                return Ok(Redirect::to(&to).into_response());
             }
             Err(SetoranError::Duplicate(saved)) => {
                 let to = format!("/hafalan/setoran/{saved}?ulang=1");
@@ -443,6 +522,42 @@ async fn surah_hint(user: CurrentUser, Path(n): Path<String>) -> Result<Response
         .ok_or(AppError::NotFound)?;
     // Only embedded surah names and numbers: nothing to escape.
     Ok(Html(surah_text(surah)).into_response())
+}
+
+/// The hint once no surah is chosen.
+async fn no_surah_hint(user: CurrentUser) -> Result<Response, AppError> {
+    require_hafalan(&user)?;
+    Ok(Html("").into_response())
+}
+
+#[derive(Template)]
+#[template(path = "hafalan/surah_akhir_swap.html")]
+struct EndSurah<'a> {
+    surahs: &'a [Surah],
+    selected: &'a str,
+    hint: String,
+}
+
+#[derive(Deserialize)]
+struct StartQuery {
+    #[serde(default)]
+    start_surah: String,
+}
+
+/// The end surah field and its hint, set to the start surah just chosen, so that
+/// an earlier choice is never stored by accident.
+async fn end_surah(
+    user: CurrentUser,
+    Query(query): Query<StartQuery>,
+) -> Result<Response, AppError> {
+    require_hafalan(&user)?;
+    let chosen = query.start_surah.parse().ok().and_then(quran::surah);
+    let selected = chosen.map_or_else(String::new, |s| s.number.to_string());
+    render(EndSurah {
+        surahs: quran::surahs(),
+        selected: &selected,
+        hint: chosen.map(surah_text).unwrap_or_default(),
+    })
 }
 
 #[derive(Template)]

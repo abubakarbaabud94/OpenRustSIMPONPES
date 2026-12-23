@@ -156,6 +156,16 @@ impl Order {
         }
     }
 
+    /// Where the surah comes in the order; higher is later.
+    fn position(self, surah: u8) -> u8 {
+        match (self, surah) {
+            (Order::Juz30, 1) => 0,
+            (Order::Juz30, 78..) => 115u8.saturating_sub(surah),
+            (Order::Juz30, _) => surah + 36,
+            (Order::Maju, _) => surah,
+        }
+    }
+
     fn next_surah(self, surah: u8) -> Option<u8> {
         match (self, surah) {
             (Order::Maju, 114) | (Order::Juz30, 77) => None,
@@ -186,6 +196,26 @@ pub fn next_after(order: Order, end: Ayah) -> Option<Ayah> {
             .next_surah(end.surah)
             .map(|surah| Ayah { surah, ayah: 1 })
     }
+}
+
+/// The ayah to memorise after a whole range: what follows the last covered ayah
+/// of the surah that comes latest in the order, which in `juz30` need not be the
+/// range's end. `None` once the order is finished.
+pub fn next_after_range(order: Order, range: &Range) -> Option<Ayah> {
+    let (start, end) = (range.start, range.end);
+    let latest = (start.surah..=end.surah).max_by_key(|&number| order.position(number))?;
+    let ayah = if latest == end.surah {
+        end.ayah
+    } else {
+        surah(latest)?.ayat
+    };
+    next_after(
+        order,
+        Ayah {
+            surah: latest,
+            ayah,
+        },
+    )
 }
 
 /// A valid, non-empty run of ayat in mushaf order; build it with [`range`].

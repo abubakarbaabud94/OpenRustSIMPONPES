@@ -442,7 +442,7 @@ async fn access() {
 
     login(&p.app, "admin").await;
     let home = p.app.get("/hafalan").await;
-    for name in ["Ahmad", "Budi", "Citra", "/hafalan/pengaturan"] {
+    for name in ["Ahmad", "Budi", "Halaqah B", "/hafalan/pengaturan"] {
         assert_shows(&home, name);
     }
     for santri in [p.ahmad, p.citra] {
@@ -551,6 +551,213 @@ async fn list_shows_active_santri_and_searches() {
     assert!(!home.body.contains("Budi"), "{}", home.body);
     // Not listed, but it can still be recorded for.
     assert_eq!(p.app.get(&setor_path(p.budi)).await.status, StatusCode::OK);
+}
+
+const TOO_MANY: &str = "Terlalu banyak santri, ketik nama atau NIS untuk mencari";
+
+/// How many santri the page lists.
+fn listed(res: &TestResponse) -> usize {
+    res.body.matches(">Setor</a>").count()
+}
+
+#[tokio::test]
+async fn admin_picks_a_halaqah() {
+    let p = pondok().await;
+    let pool = &p.app.state.pool;
+    p.app.create_santri("301", "Dodi", "L", None).await;
+    login(&p.app, "admin").await;
+
+    let home = p.app.get("/hafalan").await;
+    assert_shows(&home, "Ahmad");
+    assert!(!home.body.contains("Citra"), "{}", home.body);
+    assert!(!home.body.contains("Dodi"), "{}", home.body);
+    let b = p.halaqah_b;
+    assert_shows(&home, &format!(r#"<option value="{b}">Halaqah B</option>"#));
+    assert_shows(&home, r#"<option value="0">Tanpa halaqah</option>"#);
+
+    let picked = p.app.get(&format!("/hafalan?halaqah={b}")).await;
+    assert_shows(&picked, "Citra");
+    assert!(!picked.body.contains("Ahmad"), "{}", picked.body);
+    assert_shows(&p.app.get("/hafalan?halaqah=0").await, "Dodi");
+    // A search looks everywhere, whatever is picked.
+    for name in ["Citra", "Dodi", "Budi"] {
+        assert_shows(
+            &p.app.get(&format!("/hafalan?halaqah={b}&q={name}")).await,
+            name,
+        );
+    }
+
+    // Saving returns to the santri's halaqah.
+    let fields = filled(&p.app, p.citra).await;
+    let saved = location(&post(&p.app, &setor_path(p.citra), &fields).await);
+    assert!(saved.ends_with(&format!("&halaqah={b}")), "{saved}");
+    let home = p.app.get(&saved).await;
+    assert_shows(&home, "Setoran Citra tersimpan");
+    assert!(!home.body.contains("Ahmad"), "{}", home.body);
+
+    // An admin who also teaches starts with their own halaqah.
+    sqlx::query("INSERT INTO user_roles(user_id, role) VALUES (?, 'ustadz')")
+        .bind(p.admin)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE halaqahs SET ustadz_user_id = ? WHERE id = ?")
+        .bind(p.admin)
+        .bind(b)
+        .execute(pool)
+        .await
+        .unwrap();
+    let home = p.app.get("/hafalan").await;
+    assert_shows(&home, "Citra");
+    assert!(!home.body.contains("Ahmad"), "{}", home.body);
+}
+
+#[tokio::test]
+async fn long_lists_are_capped() {
+    let p = pondok().await;
+    let halaqah_a: i64 = sqlx::query_scalar("SELECT halaqah_id FROM santri WHERE id = ?")
+        .bind(p.ahmad)
+        .fetch_one(&p.app.state.pool)
+        .await
+        .unwrap();
+    // With Ahmad and Budi: 100.
+    for n in 0..98 {
+        let id = p
+            .app
+            .create_santri(&format!("9{n:03}"), &format!("Santri {n:03}"), "L", None)
+            .await;
+        move_to(&p.app, id, halaqah_a).await;
+    }
+    for user in ["u1", "admin"] {
+        login(&p.app, user).await;
+        let home = p.app.get("/hafalan").await;
+        assert_eq!(listed(&home), 100, "{user}");
+        assert!(!home.body.contains(TOO_MANY), "{user}");
+    }
+    // Two more, so that "a" (not in "Budi") matches over 100 as well.
+    for (nis, name) in [("998", "Zahra"), ("999", "Zaki")] {
+        let extra = p.app.create_santri(nis, name, "L", None).await;
+        move_to(&p.app, extra, halaqah_a).await;
+    }
+    for user in ["u1", "admin"] {
+        login(&p.app, user).await;
+        for path in ["/hafalan", "/hafalan?q=a"] {
+            let home = p.app.get(path).await;
+            assert_shows(&home, TOO_MANY);
+            assert_eq!(listed(&home), 100, "{user} {path}");
+        }
+        assert_shows(&p.app.get("/hafalan?q=zaki").await, "Zaki");
+    }
+}
+
+#[tokio::test]
+async fn ustadz_without_santri() {
+    let p = pondok().await;
+    p.app.create_user("u3", PASSWORD, &["ustadz"]).await;
+    login(&p.app, "u3").await;
+    assert_shows(
+        &p.app.get("/hafalan").await,
+        "Belum ada santri aktif di halaqah Anda. Minta admin mengatur halaqah.",
+    );
+}
+
+#[tokio::test]
+async fn search_fragment() {
+    let p = pondok().await;
+    login(&p.app, "u1").await;
+    let request = axum::http::Request::get("/hafalan?q=bud")
+        .header("HX-Request", "true")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let res = p.app.send(request).await;
+    assert_shows(&res, "Budi");
+    assert!(
+        res.body.trim_start().starts_with(r#"<div id="results">"#),
+        "{}",
+        res.body
+    );
+    for absent in ["<html", "<form", "<h1", "Ahmad"] {
+        assert!(!res.body.contains(absent), "{absent}: {}", res.body);
+    }
+    assert_eq!(res.headers[header::VARY], "HX-Request");
+}
+
+/// The opening tag of the element named `name`.
+fn tag_named<'a>(html: &'a str, name: &str) -> &'a str {
+    let (_, rest) = html
+        .split_once(&format!(r#"name="{name}""#))
+        .unwrap_or_else(|| panic!("no {name}: {html}"));
+    rest.split_once('>').expect("end of tag").0
+}
+
+#[tokio::test]
+async fn end_surah_follows_start_surah() {
+    let p = pondok().await;
+    login(&p.app, "u1").await;
+    let page = p.app.get(&setor_path(p.ahmad)).await;
+    let start = tag_named(&page.body, "start_surah");
+    assert_eq!(attr(start, "hx-get"), Some("/hafalan/surah-akhir"));
+    assert_eq!(attr(start, "hx-target"), Some("#end-surah"));
+    assert_eq!(attr(start, "hx-swap"), Some("outerHTML"));
+    assert!(
+        page.body.contains(r#"<select id="end-surah""#),
+        "{}",
+        page.body
+    );
+
+    let res = p.app.get("/hafalan/surah-akhir?start_surah=36").await;
+    assert_shows(&res, r#"<option value="36" selected>36. Yasin</option>"#);
+    assert_eq!(res.body.matches(" selected").count(), 1, "{}", res.body);
+    assert_shows(&res, r#"<select id="end-surah" name="end_surah""#);
+    assert_shows(
+        &res,
+        r#"hx-swap-oob="innerHTML:#surah-hint">Surah Yasin: 83 ayat<"#,
+    );
+    // Still changeable afterwards, for ranges across surah.
+    assert!(!res.body.contains("disabled"), "{}", res.body);
+    assert_shows(&res, r#"hx-get="/hafalan/surah/""#);
+
+    // Back to no surah: nothing is chosen and the count goes.
+    let res = p.app.get("/hafalan/surah-akhir?start_surah=").await;
+    assert_shows(&res, r#"<option value="" selected>Pilih surah</option>"#);
+    assert_shows(&res, r#"hx-swap-oob="innerHTML:#surah-hint"><"#);
+    let res = p.app.get("/hafalan/surah/").await;
+    assert_eq!((res.status, res.body.as_str()), (StatusCode::OK, ""));
+
+    p.app
+        .create_user("bendahara", PASSWORD, &["bendahara"])
+        .await;
+    login(&p.app, "bendahara").await;
+    for path in ["/hafalan/surah-akhir?start_surah=1", "/hafalan/surah/"] {
+        assert_eq!(
+            p.app.get(path).await.status,
+            StatusCode::FORBIDDEN,
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn no_autofocus_beside_an_error() {
+    let p = pondok().await;
+    login(&p.app, "u1").await;
+    let page = p.app.get(&setor_path(p.ahmad)).await;
+    assert!(page.body.contains("autofocus"), "{}", page.body);
+    let mut fields = filled(&p.app, p.ahmad).await;
+    set(&mut fields, "end_ayah", "8");
+    let res = post(&p.app, &setor_path(p.ahmad), &fields).await;
+    assert_shows(&res, "Surah Al-Fatihah hanya 7 ayat");
+    assert!(!res.body.contains("autofocus"), "{}", res.body);
+}
+
+#[tokio::test]
+async fn juz30_continues_after_several_surah() {
+    let p = pondok().await;
+    settings::set_order(&p.app.state.pool, p.admin, Order::Juz30)
+        .await
+        .unwrap();
+    record(&p, p.u1, p.ahmad, "Ziyadah", (113, 1), (114, 6), "Mumtaz").await;
+    assert_eq!(suggestion(&p).await.start, Some(ayah(112, 1)));
 }
 
 #[tokio::test]
