@@ -7,6 +7,7 @@ use axum::body::Body;
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use common::TestApp;
+use futures_util::StreamExt;
 use openrustsimponpes::db;
 use openrustsimponpes::finance::settings as app_settings;
 use openrustsimponpes::wa::outbox::{self, MsgKind, NewMessage};
@@ -442,28 +443,79 @@ async fn only_retries_in_a_row_count() {
     assert_eq!(done, report(1, 5, 1, 0));
 }
 
+async fn set_times(app: &TestApp, id: i64, queued: Duration, attempted: Option<Duration>) {
+    let at = |ago: Duration| db::timestamp(now() - ago).unwrap();
+    sqlx::query(
+        "UPDATE wa_outbox SET queued_at = ?1, created_at = ?1, first_attempt_at = ?2 WHERE id = ?3",
+    )
+    .bind(at(queued))
+    .bind(attempted.map(at))
+    .bind(id)
+    .execute(&app.state.pool)
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
-async fn expires_after_48h() {
+async fn expiry() {
     let f = fixture().await;
-    let old = enqueue(&f.app, MsgKind::Tagihan, f.ani, ANI, "lama").await;
-    let retried = enqueue(&f.app, MsgKind::Tagihan, f.ani, ANI, "diulang").await;
-    let ago = db::timestamp(now() - Duration::hours(49)).unwrap();
-    sqlx::query("UPDATE wa_outbox SET queued_at = ?1, created_at = ?1 WHERE id = ?2")
-        .bind(&ago)
-        .bind(old)
-        .execute(&f.app.state.pool)
-        .await
-        .unwrap();
-    // Made long ago, but put back in the queue just now.
-    sqlx::query("UPDATE wa_outbox SET created_at = ?1 WHERE id = ?2")
-        .bind(&ago)
-        .bind(retried)
-        .execute(&f.app.state.pool)
-        .await
-        .unwrap();
-    assert_eq!(run(&f.app, now()).await, report(1, 0, 1, 0));
-    assert_failed(&f.app, old, "Tidak terkirim dalam 48 jam").await;
-    assert_eq!(all_said(&f.app), ["diulang"]);
+    let tried = enqueue(&f.app, MsgKind::Tagihan, f.ani, ANI, "dicoba").await;
+    set_times(&f.app, tried, Duration::days(3), Some(Duration::hours(49))).await;
+    let recent = enqueue(&f.app, MsgKind::Tagihan, f.ani, ANI, "baru dicoba").await;
+    set_times(
+        &f.app,
+        recent,
+        Duration::days(20),
+        Some(Duration::hours(47)),
+    )
+    .await;
+    let waited = enqueue(&f.app, MsgKind::Tagihan, f.ani, ANI, "menunggu 13 hari").await;
+    set_times(&f.app, waited, Duration::days(13), None).await;
+    let never = enqueue(&f.app, MsgKind::Tagihan, f.ani, ANI, "tidak pernah").await;
+    set_times(&f.app, never, Duration::days(15), None).await;
+    assert_eq!(run(&f.app, now()).await, report(2, 0, 2, 0));
+    assert_failed(&f.app, tried, "Tidak terkirim dalam 48 jam").await;
+    assert_failed(&f.app, never, "Tidak terkirim dalam 14 hari").await;
+    assert_eq!(all_said(&f.app), ["baru dicoba", "menunggu 13 hari"]);
+}
+
+#[tokio::test]
+async fn the_first_retry_starts_the_48_hours() {
+    let f = fixture().await;
+    let id = enqueue(&f.app, MsgKind::Tagihan, f.ani, ANI, "a").await;
+    let start = now();
+    for after in [0, 1] {
+        f.app.wa.fail_next(1, retry_error());
+        run(&f.app, start + Duration::minutes(after)).await;
+    }
+    let first: Option<String> =
+        sqlx::query_scalar("SELECT first_attempt_at FROM wa_outbox WHERE id = ?")
+            .bind(id)
+            .fetch_one(&f.app.state.pool)
+            .await
+            .unwrap();
+    assert_eq!(first, Some(db::timestamp(start).unwrap()));
+    let later = start + Duration::hours(48) + Duration::seconds(1);
+    assert_eq!(run(&f.app, later).await, report(0, 0, 1, 0));
+    assert_failed(&f.app, id, "Tidak terkirim dalam 48 jam").await;
+}
+
+/// What the limit holds back goes out on the following days.
+#[tokio::test]
+async fn held_messages_go_out_over_the_next_days() {
+    let f = fixture().await;
+    save(&f.app, f.admin, |form| form.daily_limit = "2".to_owned()).await;
+    for n in 0..5 {
+        let number = format!("62800000000{n}");
+        let id = guardian(&f.app, &format!("Wali {n}"), &number).await;
+        enqueue(&f.app, MsgKind::Tagihan, id, &number, &format!("w{n}")).await;
+    }
+    let day = Duration::hours(24) + Duration::minutes(1);
+    let start = now();
+    assert_eq!(run(&f.app, start).await, report(2, 0, 0, 3));
+    assert_eq!(run(&f.app, start + day).await, report(2, 0, 0, 1));
+    assert_eq!(run(&f.app, start + day * 2).await, report(1, 0, 0, 0));
+    assert_eq!(all_said(&f.app), ["w0", "w1", "w2", "w3", "w4"]);
 }
 
 #[tokio::test]
@@ -816,8 +868,26 @@ async fn graph_tells_retry_from_fatal() {
     // Meta often puts the code in the text already.
     assert_eq!(
         send(401, &error(190, "(#190) Invalid token")).await,
-        SendError::Fatal("(#190) Invalid token".to_owned())
+        SendError::Account("(#190) Invalid token".to_owned())
     );
+    assert!(matches!(send(401, "").await, SendError::Account(_)));
+    for code in [190, 10, 200, 299, 368, 131031, 131042] {
+        for status in [400, 403, 500] {
+            assert!(
+                matches!(
+                    send(status, &error(code, "akun")).await,
+                    SendError::Account(_)
+                ),
+                "{status} {code}"
+            );
+        }
+    }
+    for code in [9, 11, 199, 300] {
+        assert!(
+            matches!(send(403, &error(code, "lain")).await, SendError::Fatal(_)),
+            "{code}"
+        );
+    }
     assert_eq!(
         send(404, "bukan json").await,
         SendError::Fatal("HTTP 404 dari Meta".to_owned())
@@ -835,6 +905,9 @@ async fn graph_tells_retry_from_fatal() {
         );
     }
     assert!(matches!(send(200, "{}").await, SendError::Fatal(_)));
+    // Accepted, but the answer is cut off or garbled: sent, the id unknown.
+    *answers.lock().unwrap() = (200, "{\"messages\":[{\"id".to_owned());
+    assert_eq!(graph.send(&hello()).await, Ok(String::new()));
 
     // Neither echoed back nor endless.
     let echo = error(1, &format!("token {TOKEN} {}", "x".repeat(1000)));
@@ -923,4 +996,319 @@ async fn fake_transport_media() {
     assert!(app.state.wa.download_media("1").await.is_err());
     app.wa.media(vec![1, 2, 3]);
     assert_eq!(app.state.wa.download_media("1").await, Ok(vec![1, 2, 3]));
+}
+
+#[tokio::test]
+async fn graph_counts_a_broken_answer_after_2xx_as_sent() {
+    let (base, _) = server(|_, _| {
+        let pieces = [
+            Ok(b"{\"messages\":".to_vec()),
+            Err(std::io::Error::other("putus")),
+        ];
+        // The pause lets the status line go out before the connection breaks.
+        let slowly = futures_util::stream::iter(pieces).then(|piece| async {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            piece
+        });
+        Body::from_stream(slowly).into_response()
+    })
+    .await;
+    let (_app, graph) = graph(&base).await;
+    assert_eq!(graph.send(&hello()).await, Ok(String::new()));
+}
+
+fn account_error() -> SendError {
+    SendError::Account("(#190) Token sudah kedaluwarsa.".to_owned())
+}
+
+const BANNER: &str = "Pengiriman WhatsApp berhenti sementara: (#190) Token sudah kedaluwarsa. \
+                      Periksa pengaturan WhatsApp.";
+const PAGES: [&str; 3] = ["/wa/kirim", "/wa/antrean", "/wa/pengaturan"];
+
+async fn setting(app: &TestApp, key: &str) -> Option<String> {
+    sqlx::query_scalar("SELECT value FROM app_settings WHERE key = ?")
+        .bind(key)
+        .fetch_optional(&app.state.pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn account_errors_pause_instead_of_failing() {
+    let f = fixture().await;
+    let first = enqueue(&f.app, MsgKind::Tagihan, f.ani, ANI, "pertama").await;
+    let second = enqueue(&f.app, MsgKind::Tagihan, f.ani, ANI, "kedua").await;
+    f.app.wa.fail_next(1, account_error());
+    let start = now() + Duration::seconds(5);
+    assert_eq!(run(&f.app, start).await, report(0, 0, 0, 0));
+    for id in [first, second] {
+        let row = stored(&f.app, id).await;
+        assert_eq!((row.status.as_str(), row.attempts), ("menunggu", 0));
+        assert!(row.next_attempt_at <= db::timestamp(start).unwrap());
+    }
+    let clocks: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM wa_outbox WHERE first_attempt_at IS NOT NULL")
+            .fetch_one(&f.app.state.pool)
+            .await
+            .unwrap();
+    assert_eq!(clocks, 0);
+    assert_eq!(
+        setting(&f.app, "wa_paused_until").await,
+        Some(db::timestamp(start + Duration::minutes(15)).unwrap())
+    );
+
+    // Nothing is tried during the pause, which is kept in the database.
+    let during = start + Duration::minutes(14);
+    assert_eq!(run(&f.app, during).await, report(0, 0, 0, 0));
+    assert!(f.app.wa.sent().is_empty());
+
+    f.app.login("admin", "rahasia123").await;
+    for path in PAGES {
+        let page = f.app.get(path).await.body;
+        assert!(page.contains(BANNER), "{path}: {page}");
+    }
+
+    let after = start + Duration::minutes(15);
+    assert_eq!(run(&f.app, after).await, report(2, 0, 0, 0));
+    assert_eq!(setting(&f.app, "wa_account_error").await, None);
+    assert_eq!(setting(&f.app, "wa_paused_until").await, None);
+    for path in PAGES {
+        assert!(!f.app.get(path).await.body.contains("berhenti sementara"));
+    }
+}
+
+#[tokio::test]
+async fn saving_the_settings_ends_the_pause() {
+    let f = fixture().await;
+    enqueue(&f.app, MsgKind::Tagihan, f.ani, ANI, "a").await;
+    f.app.wa.fail_next(1, account_error());
+    let start = now() + Duration::seconds(5);
+    run(&f.app, start).await;
+    save(&f.app, f.admin, |_| {}).await;
+    assert_eq!(setting(&f.app, "wa_account_error").await, None);
+    assert_eq!(run(&f.app, start).await, report(1, 0, 0, 0));
+}
+
+/// The PC clock was set back.
+#[tokio::test]
+async fn a_pause_or_delay_far_ahead_is_over() {
+    let f = fixture().await;
+    let far = enqueue(&f.app, MsgKind::Tagihan, f.ani, ANI, "jauh").await;
+    let near = enqueue(&f.app, MsgKind::Tagihan, f.ani, ANI, "dekat").await;
+    let start = now() + Duration::seconds(5);
+    for (id, minutes) in [(far, 62), (near, 61)] {
+        sqlx::query("UPDATE wa_outbox SET next_attempt_at = ? WHERE id = ?")
+            .bind(db::timestamp(start + Duration::minutes(minutes)).unwrap())
+            .bind(id)
+            .execute(&f.app.state.pool)
+            .await
+            .unwrap();
+    }
+    let mut conn = f.app.state.pool.acquire().await.unwrap();
+    let until = db::timestamp(start + Duration::minutes(16)).unwrap();
+    app_settings::set_in(&mut conn, "wa_paused_until", &until)
+        .await
+        .unwrap();
+    drop(conn);
+    assert_eq!(run(&f.app, start).await, report(1, 0, 0, 0));
+    assert_eq!(all_said(&f.app), ["jauh"]);
+}
+
+async fn fail(app: &TestApp, id: i64) {
+    sqlx::query(
+        "UPDATE wa_outbox SET status = 'gagal', attempts = 3, last_error = 'salah', \
+         queued_at = '2020-01-01T00:00:00Z', first_attempt_at = '2020-01-01T00:00:00Z' \
+         WHERE id = ?",
+    )
+    .bind(id)
+    .execute(&app.state.pool)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn retry_all_failed_messages() {
+    const RETRY_ALL: &str = "/wa/kirim/ulang-semua";
+    let f = fixture().await;
+    let tagihan = enqueue(&f.app, MsgKind::Tagihan, f.ani, ANI, "tagihan").await;
+    let hafalan = enqueue(&f.app, MsgKind::Hafalan, f.ani, ANI, "hafalan").await;
+    let blocked = enqueue(&f.app, MsgKind::Tagihan, f.budi, BUDI, "diblokir").await;
+    let waiting = enqueue(&f.app, MsgKind::Tagihan, f.ani, ANI, "menunggu").await;
+    for id in [tagihan, hafalan, blocked] {
+        fail(&f.app, id).await;
+    }
+    sqlx::query("UPDATE guardians SET wa_status = 'berhenti' WHERE id = ?")
+        .bind(f.budi)
+        .execute(&f.app.state.pool)
+        .await
+        .unwrap();
+    let audits = "SELECT COUNT(*) FROM audit_log WHERE entity = 'wa_outbox'";
+    let count = async || -> i64 {
+        sqlx::query_scalar(audits)
+            .fetch_one(&f.app.state.pool)
+            .await
+            .unwrap()
+    };
+
+    // The treasurer only reaches the messages about money.
+    f.app.login_as_bendahara().await;
+    assert!(f.app.get("/wa/kirim").await.body.contains(RETRY_ALL));
+    let res = f.app.post_form(RETRY_ALL, &[]).await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER, "{}", res.body);
+    let to = res.headers[header::LOCATION].to_str().unwrap();
+    assert!(
+        f.app
+            .get(to)
+            .await
+            .body
+            .contains("1 pesan akan dicoba lagi")
+    );
+    let row = stored(&f.app, tagihan).await;
+    assert_eq!((row.status.as_str(), row.attempts), ("menunggu", 0));
+    assert_eq!(row.last_error, None);
+    let (queued, first): (String, Option<String>) =
+        sqlx::query_as("SELECT queued_at, first_attempt_at FROM wa_outbox WHERE id = ?")
+            .bind(tagihan)
+            .fetch_one(&f.app.state.pool)
+            .await
+            .unwrap();
+    assert!(queued.as_str() > "2026" && first.is_none(), "{queued}");
+    assert_eq!(stored(&f.app, hafalan).await.status, "gagal");
+    assert_eq!(stored(&f.app, blocked).await.status, "gagal");
+    assert_eq!(count().await, 1);
+
+    f.app.login("admin", "rahasia123").await;
+    f.app.post_form(RETRY_ALL, &[]).await;
+    assert_eq!(stored(&f.app, hafalan).await.status, "menunggu");
+    assert_eq!(stored(&f.app, blocked).await.status, "gagal");
+    assert_eq!(stored(&f.app, waiting).await.status, "menunggu");
+    assert_eq!(count().await, 2);
+    // The single button still works beside it.
+    fail(&f.app, hafalan).await;
+    f.app
+        .post_form(&format!("/wa/kirim/{hafalan}/ulang"), &[])
+        .await;
+    assert_eq!(stored(&f.app, hafalan).await.status, "menunggu");
+
+    save(&f.app, f.admin, |form| form.mode = "manual".to_owned()).await;
+    assert!(!f.app.get("/wa/kirim").await.body.contains(RETRY_ALL));
+}
+
+/// An admin marks the message as sent while it is on its way through the API:
+/// its number is counted all the same, also without an id from Meta.
+#[tokio::test]
+async fn marked_manual_during_a_send_still_counts() {
+    for answer in ["wamid.ok", ""] {
+        let f = fixture().await;
+        save(&f.app, f.admin, |form| form.daily_limit = "1".to_owned()).await;
+        let id = enqueue(&f.app, MsgKind::Tagihan, f.ani, ANI, "a").await;
+        let transport = MarkedMeanwhile {
+            pool: f.app.state.pool.clone(),
+            admin: f.admin,
+            id,
+            answer: Ok(answer.to_owned()),
+            claimed_until: Arc::default(),
+        };
+        worker::tick(&f.app.state.pool, &transport, now())
+            .await
+            .unwrap();
+        enqueue(&f.app, MsgKind::Tagihan, f.budi, BUDI, "b").await;
+        let later = now() + Duration::seconds(5);
+        assert_eq!(run(&f.app, later).await, report(0, 0, 0, 1), "{answer:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_failed_write_of_a_result_is_tried_again() {
+    let f = fixture().await;
+    let id = enqueue(&f.app, MsgKind::Tagihan, f.ani, ANI, "a").await;
+    for sql in [
+        "CREATE TABLE busy(n INTEGER)",
+        "INSERT INTO busy VALUES (0)",
+        "CREATE TRIGGER busy_twice BEFORE UPDATE OF wa_message_id ON wa_outbox BEGIN \
+         UPDATE busy SET n = n + 1; \
+         SELECT RAISE(FAIL, 'sibuk') WHERE (SELECT n FROM busy) <= 2; END",
+    ] {
+        sqlx::query(sql).execute(&f.app.state.pool).await.unwrap();
+    }
+    assert_eq!(run(&f.app, now()).await, report(1, 0, 0, 0));
+    assert_eq!(stored(&f.app, id).await.status, "terkirim");
+}
+
+/// Queues a reply while the first message is being sent.
+struct ReplyMeanwhile<'a> {
+    app: &'a TestApp,
+    said: Mutex<Vec<String>>,
+}
+
+impl Transport for ReplyMeanwhile<'_> {
+    fn send<'a>(&'a self, outgoing: &'a Outgoing) -> TransportFuture<'a, String> {
+        Box::pin(async move {
+            let first = self.said.lock().unwrap().is_empty();
+            self.said.lock().unwrap().push(said(outgoing));
+            if first {
+                let reply = message(MsgKind::Balasan, None, ANI, "balasan");
+                add(self.app, reply).await;
+            }
+            Ok("wamid.reply".to_owned())
+        })
+    }
+
+    fn download_media<'a>(&'a self, _: &'a str) -> TransportFuture<'a, Vec<u8>> {
+        Box::pin(async { Err(SendError::Fatal("tidak dipakai".to_owned())) })
+    }
+}
+
+#[tokio::test]
+async fn a_new_reply_goes_ahead_of_waiting_messages() {
+    let f = fixture().await;
+    save(&f.app, f.admin, |form| form.daily_limit = "1".to_owned()).await;
+    inbox(&f.app, ANI, now()).await;
+    enqueue(&f.app, MsgKind::Tagihan, f.ani, ANI, "satu").await;
+    enqueue(&f.app, MsgKind::Tagihan, f.budi, BUDI, "ditahan").await;
+    enqueue(&f.app, MsgKind::Tagihan, f.ani, ANI, "dua").await;
+    let transport = ReplyMeanwhile {
+        app: &f.app,
+        said: Mutex::default(),
+    };
+    let done = worker::tick(&f.app.state.pool, &transport, now() + Duration::seconds(5))
+        .await
+        .unwrap();
+    assert_eq!(done, report(3, 0, 0, 1));
+    assert_eq!(*transport.said.lock().unwrap(), ["satu", "balasan", "dua"]);
+}
+
+/// Never answers: the program is stopped while the message is on its way.
+struct Hangs(tokio::sync::Notify);
+
+impl Transport for Hangs {
+    fn send<'a>(&'a self, _: &'a Outgoing) -> TransportFuture<'a, String> {
+        Box::pin(async {
+            self.0.notify_one();
+            std::future::pending().await
+        })
+    }
+
+    fn download_media<'a>(&'a self, _: &'a str) -> TransportFuture<'a, Vec<u8>> {
+        Box::pin(std::future::pending())
+    }
+}
+
+#[tokio::test]
+async fn a_send_cut_off_is_sent_again_after_ten_minutes() {
+    let f = fixture().await;
+    let id = enqueue(&f.app, MsgKind::Tagihan, f.ani, ANI, "a").await;
+    let start = now();
+    let hangs = Hangs(tokio::sync::Notify::new());
+    tokio::select! {
+        _ = worker::tick(&f.app.state.pool, &hangs, start) => panic!("the tick ended"),
+        () = hangs.0.notified() => {}
+    }
+    assert_eq!(stored(&f.app, id).await.status, "menunggu");
+    for minutes in [0, 9] {
+        let early = start + Duration::minutes(minutes);
+        assert_eq!(run(&f.app, early).await, report(0, 0, 0, 0));
+    }
+    let after = start + Duration::minutes(10);
+    assert_eq!(run(&f.app, after).await, report(1, 0, 0, 0));
 }

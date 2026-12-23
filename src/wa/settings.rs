@@ -22,6 +22,9 @@ const VERSION_KEY: &str = "wa_graph_version";
 const LANG_KEY: &str = "wa_template_lang";
 const LIMIT_KEY: &str = "wa_daily_limit";
 const REKAP_KEY: &str = "wa_rekap";
+/// Why sending is paused, and until when; written by the worker.
+const ACCOUNT_ERROR_KEY: &str = "wa_account_error";
+const PAUSED_UNTIL_KEY: &str = "wa_paused_until";
 
 const DEFAULT_VERSION: &str = "v26.0";
 const DEFAULT_LANG: &str = "id";
@@ -303,6 +306,37 @@ pub async fn template_lang_in(conn: &mut SqliteConnection) -> anyhow::Result<Str
     Ok(or_default(value_in(conn, LANG_KEY).await?, DEFAULT_LANG))
 }
 
+/// The account or token problem that stopped the sending, if it still stands,
+/// without its full stop.
+pub async fn account_error(pool: &SqlitePool) -> anyhow::Result<Option<String>> {
+    let text = value_in(&mut *pool.acquire().await?, ACCOUNT_ERROR_KEY).await?;
+    let text = text.trim_end_matches('.');
+    Ok((!text.is_empty()).then(|| text.to_owned()))
+}
+
+/// Until when nothing is to be sent; empty when not paused.
+pub(super) async fn paused_until_in(conn: &mut SqliteConnection) -> anyhow::Result<String> {
+    value_in(conn, PAUSED_UNTIL_KEY).await
+}
+
+pub(super) async fn pause_in(
+    conn: &mut SqliteConnection,
+    error: &str,
+    until: &str,
+) -> anyhow::Result<()> {
+    app_settings::set_in(conn, ACCOUNT_ERROR_KEY, error).await?;
+    app_settings::set_in(conn, PAUSED_UNTIL_KEY, until).await
+}
+
+pub(super) async fn end_pause_in(conn: &mut SqliteConnection) -> anyhow::Result<()> {
+    sqlx::query("DELETE FROM app_settings WHERE key IN (?, ?)")
+        .bind(ACCOUNT_ERROR_KEY)
+        .bind(PAUSED_UNTIL_KEY)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
 /// The most distinct numbers messaged in 24 hours; 250 when not set or invalid.
 pub async fn daily_limit(pool: &SqlitePool) -> anyhow::Result<u32> {
     let value = value_in(&mut *pool.acquire().await?, LIMIT_KEY).await?;
@@ -438,6 +472,8 @@ pub async fn save(pool: &SqlitePool, actor: i64, form: SettingsForm) -> Result<(
         let logged = if secret { "diubah".to_owned() } else { value };
         changed.insert(key, logged.into());
     }
+    // Whatever stopped the sending may have been put right.
+    end_pause_in(&mut tx).await?;
     let detail = Value::Object(changed);
     audit::log(&mut *tx, Some(actor), "update", "setting", None, detail).await?;
     tx.commit().await?;

@@ -5,10 +5,14 @@
 //! sent, by putting its next attempt ten minutes ahead, so that it is never
 //! sent twice at once. If the program dies after Meta took a message and before
 //! that is written down, it is sent again after those ten minutes.
+//!
+//! A problem with the account or the token is not held against the message:
+//! nothing is sent for a while, and it waits.
 
+use std::collections::HashSet;
 use std::time::{Duration as StdDuration, Instant};
 
-use sqlx::{SqliteConnection, SqlitePool};
+use sqlx::{AssertSqlSafe, SqliteConnection, SqlitePool};
 use time::{Duration, OffsetDateTime};
 use tokio::time::MissedTickBehavior;
 
@@ -25,11 +29,28 @@ const SENDS_PER_TICK: u32 = 50;
 /// Meta, is down.
 const GIVE_UP_AFTER: u32 = 3;
 const CLAIM: Duration = Duration::minutes(10);
+/// Counted from the first attempt.
 const EXPIRES: Duration = Duration::hours(48);
+/// For a message never attempted, such as one the daily limit holds back.
+const EXPIRES_UNTRIED: Duration = Duration::days(14);
+/// How long nothing is sent after an account or token error.
+const PAUSE: Duration = Duration::minutes(15);
+/// No delay set here is longer, so a time further ahead means that the PC clock
+/// was set back.
+const FURTHEST_DUE: Duration = Duration::minutes(61);
+/// The waits before writing down a successful send is tried again.
+const WRITE_AGAIN: [StdDuration; 3] = [
+    StdDuration::from_millis(100),
+    StdDuration::from_millis(500),
+    StdDuration::from_secs(2),
+];
 const WINDOW: Duration = Duration::hours(24);
 const MAX_DELAY_MINUTES: i64 = 60;
 
 const EXPIRED: &str = "Tidak terkirim dalam 48 jam";
+const EXPIRED_UNTRIED: &str = "Tidak terkirim dalam 14 hari";
+/// What makes a waiting row due; `?1` is now, `?2` the furthest delay from now.
+const DUE: &str = "status = 'menunggu' AND (next_attempt_at <= ?1 OR next_attempt_at > ?2)";
 const WINDOW_CLOSED: &str = "Jendela 24 jam sudah lewat";
 const NO_PARAMS: &str = "Isi template tidak tersedia";
 
@@ -71,8 +92,10 @@ struct Limit {
 
 /// What to do with a message that was due.
 enum Claim {
-    /// No longer due, or the mode was changed.
+    /// No longer due.
     Skip,
+    /// Nothing is to be sent: the mode was changed, or sending is paused.
+    Stop,
     Held,
     Failed,
     Send {
@@ -97,64 +120,107 @@ pub async fn tick(
     let clock = || now + Duration::seconds(started.elapsed().as_secs() as i64);
 
     let expired = sqlx::query(
-        "UPDATE wa_outbox SET status = 'gagal', last_error = ? \
-         WHERE status = 'menunggu' AND queued_at < ?",
+        "UPDATE wa_outbox SET status = 'gagal', \
+         last_error = CASE WHEN first_attempt_at IS NULL THEN ?1 ELSE ?2 END \
+         WHERE status = 'menunggu' AND CASE WHEN first_attempt_at IS NULL \
+         THEN queued_at < ?3 ELSE first_attempt_at < ?4 END",
     )
+    .bind(EXPIRED_UNTRIED)
     .bind(EXPIRED)
+    .bind(db::timestamp(now - EXPIRES_UNTRIED)?)
     .bind(db::timestamp(now - EXPIRES)?)
     .execute(pool)
     .await?;
     report.failed += u32::try_from(expired.rows_affected())?;
 
-    let due: Vec<i64> = sqlx::query_scalar(
-        "SELECT id FROM wa_outbox WHERE status = 'menunggu' AND next_attempt_at <= ? \
-         ORDER BY priority, id",
-    )
-    .bind(db::timestamp(now)?)
-    .fetch_all(pool)
-    .await?;
     let mut limit = Limit {
         numbers: settings::daily_limit(pool).await?,
         full: false,
     };
     let (mut tried, mut retries_in_a_row) = (0, 0);
-    for id in due {
-        if tried == SENDS_PER_TICK || retries_in_a_row == GIVE_UP_AFTER {
-            break;
-        }
-        let (message, attempts) = match claim(pool, id, clock(), &mut limit).await? {
-            Claim::Skip => continue,
-            Claim::Held => {
-                report.held_by_limit += 1;
+    // Looked at already in this run, so not to be picked again.
+    let mut seen = HashSet::new();
+    'sending: while tried < SENDS_PER_TICK && retries_in_a_row < GIVE_UP_AFTER {
+        // Read again after every send, so that a reply queued meanwhile goes
+        // ahead of what was already waiting.
+        let at = clock();
+        let due: Vec<i64> = sqlx::query_scalar(AssertSqlSafe(format!(
+            "SELECT id FROM wa_outbox WHERE {DUE} ORDER BY priority, id"
+        )))
+        .bind(db::timestamp(at)?)
+        .bind(db::timestamp(at + FURTHEST_DUE)?)
+        .fetch_all(pool)
+        .await?;
+        for id in due {
+            if !seen.insert(id) {
                 continue;
             }
-            Claim::Failed => {
-                report.failed += 1;
-                continue;
+            let (message, attempts) = match claim(pool, id, clock(), &mut limit).await? {
+                Claim::Skip => continue,
+                Claim::Stop => break 'sending,
+                Claim::Held => {
+                    report.held_by_limit += 1;
+                    continue;
+                }
+                Claim::Failed => {
+                    report.failed += 1;
+                    continue;
+                }
+                Claim::Send { message, attempts } => (message, attempts),
+            };
+            tried += 1;
+            // No transaction is open while the network is waited for.
+            match transport.send(&message).await {
+                Ok(message_id) => {
+                    sent(pool, id, &message_id, clock()).await?;
+                    report.sent += 1;
+                    retries_in_a_row = 0;
+                }
+                Err(SendError::Retry(error)) => {
+                    try_later(pool, id, attempts + 1, &error, clock()).await?;
+                    report.retried += 1;
+                    retries_in_a_row += 1;
+                }
+                Err(SendError::Fatal(error)) => {
+                    give_up(&mut *pool.acquire().await?, id, &error).await?;
+                    report.failed += 1;
+                    retries_in_a_row = 0;
+                }
+                Err(SendError::Account(error)) => {
+                    pause(pool, id, &error, clock()).await?;
+                    break 'sending;
+                }
             }
-            Claim::Send { message, attempts } => (message, attempts),
-        };
-        tried += 1;
-        // No transaction is open while the network is waited for.
-        match transport.send(&message).await {
-            Ok(message_id) => {
-                sent(pool, id, &message_id, clock()).await?;
-                report.sent += 1;
-                retries_in_a_row = 0;
-            }
-            Err(SendError::Retry(error)) => {
-                try_later(pool, id, attempts + 1, &error, clock()).await?;
-                report.retried += 1;
-                retries_in_a_row += 1;
-            }
-            Err(SendError::Fatal(error)) => {
-                give_up(&mut *pool.acquire().await?, id, &error).await?;
-                report.failed += 1;
-                retries_in_a_row = 0;
-            }
+            continue 'sending;
         }
+        break;
     }
     Ok(report)
+}
+
+/// Whether an account error still keeps everything waiting.
+async fn paused(conn: &mut SqliteConnection, now: OffsetDateTime) -> anyhow::Result<bool> {
+    let until = settings::paused_until_in(conn).await?;
+    // Further ahead than a pause lasts: the PC clock was set back.
+    Ok(until > db::timestamp(now)? && until <= db::timestamp(now + PAUSE)?)
+}
+
+/// Puts the message back, due at once and without an attempt counted, and
+/// pauses the sending.
+async fn pause(pool: &SqlitePool, id: i64, error: &str, now: OffsetDateTime) -> anyhow::Result<()> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    sqlx::query(
+        "UPDATE wa_outbox SET next_attempt_at = ?, last_error = ? \
+         WHERE id = ? AND status = 'menunggu'",
+    )
+    .bind(db::timestamp(now)?)
+    .bind(error)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    settings::pause_in(&mut tx, error, &db::timestamp(now + PAUSE)?).await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 /// Checks a due message once more and, if it may go out, keeps other runs away
@@ -166,17 +232,18 @@ async fn claim(
     limit: &mut Limit,
 ) -> anyhow::Result<Claim> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    if settings::mode_in(&mut tx).await? != Mode::Api {
-        return Ok(Claim::Skip);
+    if settings::mode_in(&mut tx).await? != Mode::Api || paused(&mut tx, now).await? {
+        return Ok(Claim::Stop);
     }
-    let row: Option<(String, String, String, Option<String>, i64)> = sqlx::query_as(
-        "SELECT kind, to_number, body, params, attempts FROM wa_outbox \
-         WHERE id = ? AND status = 'menunggu' AND next_attempt_at <= ?",
-    )
-    .bind(id)
-    .bind(db::timestamp(now)?)
-    .fetch_optional(&mut *tx)
-    .await?;
+    let row: Option<(String, String, String, Option<String>, i64)> =
+        sqlx::query_as(AssertSqlSafe(format!(
+            "SELECT kind, to_number, body, params, attempts FROM wa_outbox WHERE id = ?3 AND {DUE}"
+        )))
+        .bind(db::timestamp(now)?)
+        .bind(db::timestamp(now + FURTHEST_DUE)?)
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
     let Some((kind, to, body, params, attempts)) = row else {
         return Ok(Claim::Skip);
     };
@@ -248,8 +315,14 @@ async fn content(
     }))
 }
 
+/// What counts towards the limit: sent through the API, also when an admin then
+/// marked it, or sent by the worker or by hand. `?1` is 24 hours ago.
+const COUNTED: &str = "kind <> 'balasan' AND sent_at > ?1 \
+    AND (status = 'terkirim' OR wa_message_id IS NOT NULL)";
+
 /// Whether the daily limit keeps a message to `to` waiting: the limit is on
 /// the distinct numbers sent something other than a reply in the last 24 hours.
+/// Messages on their way are not counted: the one worker sends one at a time.
 async fn held(
     conn: &mut SqliteConnection,
     to: &str,
@@ -257,22 +330,20 @@ async fn held(
     limit: &mut Limit,
 ) -> anyhow::Result<bool> {
     let since = db::timestamp(now - WINDOW)?;
-    let counted: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM wa_outbox WHERE to_number = ? AND sent_at > ? \
-         AND status = 'terkirim' AND kind <> 'balasan')",
-    )
-    .bind(to)
+    let counted: bool = sqlx::query_scalar(AssertSqlSafe(format!(
+        "SELECT EXISTS(SELECT 1 FROM wa_outbox WHERE {COUNTED} AND to_number = ?2)"
+    )))
     .bind(&since)
+    .bind(to)
     .fetch_one(&mut *conn)
     .await?;
     if counted {
         return Ok(false);
     }
     if !limit.full {
-        let numbers: i64 = sqlx::query_scalar(
-            "SELECT COUNT(DISTINCT to_number) FROM wa_outbox WHERE sent_at > ? \
-             AND status = 'terkirim' AND kind <> 'balasan'",
-        )
+        let numbers: i64 = sqlx::query_scalar(AssertSqlSafe(format!(
+            "SELECT COUNT(DISTINCT to_number) FROM wa_outbox WHERE {COUNTED}"
+        )))
         .bind(&since)
         .fetch_one(conn)
         .await?;
@@ -281,25 +352,35 @@ async fn held(
     Ok(limit.full)
 }
 
-/// Writes down a successful send. A message an admin marked in the meantime
-/// keeps that mark.
+/// Writes down a successful send, which ends a pause. A message an admin marked
+/// in the meantime keeps that mark. The write is tried a few times, as a
+/// message left unwritten would be sent again.
 async fn sent(
     pool: &SqlitePool,
     id: i64,
     message_id: &str,
     now: OffsetDateTime,
 ) -> anyhow::Result<()> {
-    sqlx::query(
+    let now = db::timestamp(now)?;
+    let mut waits = WRITE_AGAIN.iter();
+    // An empty id is stored too: it says that Meta took the message.
+    while let Err(error) = sqlx::query(
         "UPDATE wa_outbox SET status = CASE status WHEN 'manual' THEN status ELSE 'terkirim' END, \
          last_error = CASE status WHEN 'manual' THEN last_error END, attempts = attempts + 1, \
          wa_message_id = ?, sent_at = COALESCE(sent_at, ?) WHERE id = ?",
     )
     .bind(message_id)
-    .bind(db::timestamp(now)?)
+    .bind(&now)
     .bind(id)
     .execute(pool)
-    .await?;
-    Ok(())
+    .await
+    {
+        let Some(wait) = waits.next() else {
+            return Err(error.into());
+        };
+        tokio::time::sleep(*wait).await;
+    }
+    settings::end_pause_in(&mut *pool.acquire().await?).await
 }
 
 /// Waits 1, 2, 4, 8, … minutes after the first, second, … failure, at most an
@@ -314,12 +395,14 @@ async fn try_later(
     // 2^6 is already more than an hour.
     let minutes = (1_i64 << (attempts - 1).clamp(0, 6)).min(MAX_DELAY_MINUTES);
     sqlx::query(
-        "UPDATE wa_outbox SET attempts = ?, next_attempt_at = ?, last_error = ? \
+        "UPDATE wa_outbox SET attempts = ?, next_attempt_at = ?, last_error = ?, \
+         first_attempt_at = COALESCE(first_attempt_at, ?) \
          WHERE id = ? AND status = 'menunggu'",
     )
     .bind(attempts)
     .bind(db::timestamp(now + Duration::minutes(minutes))?)
     .bind(error)
+    .bind(db::timestamp(now)?)
     .bind(id)
     .execute(pool)
     .await?;

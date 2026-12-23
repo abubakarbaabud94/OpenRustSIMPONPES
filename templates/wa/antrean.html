@@ -3,6 +3,7 @@
 {% block content %}
 <h1>Semua pesan</h1>
 <p><a href="/wa/kirim">Kirim pesan</a> · <a href="/wa/pengaturan">Pengaturan WhatsApp</a></p>
+{% include "wa/berhenti.html" %}
 <nav class="tabs" aria-label="Status pesan">
   <a href="/wa/antrean"{% if status.is_none() %} aria-current="page"{% endif %}>Semua</a>
   {% for one in statuses %}

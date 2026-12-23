@@ -16,7 +16,8 @@ CREATE TABLE wa_outbox (
                     CHECK (status IN ('menunggu','terkirim','gagal','manual')),
     attempts        INTEGER NOT NULL DEFAULT 0,
     next_attempt_at TEXT NOT NULL,
-    queued_at       TEXT NOT NULL, -- expiry counts from here; reset on retry
+    queued_at       TEXT NOT NULL, -- reset on retry
+    first_attempt_at TEXT, -- the first send that may work later; cleared on retry
     last_error      TEXT,
     wa_message_id   TEXT,
     dedupe_key      TEXT UNIQUE,

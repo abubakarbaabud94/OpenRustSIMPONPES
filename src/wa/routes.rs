@@ -30,6 +30,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route(SETTINGS_PATH, get(settings_page).post(save_settings))
         .route(SEND_PATH, get(send_page))
+        .route("/wa/kirim/ulang-semua", post(try_all_again))
         .route("/wa/kirim/{id}/sudah", post(mark_sent))
         .route("/wa/kirim/{id}/ulang", post(try_again))
         .route("/wa/antrean", get(queue_page))
@@ -69,6 +70,8 @@ struct SettingsPage<'a> {
     error: Option<&'a str>,
     /// A token or app secret was typed, and is now gone from the form.
     retype_secrets: bool,
+    /// Why the worker stopped sending, if it did.
+    account_error: Option<String>,
 }
 
 async fn page(
@@ -98,6 +101,7 @@ async fn page(
         retype_secrets: [&fields.token, &fields.app_secret]
             .iter()
             .any(|secret| !secret.trim().is_empty()),
+        account_error: settings::account_error(&state.pool).await?,
     }
     .render()
     .map_err(anyhow::Error::from)?;
@@ -196,6 +200,9 @@ struct ListQuery {
     status: String,
     #[serde(default)]
     page: String,
+    /// How many messages "Coba lagi semua" just put back.
+    #[serde(default)]
+    ulang: String,
 }
 
 #[derive(Template)]
@@ -212,6 +219,8 @@ struct SendPage<'a> {
     pages: u64,
     /// Whether there is a next page.
     more: bool,
+    retried: Option<usize>,
+    account_error: Option<String>,
 }
 
 async fn send_page(
@@ -241,6 +250,8 @@ async fn send_page(
         page,
         pages: pages(total),
         more: u64::from(page) < pages(total),
+        retried: query.ulang.parse().ok(),
+        account_error: settings::account_error(&state.pool).await?,
     })
 }
 
@@ -257,6 +268,7 @@ struct QueuePage<'a> {
     pages: u64,
     /// Whether there is a next page.
     more: bool,
+    account_error: Option<String>,
 }
 
 async fn queue_page(
@@ -278,6 +290,7 @@ async fn queue_page(
         page,
         pages: pages(total),
         more: u64::from(page) < pages(total),
+        account_error: settings::account_error(&state.pool).await?,
     })
 }
 
@@ -324,6 +337,15 @@ async fn try_again(
     may_act(&state, &user, id).await?;
     outbox::retry(&state.pool, user.id, id).await?;
     Ok(back(&query))
+}
+
+async fn try_all_again(
+    State(state): State<AppState>,
+    user: CurrentUser,
+) -> Result<Response, AppError> {
+    require_finance(&user)?;
+    let count = outbox::retry_all(&state.pool, user.id, !user.is_admin()).await?;
+    Ok(Redirect::to(&format!("{SEND_PATH}?ulang={count}")).into_response())
 }
 
 /// The button on the santri's page.

@@ -3,12 +3,19 @@
 {% block content %}
 <h1>Kirim pesan</h1>
 <p><a href="/keuangan">Menu keuangan</a>{% if admin %} · <a href="/wa/antrean">Semua pesan</a> · <a href="/wa/pengaturan">Pengaturan WhatsApp</a>{% endif %}</p>
+{% include "wa/berhenti.html" %}
+{% if let Some(count) = retried %}<p role="status">{{ count }} pesan akan dicoba lagi</p>{% endif %}
 {% if api %}
 <p class="muted">Pesan yang gagal terkirim otomatis. Coba lagi, atau kirim sendiri lalu tandai.</p>
 {% else %}
 <p class="muted">Tekan Buka WhatsApp, kirim pesannya, lalu tekan Sudah dikirim.</p>
 {% endif %}
 <p class="muted">{{ total }} pesan, halaman {{ page }} dari {{ pages }}</p>
+{% if api && total > 0 %}
+<form method="post" action="/wa/kirim/ulang-semua" class="stack">
+  <button type="submit">Coba lagi semua</button>
+</form>
+{% endif %}
 <ul class="items">
   {% for line in rows %}
   <li>

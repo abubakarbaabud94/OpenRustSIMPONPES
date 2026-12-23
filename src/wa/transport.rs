@@ -27,6 +27,12 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_ERROR_CHARS: usize = 300;
 /// Meta's codes for "too many messages", which come with HTTP 400.
 const RATE_LIMIT_CODES: [i64; 4] = [130429, 131048, 131056, 80007];
+/// Meta's codes that concern the account or the token, not the message: 10 and
+/// 200 to 299 are permissions, 190 the token, 368 a block for breaking policy,
+/// 131031 a locked account, 131042 a payment problem.
+fn account_code(code: i64) -> bool {
+    matches!(code, 10 | 190 | 368 | 131031 | 131042 | 200..=299)
+}
 const INCOMPLETE: &str = "Pengaturan API belum lengkap";
 
 /// One message to one number.
@@ -54,9 +60,12 @@ pub enum SendError {
     Retry(String),
     /// Trying again would not help.
     Fatal(String),
+    /// Nothing can be sent until the account or the token is put right.
+    Account(String),
 }
 
-/// The id of the sent message at WhatsApp.
+/// The id of the sent message at WhatsApp; empty when Meta accepted it but its
+/// answer did not arrive whole.
 pub type SendResult = Result<String, SendError>;
 
 pub type TransportFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, SendError>> + Send + 'a>>;
@@ -115,6 +124,9 @@ fn error_from(status: StatusCode, body: &str, token: &str) -> SendError {
     }
     if let Some((end, _)) = text.char_indices().nth(MAX_ERROR_CHARS) {
         text.truncate(end);
+    }
+    if status == StatusCode::UNAUTHORIZED || code.is_some_and(account_code) {
+        return SendError::Account(text);
     }
     let limited = code.is_some_and(|code| RATE_LIMIT_CODES.contains(&code));
     let refused = status.is_client_error()
@@ -220,13 +232,14 @@ impl GraphTransport {
             .send()
             .await
             .map_err(unreachable)?;
-        let body = successful(response, &config.token)
-            .await?
-            .text()
-            .await
-            .map_err(unreachable)?;
-        let json: Value = serde_json::from_str(&body).unwrap_or_default();
-        // Accepted, it seems: sending again could deliver it twice.
+        let response = successful(response, &config.token).await?;
+        // Meta has the message now: sending again could deliver it twice.
+        let Ok(body) = response.text().await else {
+            return Ok(String::new());
+        };
+        let Ok(json) = serde_json::from_str::<Value>(&body) else {
+            return Ok(String::new());
+        };
         json["messages"][0]["id"]
             .as_str()
             .map(str::to_owned)

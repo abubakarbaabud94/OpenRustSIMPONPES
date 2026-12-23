@@ -375,6 +375,11 @@ pub async fn mark_manual(pool: &SqlitePool, actor: i64, id: i64) -> anyhow::Resu
     Ok(changed)
 }
 
+/// Sets a failed message back to how a new one waits.
+const REQUEUE: &str = "UPDATE wa_outbox SET status = 'menunggu', attempts = 0, \
+    next_attempt_at = ?1, queued_at = ?1, first_attempt_at = NULL, last_error = NULL \
+    WHERE status = 'gagal'";
+
 /// Puts a failed message back in the queue as if it were new. Returns false,
 /// and changes nothing, for any other and for one that is blocked.
 pub async fn retry(pool: &SqlitePool, actor: i64, id: i64) -> anyhow::Result<bool> {
@@ -383,15 +388,12 @@ pub async fn retry(pool: &SqlitePool, actor: i64, id: i64) -> anyhow::Result<boo
     if blocked_reason_in(&mut tx, id).await?.is_some() {
         return Ok(false);
     }
-    let changed = sqlx::query(
-        "UPDATE wa_outbox SET status = 'menunggu', attempts = 0, next_attempt_at = ?1, \
-         queued_at = ?1, last_error = NULL WHERE id = ?2 AND status = 'gagal'",
-    )
-    .bind(now)
-    .bind(id)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected()
+    let changed = sqlx::query(AssertSqlSafe(format!("{REQUEUE} AND id = ?2")))
+        .bind(now)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
         == 1;
     if changed {
         let detail = json!({ "status": "menunggu" });
@@ -399,4 +401,34 @@ pub async fn retry(pool: &SqlitePool, actor: i64, id: i64) -> anyhow::Result<boo
         tx.commit().await?;
     }
     Ok(changed)
+}
+
+/// [`retry`] for every failed message that is not blocked; with
+/// `finance_only`, only for those the treasurer may see. Returns how many.
+pub async fn retry_all(pool: &SqlitePool, actor: i64, finance_only: bool) -> anyhow::Result<usize> {
+    let now = db::timestamp(OffsetDateTime::now_utc())?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let sql = format!("{SELECT} WHERE o.status = 'gagal'");
+    let rows: Vec<Row> = sqlx::query_as(AssertSqlSafe(sql))
+        .fetch_all(&mut *tx)
+        .await?;
+    let ids: Vec<i64> = rows
+        .iter()
+        .filter(|row| row.blocked_reason().is_none())
+        .filter(|row| !finance_only || MsgKind::parse(&row.kind).is_some_and(MsgKind::is_finance))
+        .map(|row| row.id)
+        .collect();
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let sql = format!("{REQUEUE} AND id IN (SELECT value FROM json_each(?2))");
+    sqlx::query(AssertSqlSafe(sql))
+        .bind(now)
+        .bind(serde_json::to_string(&ids)?)
+        .execute(&mut *tx)
+        .await?;
+    let detail = json!({ "status": "menunggu", "count": ids.len() });
+    audit::log(&mut *tx, Some(actor), "update", ENTITY, None, detail).await?;
+    tx.commit().await?;
+    Ok(ids.len())
 }

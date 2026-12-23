@@ -1,0 +1,3 @@
+{% if let Some(text) = &account_error %}
+<p class="error" role="alert">Pengiriman WhatsApp berhenti sementara: {{ text }}. Periksa pengaturan WhatsApp.</p>
+{% endif %}
