@@ -27,6 +27,10 @@ const DEFAULT_VERSION: &str = "v26.0";
 const DEFAULT_LANG: &str = "id";
 const DEFAULT_LIMIT: u32 = 250;
 const MAX_LIMIT: u32 = 100_000;
+/// The longest message text, in characters.
+const MAX_TEXT_CHARS: usize = 1000;
+/// The longest template name or language, in characters.
+const MAX_NAME_CHARS: usize = 100;
 
 /// How outgoing messages are sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,6 +173,14 @@ pub enum SettingsError {
     BadMode,
     BadLimit,
     BadRekap,
+    BadVersion,
+    BadPhoneNumberId,
+    BadWabaId,
+    BadToken,
+    BadAppSecret,
+    TextTooLong,
+    NameTooLong,
+    LangTooLong,
     MissingCredentials,
     Internal(anyhow::Error),
 }
@@ -180,6 +192,18 @@ impl SettingsError {
             SettingsError::BadMode => Some("Pilih mode dari daftar"),
             SettingsError::BadLimit => Some("Batas harus 1 sampai 100.000"),
             SettingsError::BadRekap => Some("Pilih frekuensi rekap dari daftar"),
+            SettingsError::BadVersion => Some("Versi Graph API ditulis seperti v26.0"),
+            SettingsError::BadPhoneNumberId => Some("Phone Number ID hanya berisi angka"),
+            SettingsError::BadWabaId => Some("WABA ID hanya berisi angka"),
+            SettingsError::BadToken => {
+                Some("Token akses berisi karakter yang tidak sah. Salin ulang dari Meta.")
+            }
+            SettingsError::BadAppSecret => {
+                Some("App Secret berisi karakter yang tidak sah. Salin ulang dari Meta.")
+            }
+            SettingsError::TextTooLong => Some("Teks pesan maksimal 1.000 karakter"),
+            SettingsError::NameTooLong => Some("Nama template maksimal 100 karakter"),
+            SettingsError::LangTooLong => Some("Bahasa template maksimal 100 karakter"),
             SettingsError::MissingCredentials => {
                 Some("Isi token, Phone Number ID, dan App Secret untuk mode API")
             }
@@ -217,6 +241,28 @@ fn parse_limit(text: &str) -> Option<u32> {
         .parse()
         .ok()
         .filter(|limit| (1..=MAX_LIMIT).contains(limit))
+}
+
+/// Whether it is only digits; so is an empty text.
+fn digits(text: &str) -> bool {
+    text.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Whether it looks like `v26.0`.
+fn graph_version(text: &str) -> bool {
+    text.strip_prefix('v')
+        .and_then(|number| number.split_once('.'))
+        .is_some_and(|(major, minor)| {
+            [major, minor]
+                .iter()
+                .all(|part| !part.is_empty() && digits(part))
+        })
+}
+
+/// Whether it can go into an HTTP header as pasted: printable ASCII without
+/// spaces.
+fn header_safe(secret: &str) -> bool {
+    secret.bytes().all(|b| b.is_ascii_graphic())
 }
 
 /// `Manual` when not set or invalid.
@@ -306,6 +352,27 @@ pub async fn save(pool: &SqlitePool, actor: i64, form: SettingsForm) -> Result<(
     let app_secret = form.app_secret.trim();
     let phone_number_id = form.phone_number_id.trim();
     let mut verify_token = form.verify_token.trim().to_owned();
+    let waba_id = form.waba_id.trim();
+    let version = form.graph_version.trim();
+    let lang = form.template_lang.trim();
+    if !version.is_empty() && !graph_version(version) {
+        return Err(SettingsError::BadVersion);
+    }
+    if !digits(phone_number_id) {
+        return Err(SettingsError::BadPhoneNumberId);
+    }
+    if !digits(waba_id) {
+        return Err(SettingsError::BadWabaId);
+    }
+    if !header_safe(token) {
+        return Err(SettingsError::BadToken);
+    }
+    if !header_safe(app_secret) {
+        return Err(SettingsError::BadAppSecret);
+    }
+    if lang.chars().count() > MAX_NAME_CHARS {
+        return Err(SettingsError::LangTooLong);
+    }
 
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     if mode == Mode::Api {
@@ -323,10 +390,10 @@ pub async fn save(pool: &SqlitePool, actor: i64, form: SettingsForm) -> Result<(
     let mut values: Vec<(String, String)> = [
         (MODE_KEY, mode.as_str()),
         (PHONE_KEY, phone_number_id),
-        (WABA_KEY, form.waba_id.trim()),
+        (WABA_KEY, waba_id),
         (VERIFY_KEY, &verify_token),
-        (VERSION_KEY, form.graph_version.trim()),
-        (LANG_KEY, form.template_lang.trim()),
+        (VERSION_KEY, version),
+        (LANG_KEY, lang),
         (LIMIT_KEY, &limit.to_string()),
         (REKAP_KEY, rekap.as_str()),
     ]
@@ -345,8 +412,15 @@ pub async fn save(pool: &SqlitePool, actor: i64, form: SettingsForm) -> Result<(
             text if text == kind.default_text() => "",
             text => text,
         };
+        if text.chars().count() > MAX_TEXT_CHARS {
+            return Err(SettingsError::TextTooLong);
+        }
+        let meta = meta.trim();
+        if meta.chars().count() > MAX_NAME_CHARS {
+            return Err(SettingsError::NameTooLong);
+        }
         values.push((kind.text_key(), text.to_owned()));
-        values.push((kind.meta_key(), meta.trim().to_owned()));
+        values.push((kind.meta_key(), meta.to_owned()));
     }
 
     let mut changed = Map::new();

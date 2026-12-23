@@ -27,6 +27,8 @@ CREATE TABLE wa_outbox (
 CREATE INDEX wa_outbox_queue ON wa_outbox(status, priority, id);
 -- Who was sent something lately, for the daily limit.
 CREATE INDEX wa_outbox_recipient ON wa_outbox(to_number, sent_at);
+-- Delivery reports from Meta name the message by its id.
+CREATE INDEX wa_outbox_message ON wa_outbox(wa_message_id);
 
 CREATE TABLE wa_inbox (
     id            INTEGER PRIMARY KEY,

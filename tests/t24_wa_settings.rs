@@ -318,6 +318,10 @@ fn render_and_param() {
     assert_eq!(template::mask(TOKEN), "••••wxyz");
     assert_eq!(template::mask("abc"), "••••");
     assert_eq!(template::mask(""), "••••");
+    // Shorter than 8 characters: showing four would give most of it away.
+    assert_eq!(template::mask("abcd"), "••••");
+    assert_eq!(template::mask("abcdefg"), "••••");
+    assert_eq!(template::mask("abcdefgh"), "••••efgh");
 }
 
 #[tokio::test]
@@ -374,4 +378,186 @@ async fn schema_holds_the_queue() {
     .execute(pool)
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn formats_are_checked() {
+    let app = logged_in("admin").await;
+    let pool = &app.state.pool;
+    let version = "Versi Graph API ditulis seperti v26.0";
+    let phone = "Phone Number ID hanya berisi angka";
+    let waba = "WABA ID hanya berisi angka";
+    for (field, bad, message) in [
+        ("graph_version", "26.0", version),
+        ("graph_version", "v26", version),
+        ("graph_version", "v.0", version),
+        ("graph_version", "v26.", version),
+        ("graph_version", "v26.0/me", version),
+        ("phone_number_id", "12a45", phone),
+        ("phone_number_id", "12/45", phone),
+        ("waba_id", "12 45", waba),
+        ("waba_id", "١٢", waba),
+    ] {
+        let res = app.post_form(SETTINGS, &form(&[(field, bad)])).await;
+        assert_refused(&res, message);
+    }
+    assert!(audit_details(&app).await.is_empty());
+    let res = app
+        .post_form(
+            SETTINGS,
+            &form(&[
+                ("graph_version", " v27.1 "),
+                ("phone_number_id", " 123 "),
+                ("waba_id", "456"),
+            ]),
+        )
+        .await;
+    assert_redirects(&res, SETTINGS);
+    assert_eq!(stored(&app, "wa_graph_version").await, "v27.1");
+    assert_eq!(stored(&app, "wa_phone_number_id").await, "123");
+    // Left empty, the version is the default.
+    assert_redirects(
+        &app.post_form(SETTINGS, &form(&[("graph_version", "")]))
+            .await,
+        SETTINGS,
+    );
+    let shown = settings::current(pool).await.unwrap();
+    assert_eq!(shown.graph_version, "v26.0");
+}
+
+#[tokio::test]
+async fn secrets_are_printable_ascii() {
+    let app = logged_in("admin").await;
+    let token = "Token akses berisi karakter yang tidak sah. Salin ulang dari Meta.";
+    let secret = "App Secret berisi karakter yang tidak sah. Salin ulang dari Meta.";
+    for (field, message) in [("token", token), ("app_secret", secret)] {
+        for bad in ["abcd efgh", "abcd\nefgh", "abcdefgh\u{200b}", "abcdéfgh"] {
+            let res = app.post_form(SETTINGS, &form(&[(field, bad)])).await;
+            assert_refused(&res, message);
+            assert!(!res.body.contains("abcd"), "{}", res.body);
+        }
+    }
+    assert_eq!(stored(&app, "wa_token").await, "");
+    assert_eq!(stored(&app, "wa_app_secret").await, "");
+    // Surrounding space from pasting is dropped.
+    let res = app
+        .post_form(SETTINGS, &form(&[("token", " abc.DEF-_=123\n")]))
+        .await;
+    assert_redirects(&res, SETTINGS);
+    assert_eq!(stored(&app, "wa_token").await, "abc.DEF-_=123");
+}
+
+#[tokio::test]
+async fn refusal_asks_for_the_secrets_again() {
+    let app = logged_in("admin").await;
+    let again = "Isi ulang token dan App Secret sebelum menyimpan lagi.";
+    for field in ["token", "app_secret"] {
+        let res = app
+            .post_form(SETTINGS, &form(&[(field, SECRET), ("daily_limit", "0")]))
+            .await;
+        assert_refused(&res, BAD_LIMIT);
+        assert!(res.body.contains(again), "{}", res.body);
+        assert!(!res.body.contains(SECRET), "{}", res.body);
+    }
+    let res = app
+        .post_form(SETTINGS, &form(&[("token", "  "), ("daily_limit", "0")]))
+        .await;
+    assert!(!res.body.contains(again), "{}", res.body);
+    assert!(!app.get(SETTINGS).await.body.contains(again));
+}
+
+#[tokio::test]
+async fn lengths_are_limited() {
+    let app = logged_in("admin").await;
+    let pool = &app.state.pool;
+    let long_text = "é".repeat(1001);
+    let long_name = "a".repeat(101);
+    for (field, bad, message) in [
+        (
+            "text_tagihan",
+            &long_text,
+            "Teks pesan maksimal 1.000 karakter",
+        ),
+        (
+            "text_hafalan",
+            &long_text,
+            "Teks pesan maksimal 1.000 karakter",
+        ),
+        (
+            "meta_ditolak",
+            &long_name,
+            "Nama template maksimal 100 karakter",
+        ),
+        (
+            "template_lang",
+            &long_name,
+            "Bahasa template maksimal 100 karakter",
+        ),
+    ] {
+        let res = app.post_form(SETTINGS, &form(&[(field, bad)])).await;
+        assert_refused(&res, message);
+    }
+    assert!(audit_details(&app).await.is_empty());
+    let text = "é".repeat(1000);
+    let name = "a".repeat(100);
+    let res = app
+        .post_form(
+            SETTINGS,
+            &form(&[
+                ("text_tagihan", &text),
+                ("meta_ditolak", &name),
+                ("template_lang", &name),
+            ]),
+        )
+        .await;
+    assert_redirects(&res, SETTINGS);
+    assert_eq!(template::text(pool, Kind::Tagihan).await.unwrap(), text);
+    assert_eq!(
+        template::meta_name(pool, Kind::Ditolak).await.unwrap(),
+        Some(name)
+    );
+}
+
+#[tokio::test]
+async fn manual_mode_keeps_credentials_and_log_hides_verify_token() {
+    let app = logged_in("admin").await;
+    let api = form(&[
+        ("mode", "api"),
+        ("token", TOKEN),
+        ("phone_number_id", "12345"),
+        ("app_secret", SECRET),
+    ]);
+    assert_redirects(&app.post_form(SETTINGS, &api).await, SETTINGS);
+    let verify = stored(&app, "wa_verify_token").await;
+    let details = audit_details(&app).await;
+    assert!(
+        details[0].contains(r#""wa_verify_token":"diubah""#),
+        "{details:?}"
+    );
+    assert!(!details[0].contains(&verify), "{details:?}");
+
+    // What the page sends when only the mode is changed.
+    let manual = form(&[("phone_number_id", "12345"), ("verify_token", &verify)]);
+    assert_redirects(&app.post_form(SETTINGS, &manual).await, SETTINGS);
+    let pool = &app.state.pool;
+    assert_eq!(settings::mode(pool).await.unwrap(), Mode::Manual);
+    let config = settings::api_config(pool).await.unwrap().expect("kept");
+    assert_eq!(config.token, TOKEN);
+    assert_eq!(config.app_secret, SECRET);
+    assert_eq!(config.phone_number_id, "12345");
+    assert_eq!(config.verify_token, verify);
+}
+
+#[tokio::test]
+async fn message_ids_are_indexed() {
+    let app = TestApp::new().await;
+    let indexed: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pragma_index_list('wa_outbox') AS list, \
+         pragma_index_info(list.name) AS info \
+         WHERE info.seqno = 0 AND info.name = 'wa_message_id')",
+    )
+    .fetch_one(&app.state.pool)
+    .await
+    .unwrap();
+    assert!(indexed);
 }

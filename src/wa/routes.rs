@@ -50,6 +50,8 @@ struct SettingsPage<'a> {
     frequencies: &'a [RekapFrequency],
     messages: Vec<Message<'a>>,
     error: Option<&'a str>,
+    /// A token or app secret was typed, and is now gone from the form.
+    retype_secrets: bool,
 }
 
 async fn page(
@@ -74,6 +76,11 @@ async fn page(
         frequencies: &RekapFrequency::ALL,
         messages,
         error,
+        // Secrets are typed only into a form that was sent, so they are
+        // present here only when that form is being refused.
+        retype_secrets: [&fields.token, &fields.app_secret]
+            .iter()
+            .any(|secret| !secret.trim().is_empty()),
     }
     .render()
     .map_err(anyhow::Error::from)?;

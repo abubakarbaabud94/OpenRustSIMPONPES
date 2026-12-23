@@ -162,12 +162,14 @@ pub fn param(value: &str) -> String {
 }
 
 /// How a stored secret is shown: `••••` and its last four characters, or only
-/// `••••` when it is shorter than that.
+/// `••••` when it has fewer than eight.
 pub fn mask(secret: &str) -> String {
+    let long_enough = secret.chars().nth(7).is_some();
     let last_four = secret
         .char_indices()
         .rev()
         .nth(3)
+        .filter(|_| long_enough)
         .map_or("", |(start, _)| &secret[start..]);
     format!("••••{last_four}")
 }

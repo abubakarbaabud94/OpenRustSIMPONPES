@@ -5,6 +5,9 @@
 {% if let Some(error) = error %}
 <p class="error" role="alert">{{ error }}</p>
 {% endif %}
+{% if retype_secrets %}
+<p class="error">Isi ulang token dan App Secret sebelum menyimpan lagi.</p>
+{% endif %}
 <form method="post" action="/wa/pengaturan" class="stack">
   <fieldset class="choices">
     <legend>Mode</legend>
@@ -37,7 +40,7 @@
     <input type="text" name="graph_version" value="{{ fields.graph_version }}" autocomplete="off">
   </label>
   <label>Bahasa template
-    <input type="text" name="template_lang" value="{{ fields.template_lang }}" autocomplete="off">
+    <input type="text" name="template_lang" value="{{ fields.template_lang }}" maxlength="100" autocomplete="off">
   </label>
 
   <h2>Pengiriman</h2>
@@ -57,11 +60,11 @@
   {% for message in messages %}
   <h3>{{ message.kind.label() }}</h3>
   <label>Teks
-    <textarea name="text_{{ message.kind.as_str() }}" rows="6">{{ message.text }}</textarea>
+    <textarea name="text_{{ message.kind.as_str() }}" rows="6" maxlength="1000">{{ message.text }}</textarea>
   </label>
   <p class="muted">Isian: {{ message.placeholders() }}</p>
   <label>Nama template di Meta
-    <input type="text" name="meta_{{ message.kind.as_str() }}" value="{{ message.meta }}" autocomplete="off">
+    <input type="text" name="meta_{{ message.kind.as_str() }}" value="{{ message.meta }}" maxlength="100" autocomplete="off">
   </label>
   {% endfor %}
   <button type="submit">Simpan</button>
