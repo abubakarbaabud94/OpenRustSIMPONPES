@@ -3,10 +3,11 @@
 use std::sync::Arc;
 
 use axum::Router;
-use axum::routing::get;
+use axum::routing::{get, post};
 use sqlx::SqlitePool;
 
 use crate::assets;
+use crate::auth::routes as auth_routes;
 use crate::config::DataDir;
 use crate::error::AppError;
 
@@ -18,6 +19,12 @@ pub struct AppState {
 
 pub fn build_router(state: AppState) -> Router {
     Router::new()
+        .route("/", get(auth_routes::home))
+        .route(
+            "/login",
+            get(auth_routes::login_page).post(auth_routes::login),
+        )
+        .route("/logout", post(auth_routes::logout))
         .route("/health", get(health))
         .route("/static/{*path}", get(assets::serve))
         .fallback(not_found)

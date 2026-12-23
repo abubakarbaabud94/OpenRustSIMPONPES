@@ -10,6 +10,7 @@ use axum::body::{Body, to_bytes};
 use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use openrustsimponpes::app::{AppState, build_router};
+use openrustsimponpes::auth::password;
 use openrustsimponpes::config::{self, DataDir};
 use openrustsimponpes::db;
 use tempfile::TempDir;
@@ -64,6 +65,37 @@ impl TestApp {
             ))
             .expect("request");
         self.send(req).await
+    }
+
+    /// Inserts an active user directly into the database and returns its id.
+    pub async fn create_user(&self, username: &str, password: &str, roles: &[&str]) -> i64 {
+        let hash = password::hash(password).expect("password hash");
+        let id = sqlx::query(
+            "INSERT INTO users(username, full_name, password_hash, created_at) \
+             VALUES (?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))",
+        )
+        .bind(username)
+        .bind(format!("Nama {username}"))
+        .bind(hash)
+        .execute(&self.state.pool)
+        .await
+        .expect("insert user")
+        .last_insert_rowid();
+        for role in roles {
+            sqlx::query("INSERT INTO user_roles(user_id, role) VALUES (?, ?)")
+                .bind(id)
+                .bind(role)
+                .execute(&self.state.pool)
+                .await
+                .expect("insert role");
+        }
+        id
+    }
+
+    /// Logs in through `/login`; the session cookie stays in the jar.
+    pub async fn login(&self, username: &str, password: &str) -> TestResponse {
+        self.post_form("/login", &[("username", username), ("password", password)])
+            .await
     }
 
     /// Sends any request, adding the client address and the stored cookies.

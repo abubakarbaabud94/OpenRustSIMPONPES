@@ -14,3 +14,7 @@ main {
   overflow-wrap: anywhere;
 }
 a { color: #14633a; }
+.stack { display: flex; flex-direction: column; gap: 0.75rem; max-width: 24rem; }
+input, button { width: 100%; padding: 0.6rem; font: inherit; }
+button { color: #fff; background: #14633a; border: 0; border-radius: 0.25rem; cursor: pointer; }
+.error { color: #a11212; }

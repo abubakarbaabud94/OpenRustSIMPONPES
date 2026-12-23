@@ -6,6 +6,8 @@ use std::time::Duration;
 use anyhow::Context;
 use sqlx::SqlitePool;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+use time::format_description::well_known::Rfc3339;
+use time::{OffsetDateTime, UtcOffset};
 
 /// Opens (or creates) the database and applies pending migrations.
 pub async fn connect(path: &Path) -> anyhow::Result<SqlitePool> {
@@ -24,4 +26,12 @@ pub async fn connect(path: &Path) -> anyhow::Result<SqlitePool> {
         .await
         .context("gagal menjalankan migrasi database")?;
     Ok(pool)
+}
+
+/// How times are stored: RFC 3339 UTC text, whole seconds.
+pub fn timestamp(time: OffsetDateTime) -> anyhow::Result<String> {
+    time.to_offset(UtcOffset::UTC)
+        .replace_nanosecond(0)?
+        .format(&Rfc3339)
+        .context("gagal memformat waktu")
 }

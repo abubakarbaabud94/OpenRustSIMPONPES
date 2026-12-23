@@ -1,0 +1,105 @@
+//! Authentication: roles, the logged-in user and role guards.
+
+pub mod password;
+pub mod routes;
+pub mod session;
+
+use std::str::FromStr;
+
+use axum::extract::FromRequestParts;
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Redirect, Response};
+
+use crate::app::AppState;
+use crate::error::AppError;
+
+const SESSION_COOKIE: &str = "sid";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Admin,
+    Bendahara,
+    Ustadz,
+}
+
+impl Role {
+    /// The value stored in `user_roles.role`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::Admin => "admin",
+            Role::Bendahara => "bendahara",
+            Role::Ustadz => "ustadz",
+        }
+    }
+}
+
+impl FromStr for Role {
+    type Err = anyhow::Error;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        [Role::Admin, Role::Bendahara, Role::Ustadz]
+            .into_iter()
+            .find(|role| role.as_str() == value)
+            .ok_or_else(|| anyhow::anyhow!("unknown role: {value}"))
+    }
+}
+
+/// The logged-in user. Adding it as a handler argument requires a session.
+#[derive(Debug, Clone)]
+pub struct CurrentUser {
+    pub id: i64,
+    pub username: String,
+    pub full_name: String,
+    pub roles: Vec<Role>,
+}
+
+impl CurrentUser {
+    pub fn has(&self, role: Role) -> bool {
+        self.roles.contains(&role)
+    }
+}
+
+/// Fails with `Forbidden` unless the user has at least one of the roles.
+pub fn require(user: &CurrentUser, any_of: &[Role]) -> Result<(), AppError> {
+    if any_of.iter().any(|role| user.has(*role)) {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden)
+    }
+}
+
+/// The session token sent by the browser, if any.
+fn session_token(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find_map(|(name, value)| (name == SESSION_COOKIE).then_some(value))
+}
+
+impl FromRequestParts<AppState> for CurrentUser {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        if let Some(token) = session_token(&parts.headers) {
+            let user = session::lookup(&state.pool, token)
+                .await
+                .map_err(|error| AppError::from(error).into_response())?;
+            if let Some(user) = user {
+                return Ok(user);
+            }
+        }
+        // htmx would swap a redirected login page into the current one.
+        Err(if parts.headers.contains_key("HX-Request") {
+            StatusCode::UNAUTHORIZED.into_response()
+        } else {
+            Redirect::to("/login").into_response()
+        })
+    }
+}
