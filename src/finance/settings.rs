@@ -14,10 +14,15 @@ const MAX_NAME_CHARS: usize = 100;
 
 /// The stored value, or `None` if it was never set.
 pub async fn get(pool: &SqlitePool, key: &str) -> anyhow::Result<Option<String>> {
+    get_in(&mut *pool.acquire().await?, key).await
+}
+
+/// [`get`] on a connection, so that it can be part of a transaction.
+pub async fn get_in(conn: &mut SqliteConnection, key: &str) -> anyhow::Result<Option<String>> {
     Ok(
         sqlx::query_scalar("SELECT value FROM app_settings WHERE key = ?")
             .bind(key)
-            .fetch_optional(pool)
+            .fetch_optional(conn)
             .await?,
     )
 }

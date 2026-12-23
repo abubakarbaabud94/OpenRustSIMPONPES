@@ -16,4 +16,5 @@ pub mod quran;
 pub mod santri;
 pub mod setup;
 pub mod users;
+pub mod wa;
 pub mod wali;

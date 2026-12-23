@@ -1,0 +1,69 @@
+{% extends "layout.html" %}
+{% block title %}Pengaturan WhatsApp - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Pengaturan WhatsApp</h1>
+{% if let Some(error) = error %}
+<p class="error" role="alert">{{ error }}</p>
+{% endif %}
+<form method="post" action="/wa/pengaturan" class="stack">
+  <fieldset class="choices">
+    <legend>Mode</legend>
+    <label><input type="radio" name="mode" value="manual"{% if fields.mode != "api" %} checked{% endif %}>Manual</label>
+    <label><input type="radio" name="mode" value="api"{% if fields.mode == "api" %} checked{% endif %}>API resmi</label>
+  </fieldset>
+
+  <h2>API resmi</h2>
+  <label>Token akses
+    <input type="password" name="token" autocomplete="new-password">
+  </label>
+  <p class="muted">{% if let Some(mask) = token_mask %}Tersimpan: {{ mask }}. Kosongkan bila tidak diubah.{% else %}Belum diisi.{% endif %}</p>
+  <label>Phone Number ID
+    <input type="text" name="phone_number_id" value="{{ fields.phone_number_id }}" inputmode="numeric" autocomplete="off">
+  </label>
+  <label>WABA ID
+    <input type="text" name="waba_id" value="{{ fields.waba_id }}" inputmode="numeric" autocomplete="off">
+  </label>
+  <label>App Secret
+    <input type="password" name="app_secret" autocomplete="new-password">
+  </label>
+  <p class="muted">{% if let Some(mask) = secret_mask %}Tersimpan: {{ mask }}. Kosongkan bila tidak diubah.{% else %}Belum diisi.{% endif %}</p>
+  <label>Verify token
+    <input type="text" name="verify_token" value="{{ fields.verify_token }}" autocomplete="off">
+  </label>
+  <p class="muted">Bila kosong di mode API, dibuat otomatis saat disimpan.</p>
+  <p>URL webhook: <code>&lt;alamat&gt;/wa/webhook</code></p>
+  <p class="muted">Butuh alamat tetap dari named tunnel. Lihat panduan.</p>
+  <label>Versi Graph API
+    <input type="text" name="graph_version" value="{{ fields.graph_version }}" autocomplete="off">
+  </label>
+  <label>Bahasa template
+    <input type="text" name="template_lang" value="{{ fields.template_lang }}" autocomplete="off">
+  </label>
+
+  <h2>Pengiriman</h2>
+  <label>Batas penerima per 24 jam
+    <input type="number" name="daily_limit" value="{{ fields.daily_limit }}" min="1" max="100000" inputmode="numeric" required>
+  </label>
+  <label>Rekap hafalan
+    <select name="rekap">
+      {% for item in frequencies %}
+      <option value="{{ item.as_str() }}"{% if item.as_str() == fields.rekap %} selected{% endif %}>{{ item.label() }}</option>
+      {% endfor %}
+    </select>
+  </label>
+
+  <h2>Teks pesan</h2>
+  <p class="muted">Kata dalam kurung kurawal diisi otomatis. Teks yang dikosongkan kembali ke teks bawaan.</p>
+  {% for message in messages %}
+  <h3>{{ message.kind.label() }}</h3>
+  <label>Teks
+    <textarea name="text_{{ message.kind.as_str() }}" rows="6">{{ message.text }}</textarea>
+  </label>
+  <p class="muted">Isian: {{ message.placeholders() }}</p>
+  <label>Nama template di Meta
+    <input type="text" name="meta_{{ message.kind.as_str() }}" value="{{ message.meta }}" autocomplete="off">
+  </label>
+  {% endfor %}
+  <button type="submit">Simpan</button>
+</form>
+{% endblock %}
