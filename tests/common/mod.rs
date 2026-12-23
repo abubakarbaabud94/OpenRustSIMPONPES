@@ -14,6 +14,7 @@ use openrustsimponpes::auth::{password, session};
 use openrustsimponpes::config::{self, DataDir};
 use openrustsimponpes::db;
 use openrustsimponpes::setup::code::SetupCode;
+use openrustsimponpes::wa::transport::FakeTransport;
 use tempfile::TempDir;
 use tower::ServiceExt;
 
@@ -25,6 +26,8 @@ pub struct TestResponse {
 
 pub struct TestApp {
     pub state: AppState,
+    /// The transport of `state.wa`: records what would have been sent.
+    pub wa: Arc<FakeTransport>,
     /// Client address reported to the app; change it to simulate another device.
     pub ip: IpAddr,
     router: Router,
@@ -58,15 +61,18 @@ impl TestApp {
         data_dir.ensure().expect("data dir");
         config::load_or_create(&data_dir).expect("config");
         let pool = db::connect(&data_dir.db_path).await.expect("database");
+        let wa = Arc::new(FakeTransport::default());
         let state = AppState {
             pool,
             data_dir: Arc::new(data_dir),
             port: config::DEFAULT_PORT,
             setup_code: Arc::new(setup_code),
+            wa: wa.clone(),
         };
         Self {
             router: build_router(state.clone()),
             state,
+            wa,
             ip: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)),
             cookies: Mutex::new(BTreeMap::new()),
             _tmp: tmp,

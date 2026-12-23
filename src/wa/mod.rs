@@ -1,11 +1,13 @@
-//! WhatsApp messages to guardians: settings, message texts and the queue of
-//! outgoing messages.
+//! WhatsApp messages to guardians: settings, message texts, the queue of
+//! outgoing messages and sending it.
 
 pub mod notify;
 pub mod outbox;
 pub mod routes;
 pub mod settings;
 pub mod template;
+pub mod transport;
+pub mod worker;
 
 use crate::auth::{self, CurrentUser, Role};
 use crate::error::AppError;

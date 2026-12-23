@@ -298,6 +298,11 @@ pub async fn api_config(pool: &SqlitePool) -> anyhow::Result<Option<ApiConfig>> 
     Ok(complete.then_some(config))
 }
 
+/// The language of the Meta templates.
+pub async fn template_lang_in(conn: &mut SqliteConnection) -> anyhow::Result<String> {
+    Ok(or_default(value_in(conn, LANG_KEY).await?, DEFAULT_LANG))
+}
+
 /// The most distinct numbers messaged in 24 hours; 250 when not set or invalid.
 pub async fn daily_limit(pool: &SqlitePool) -> anyhow::Result<u32> {
     let value = value_in(&mut *pool.acquire().await?, LIMIT_KEY).await?;

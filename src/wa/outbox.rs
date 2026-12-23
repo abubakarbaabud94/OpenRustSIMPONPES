@@ -6,6 +6,7 @@ use sqlx::{AssertSqlSafe, SqliteConnection, SqlitePool};
 use time::OffsetDateTime;
 
 use super::settings::Mode;
+use super::template::Kind;
 use crate::santri::PAGE_SIZE;
 use crate::{audit, db};
 
@@ -63,6 +64,17 @@ impl MsgKind {
             MsgKind::Konfirmasi | MsgKind::Ditolak => 2,
             MsgKind::Tagihan => 3,
             MsgKind::Hafalan => 4,
+        }
+    }
+
+    /// The template it is written from; `None` for a reply.
+    pub fn template(self) -> Option<Kind> {
+        match self {
+            MsgKind::Balasan => None,
+            MsgKind::Konfirmasi => Some(Kind::Konfirmasi),
+            MsgKind::Ditolak => Some(Kind::Ditolak),
+            MsgKind::Tagihan => Some(Kind::Tagihan),
+            MsgKind::Hafalan => Some(Kind::Hafalan),
         }
     }
 
@@ -169,13 +181,18 @@ pub struct Row {
     pub wa_number: Option<String>,
     /// Whether one of its bills is paid in full or cancelled.
     pub bill_closed: bool,
+    /// Whether something was paid on one of its bills after it was written, so
+    /// that the amount in it is out of date.
+    pub bill_paid_since: bool,
 }
 
 /// Every message with what [`Row::blocked_reason`] needs to know about it.
 const SELECT: &str = "SELECT o.id, o.kind, o.status, o.to_number, o.body, o.last_error, \
     o.created_at, g.full_name AS guardian_name, g.wa_status, g.wa_number, \
     EXISTS(SELECT 1 FROM json_each(o.bill_ids) j JOIN bills b ON b.id = j.value \
-        WHERE b.status IN ('lunas','batal')) AS bill_closed \
+        WHERE b.status IN ('lunas','batal')) AS bill_closed, \
+    EXISTS(SELECT 1 FROM json_each(o.bill_ids) j JOIN payments p ON p.bill_id = j.value \
+        WHERE p.status = 'sah' AND p.created_at > o.created_at) AS bill_paid_since \
     FROM wa_outbox o LEFT JOIN guardians g ON g.id = o.guardian_id";
 
 impl Row {
@@ -200,6 +217,9 @@ impl Row {
             }
             Some("terdaftar") if self.kind == MsgKind::Tagihan.as_str() && self.bill_closed => {
                 Some("Tagihan sudah lunas atau dibatalkan")
+            }
+            Some("terdaftar") if self.kind == MsgKind::Tagihan.as_str() && self.bill_paid_since => {
+                Some("Tagihan sudah dibayar sebagian")
             }
             Some("terdaftar") => None,
             _ => Some("Wali belum terdaftar WhatsApp"),
@@ -356,10 +376,13 @@ pub async fn mark_manual(pool: &SqlitePool, actor: i64, id: i64) -> anyhow::Resu
 }
 
 /// Puts a failed message back in the queue as if it were new. Returns false,
-/// and changes nothing, for any other.
+/// and changes nothing, for any other and for one that is blocked.
 pub async fn retry(pool: &SqlitePool, actor: i64, id: i64) -> anyhow::Result<bool> {
     let now = db::timestamp(OffsetDateTime::now_utc())?;
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    if blocked_reason_in(&mut tx, id).await?.is_some() {
+        return Ok(false);
+    }
     let changed = sqlx::query(
         "UPDATE wa_outbox SET status = 'menunggu', attempts = 0, next_attempt_at = ?1, \
          queued_at = ?1, last_error = NULL WHERE id = ?2 AND status = 'gagal'",
