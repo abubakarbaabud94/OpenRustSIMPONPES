@@ -11,8 +11,9 @@ use serde::{Deserialize, Serialize};
 use super::billing::{self, GenerateReport, GroupSpec, Target};
 use super::bills::{self, Bill, BillError, BillFilter, BillStatus, Refused};
 use super::fees::{self, FeeType};
+use super::payment_routes::{PaymentLine, payment_line};
 use super::routes::render;
-use super::{clock, money, require_finance, settings};
+use super::{clock, money, payments, require_finance, settings};
 use crate::app::AppState;
 use crate::auth::CurrentUser;
 use crate::error::AppError;
@@ -476,6 +477,7 @@ struct DetailPage<'a> {
     remaining: String,
     transfer: String,
     cancel_reason: Option<String>,
+    payments: &'a [PaymentLine],
     error: Option<&'a str>,
 }
 
@@ -488,6 +490,11 @@ async fn show_detail(
     let bill = bills::find(&state.pool, id)
         .await?
         .ok_or(AppError::NotFound)?;
+    let history: Vec<PaymentLine> = payments::for_bill(&state.pool, id)
+        .await?
+        .into_iter()
+        .map(payment_line)
+        .collect();
     render(DetailPage {
         user: Some(user),
         bill: &bill,
@@ -499,6 +506,7 @@ async fn show_detail(
         remaining: money::format_rupiah(bill.remaining()),
         transfer: money::format_rupiah(bill.transfer_amount()),
         cancel_reason: bills::cancel_reason(&state.pool, id).await?,
+        payments: &history,
         error,
     })
 }

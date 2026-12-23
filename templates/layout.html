@@ -6,6 +6,7 @@
   <title>{% block title %}OpenRustSIMPONPES{% endblock %}</title>
   <link rel="stylesheet" href="/static/app.css">
   <script src="/static/htmx.min.js" defer></script>
+  {% block head %}{% endblock %}
 </head>
 <body>
   {% if let Some(user) = user %}

@@ -52,3 +52,47 @@ dd { margin: 0 0 0.5rem; white-space: pre-line; }
   font-size: 0.85rem;
   color: #666;
 }
+
+a.button {
+  display: inline-block;
+  padding: 0.6rem 1.2rem;
+  color: #fff;
+  background: #14633a;
+  border-radius: 0.25rem;
+  text-decoration: none;
+}
+.badge {
+  display: inline-block;
+  padding: 0 0.5rem;
+  font-size: 0.85rem;
+  color: #7a4b00;
+  background: #fff1cc;
+  border-radius: 0.25rem;
+}
+.big { font-size: 2rem; font-weight: bold; margin: 0.5rem 0; }
+input[type="radio"] { width: auto; margin-right: 0.5rem; }
+/* Without :has() the field simply stays visible. */
+.pay:not(:has(input[value="transfer"]:checked)) .transfer-only { display: none; }
+
+/* Receipt; its A5 page size is set by the receipt page itself. */
+.receipt header { text-align: center; border-bottom: 2px solid #1c1c1c; }
+.receipt h1 { font-size: 1.3rem; margin: 0; }
+.receipt h2 { font-size: 1.1rem; }
+.receipt table { width: 100%; border-collapse: collapse; }
+.receipt th, .receipt td { padding: 0.2rem 0.4rem 0.2rem 0; text-align: left; vertical-align: top; }
+.receipt th { width: 35%; font-weight: normal; color: #444; }
+.signature { margin: 1.5rem 0 0 auto; width: 50%; text-align: center; }
+.signature p + p { margin-top: 3rem; }
+.stamp {
+  display: inline-block;
+  padding: 0.2rem 1rem;
+  font-size: 1.5rem;
+  font-weight: bold;
+  color: #a11212;
+  border: 3px solid #a11212;
+}
+
+@media print {
+  .bar, .site-footer, .no-print { display: none; }
+  main { max-width: none; padding: 0; }
+}

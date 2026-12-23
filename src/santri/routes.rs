@@ -139,6 +139,7 @@ impl ListQuery {
             halaqah_id: self.halaqah_id.parse().ok(),
             status: text(&self.status).filter(|status| STATUSES.contains(&status.as_str())),
             page: self.page.parse().unwrap_or(1).max(1),
+            active_first: false,
         }
     }
 }

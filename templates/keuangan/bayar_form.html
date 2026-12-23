@@ -1,0 +1,41 @@
+{% extends "layout.html" %}
+{% block title %}Bayar {{ bill.title }} - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Bayar {{ bill.title }}</h1>
+<p><a href="/bayar/santri/{{ bill.santri_id }}">Kembali ke tagihan santri</a></p>
+<dl>
+  <dt>Santri</dt><dd>{{ bill.santri_name }} (NIS {{ bill.nis }})</dd>
+  {% if bill.status.is_open() %}
+  <dt>Sisa</dt><dd>{{ remaining }}</dd>
+  <dt>Nominal transfer</dt><dd>{{ transfer }} (kode {{ bill.code_label() }})</dd>
+  {% endif %}
+</dl>
+{% if let Some(error) = error %}
+<p class="error" role="alert">{{ error }}</p>
+{% endif %}
+{% if bill.status.is_open() %}
+<form method="post" action="/bayar/tagihan/{{ bill.id }}" class="stack pay">
+  <input type="hidden" name="form_token" value="{{ fields.form_token }}">
+  <label>Nominal
+    <input type="text" name="amount" value="{{ fields.amount }}" inputmode="numeric" autocomplete="off" required
+      hx-get="/bayar/pratinjau" hx-trigger="change, keyup changed delay:500ms" hx-target="#preview">
+  </label>
+  <p id="preview" class="muted" aria-live="polite"></p>
+  <fieldset>
+    <legend>Metode</legend>
+    <label><input type="radio" name="method" value="tunai"{% if fields.method != "transfer" %} checked{% endif %}>Tunai</label>
+    <label><input type="radio" name="method" value="transfer"{% if fields.method == "transfer" %} checked{% endif %}>Transfer (tanpa bukti)</label>
+  </fieldset>
+  <label class="transfer-only">Selisih kode unik
+    <input type="text" name="rounding_amount" value="{{ fields.rounding_amount }}" inputmode="numeric" autocomplete="off">
+  </label>
+  <label>Tanggal bayar
+    <input type="date" name="paid_on" value="{{ fields.paid_on }}" min="2000-01-01" max="{{ today }}" required>
+  </label>
+  <label>Catatan (boleh kosong)
+    <input type="text" name="note" value="{{ fields.note }}" maxlength="200" autocomplete="off">
+  </label>
+  <button type="submit">Simpan</button>
+</form>
+{% endif %}
+{% endblock %}

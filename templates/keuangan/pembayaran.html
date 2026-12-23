@@ -1,0 +1,39 @@
+{% extends "layout.html" %}
+{% block title %}{{ payment.receipt_no }} - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Pembayaran {{ payment.receipt_no }}</h1>
+<p class="big">{{ amount }}</p>
+{% if payment.cancelled %}
+<p class="error"><strong>DIBATALKAN</strong>: {{ payment.cancel_reason.as_deref().unwrap_or("-") }}</p>
+{% endif %}
+{% if let Some(error) = error %}
+<p class="error" role="alert">{{ error }}</p>
+{% endif %}
+<p><a class="button" href="/pembayaran/{{ payment.id }}/kuitansi">Cetak kuitansi</a></p>
+<dl>
+  <dt>Santri</dt><dd>{{ payment.santri_name }} (NIS {{ payment.nis }})</dd>
+  <dt>Tagihan</dt><dd><a href="/keuangan/tagihan/{{ payment.bill_id }}">{{ payment.bill_title }}</a></dd>
+  <dt>Tanggal bayar</dt><dd>{{ date }}</dd>
+  <dt>Metode</dt><dd>{{ payment.method.label() }}</dd>
+  {% if payment.rounding_amount > 0 %}
+  <dt>Selisih kode unik</dt><dd>{{ rounding }}</dd>
+  {% endif %}
+  <dt>Sisa tagihan setelah pembayaran ini</dt><dd>{{ remaining }}</dd>
+  <dt>Diterima oleh</dt><dd>{{ payment.received_by_name }}</dd>
+  {% if let Some(note) = payment.note.as_deref() %}
+  <dt>Catatan</dt><dd>{{ note }}</dd>
+  {% endif %}
+</dl>
+<p><a href="/bayar/santri/{{ payment.santri_id }}">Tagihan santri ini</a> · <a href="/bayar">Cari santri lain</a></p>
+{% if !payment.cancelled %}
+<details{% if error.is_some() %} open{% endif %}>
+  <summary>Batalkan pembayaran</summary>
+  <form method="post" action="/pembayaran/{{ payment.id }}/batalkan" class="stack">
+    <label>Alasan pembatalan
+      <input type="text" name="reason" maxlength="200" autocomplete="off" required>
+    </label>
+    <button type="submit" class="danger">Ya, batalkan</button>
+  </form>
+</details>
+{% endif %}
+{% endblock %}

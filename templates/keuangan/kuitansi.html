@@ -1,0 +1,42 @@
+{% extends "layout.html" %}
+{% block title %}Kuitansi {{ payment.receipt_no }} - OpenRustSIMPONPES{% endblock %}
+{% block head %}
+{# Only here, so that printing other pages keeps the printer's paper size. #}
+<style>@page { size: A5; margin: 10mm; }</style>
+{% endblock %}
+{% block content %}
+<p class="no-print"><a href="/pembayaran/{{ payment.id }}">Kembali ke pembayaran</a></p>
+<p class="no-print"><button type="button" onclick="window.print()">Cetak</button></p>
+<div class="receipt">
+  <header>
+    <h1>{{ pondok_name }}</h1>
+    {% if let Some(address) = pondok_address.as_deref() %}<p>{{ address }}</p>{% endif %}
+  </header>
+  <h2>Kuitansi {{ payment.receipt_no }}</h2>
+  {% if payment.cancelled %}
+  <p class="stamp">DIBATALKAN</p>
+  <p class="error">Alasan: {{ payment.cancel_reason.as_deref().unwrap_or("-") }}</p>
+  {% endif %}
+  <table>
+    <tr><th>Tanggal</th><td>{{ date }}</td></tr>
+    <tr><th>Santri</th><td>{{ payment.santri_name }}</td></tr>
+    <tr><th>NIS</th><td>{{ payment.nis }}</td></tr>
+    <tr><th>Kelas</th><td>{{ payment.class_name.as_deref().unwrap_or("-") }}</td></tr>
+    <tr><th>Tagihan</th><td>{{ payment.bill_title }}</td></tr>
+    <tr><th>Jumlah</th><td><strong>{{ amount }}</strong></td></tr>
+    <tr><th>Terbilang</th><td>{{ words }}</td></tr>
+    <tr><th>Metode</th><td>{{ payment.method.label() }}</td></tr>
+    {% if payment.rounding_amount > 0 %}
+    <tr><th>Selisih kode unik</th><td>{{ rounding }}</td></tr>
+    {% endif %}
+    {% if let Some(note) = payment.note.as_deref() %}
+    <tr><th>Catatan</th><td>{{ note }}</td></tr>
+    {% endif %}
+    <tr><th>Sisa tagihan</th><td>{{ remaining }}</td></tr>
+  </table>
+  <div class="signature">
+    <p>Diterima oleh,</p>
+    <p>{{ payment.received_by_name }}</p>
+  </div>
+</div>
+{% endblock %}

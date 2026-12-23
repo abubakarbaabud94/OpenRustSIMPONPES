@@ -1,0 +1,31 @@
+{% extends "layout.html" %}
+{% block title %}Bayar - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Bayar</h1>
+<form method="get" action="/bayar" class="stack" hx-get="/bayar" hx-trigger="submit" hx-target="#results" hx-swap="outerHTML" hx-replace-url="true">
+  <label>Cari nama atau NIS
+    <input type="search" name="q" value="{{ q }}" autocomplete="off" autofocus
+      hx-get="/bayar" hx-trigger="keyup changed delay:300ms, search" hx-include="closest form">
+  </label>
+  <button type="submit">Cari</button>
+</form>
+{% block results %}
+<div id="results">
+  {% if q.is_empty() %}
+  <p class="muted">Ketik nama atau NIS santri.</p>
+  {% else %}
+  <p class="muted" aria-live="polite">{{ total }} santri cocok{% if total > rows.len() as u64 %}, {{ rows.len() }} ditampilkan. Ketik lebih lengkap{% endif %}</p>
+  <ul class="items">
+    {% for row in rows %}
+    <li>
+      <a href="/bayar/santri/{{ row.santri.id }}">{{ row.santri.full_name }}</a>
+      {% if row.santri.status != "aktif" %}<span class="muted">({{ row.santri.status }})</span>{% endif %}
+      {% if row.owes %}<span class="badge">Ada tagihan</span>{% endif %}
+      <div class="muted">NIS {{ row.santri.nis }} · Kelas {{ row.santri.class_name.as_deref().unwrap_or("-") }}</div>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</div>
+{% endblock %}
+{% endblock %}

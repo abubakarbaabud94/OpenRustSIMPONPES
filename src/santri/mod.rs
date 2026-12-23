@@ -59,6 +59,8 @@ pub struct SantriFilter {
     pub status: Option<String>,
     /// Counted from 1; 0 means the first page too.
     pub page: u32,
+    /// List the active santri before the others, instead of by name only.
+    pub active_first: bool,
 }
 
 /// What to store. The caller has checked the text values; the ids and the
@@ -169,8 +171,12 @@ pub async fn search(
     let mut query = QueryBuilder::new(SELECT);
     push_conditions(&mut query, user, filter);
     let offset = i64::from(filter.page.max(1) - 1) * i64::from(PAGE_SIZE);
+    query.push(" ORDER BY ");
+    if filter.active_first {
+        query.push("s.status <> 'aktif', ");
+    }
     query
-        .push(" ORDER BY s.full_name COLLATE NOCASE, s.id LIMIT ")
+        .push("s.full_name COLLATE NOCASE, s.id LIMIT ")
         .push_bind(PAGE_SIZE)
         .push(" OFFSET ")
         .push_bind(offset);

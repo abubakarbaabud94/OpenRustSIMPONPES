@@ -57,6 +57,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/santri/{id}/potongan/{did}/hapus", post(remove_discount))
         .merge(super::bill_routes::router())
+        .merge(super::payment_routes::router())
 }
 
 #[derive(Template)]

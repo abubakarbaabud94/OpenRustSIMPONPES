@@ -26,6 +26,13 @@
   {% endif %}
 </dl>
 {% if bill.status.is_open() %}
+<p><a class="button" href="/bayar/tagihan/{{ bill.id }}">Bayar</a></p>
+{% endif %}
+{% if !payments.is_empty() %}
+<h2>Pembayaran</h2>
+{% include "keuangan/daftar_pembayaran.html" %}
+{% endif %}
+{% if bill.status.is_open() %}
 {% if bill.paid_amount == 0 %}
 <details{% if error.is_some() %} open{% endif %}>
   <summary>Batalkan tagihan</summary>

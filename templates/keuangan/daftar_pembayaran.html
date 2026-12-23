@@ -1,0 +1,9 @@
+<ul class="items">
+  {% for line in payments %}
+  <li>
+    <a href="/pembayaran/{{ line.id }}">{{ line.receipt_no }}</a> · {{ line.amount }}
+    {% if line.cancelled %}<span class="error">Dibatalkan</span>{% endif %}
+    <div class="muted">{{ line.title }} · {{ line.date }} · {{ line.method }}</div>
+  </li>
+  {% endfor %}
+</ul>

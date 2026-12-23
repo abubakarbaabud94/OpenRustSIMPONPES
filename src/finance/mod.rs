@@ -6,6 +6,8 @@ pub mod bills;
 pub mod clock;
 pub mod fees;
 pub mod money;
+mod payment_routes;
+pub mod payments;
 pub mod routes;
 pub mod scheduler;
 pub mod settings;

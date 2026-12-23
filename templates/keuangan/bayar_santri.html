@@ -1,0 +1,23 @@
+{% extends "layout.html" %}
+{% block title %}Bayar {{ santri.full_name }} - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>{{ santri.full_name }}</h1>
+<p class="muted">NIS {{ santri.nis }} · Kelas {{ santri.class_name.as_deref().unwrap_or("-") }}</p>
+<p><a href="/bayar">Cari santri lain</a></p>
+<h2>Tagihan belum lunas</h2>
+<ul class="items">
+  {% for bill in bills %}
+  <li>
+    <a href="/keuangan/tagihan/{{ bill.id }}">{{ bill.title }}</a>
+    <div class="muted">Sisa {{ bill.remaining }}</div>
+    <p><a class="button" href="/bayar/tagihan/{{ bill.id }}">Bayar</a></p>
+  </li>
+  {% else %}
+  <li class="muted">Tidak ada tagihan yang belum lunas.</li>
+  {% endfor %}
+</ul>
+{% if !payments.is_empty() %}
+<h2>Riwayat pembayaran</h2>
+{% include "keuangan/daftar_pembayaran.html" %}
+{% endif %}
+{% endblock %}
