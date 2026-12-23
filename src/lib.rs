@@ -8,6 +8,7 @@ pub mod config;
 pub mod csrf;
 pub mod db;
 pub mod error;
+pub mod finance;
 pub mod import;
 pub mod master;
 pub mod santri;

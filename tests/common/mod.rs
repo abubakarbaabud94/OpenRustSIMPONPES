@@ -152,6 +152,55 @@ impl TestApp {
         id
     }
 
+    /// Inserts an active santri, creating the class by name if needed.
+    pub async fn create_santri(
+        &self,
+        nis: &str,
+        name: &str,
+        gender: &str,
+        class: Option<&str>,
+    ) -> i64 {
+        let class_id: Option<i64> = match class {
+            Some(class) => {
+                sqlx::query("INSERT OR IGNORE INTO classes(name) VALUES (?)")
+                    .bind(class)
+                    .execute(&self.state.pool)
+                    .await
+                    .expect("insert class");
+                let id = sqlx::query_scalar("SELECT id FROM classes WHERE name = ?")
+                    .bind(class)
+                    .fetch_one(&self.state.pool)
+                    .await
+                    .expect("class id");
+                Some(id)
+            }
+            None => None,
+        };
+        sqlx::query(
+            "INSERT INTO santri(nis, full_name, gender, class_id, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), \
+             strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))",
+        )
+        .bind(nis)
+        .bind(name)
+        .bind(gender)
+        .bind(class_id)
+        .execute(&self.state.pool)
+        .await
+        .expect("insert santri")
+        .last_insert_rowid()
+    }
+
+    /// Creates the user "bendahara" and logs in as it; returns the user id.
+    pub async fn login_as_bendahara(&self) -> i64 {
+        let id = self
+            .create_user("bendahara", "rahasia123", &["bendahara"])
+            .await;
+        let res = self.login("bendahara", "rahasia123").await;
+        assert_eq!(res.status, StatusCode::SEE_OTHER, "login bendahara");
+        id
+    }
+
     /// Replaces the cookie jar and returns the old one, to act as several users.
     pub fn swap_cookies(&self, jar: BTreeMap<String, String>) -> BTreeMap<String, String> {
         std::mem::replace(&mut self.cookies.lock().unwrap(), jar)

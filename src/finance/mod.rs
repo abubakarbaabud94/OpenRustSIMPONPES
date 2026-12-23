@@ -1,0 +1,13 @@
+//! Finance: fees, bills, payments and reports.
+
+pub mod clock;
+pub mod money;
+pub mod settings;
+
+use crate::auth::{self, CurrentUser, Role};
+use crate::error::AppError;
+
+/// Every finance page and figure is for admins and the treasurer only.
+pub fn require_finance(user: &CurrentUser) -> Result<(), AppError> {
+    auth::require(user, &[Role::Admin, Role::Bendahara])
+}
