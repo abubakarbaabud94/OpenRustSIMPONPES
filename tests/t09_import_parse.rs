@@ -1,3 +1,5 @@
+use std::io::Write;
+
 use openrustsimponpes::import::ImportError;
 use openrustsimponpes::import::parse::{self, RawTable};
 use rust_xlsxwriter::{ExcelDateTime, Format, Workbook};
@@ -366,4 +368,114 @@ fn bom_removed_before_windows_1252_fallback() {
     let table = parse::read(b"\xef\xbb\xbfnama\nAndr\xe9\n", "data.csv").unwrap();
     assert_eq!(table.headers, ["nama"]);
     assert_eq!(table.rows, [["Andr\u{e9}"]]);
+}
+
+/// One BIFF8 record.
+fn record(kind: u16, data: &[u8]) -> Vec<u8> {
+    let length = u16::try_from(data.len()).unwrap();
+    [&kind.to_le_bytes(), &length.to_le_bytes(), data].concat()
+}
+
+/// A cell record holding a number.
+fn xls_number(row: u16, column: u16, value: f64) -> Vec<u8> {
+    let mut data = [row, column, 0].map(u16::to_le_bytes).concat();
+    data.extend(value.to_le_bytes());
+    record(0x0203, &data)
+}
+
+/// A cell record holding a short ASCII text.
+fn xls_label(row: u16, column: u16, text: &str) -> Vec<u8> {
+    let mut data = [row, column, 0, text.len() as u16]
+        .map(u16::to_le_bytes)
+        .concat();
+    data.push(0);
+    data.extend(text.bytes());
+    record(0x0204, &data)
+}
+
+/// A minimal legacy .xls file with one worksheet made of the given records.
+fn xls(cells: &[Vec<u8>]) -> Vec<u8> {
+    let bof = |kind: u16| {
+        let mut data = [0x0600, kind].map(u16::to_le_bytes).concat();
+        data.resize(16, 0);
+        record(0x0809, &data)
+    };
+    let end = record(0x000A, &[]);
+    // BoundSheet8: offset of the sheet, flags, then the name "S".
+    let sheet = |offset: u32| {
+        let mut data = offset.to_le_bytes().to_vec();
+        data.extend([0, 0, 1, 0, b'S']);
+        record(0x0085, &data)
+    };
+    let globals_length = bof(5).len() + sheet(0).len() + end.len();
+    let stream = [
+        bof(5),
+        sheet(globals_length as u32),
+        end.clone(),
+        bof(0x10),
+        cells.concat(),
+        end,
+    ]
+    .concat();
+
+    let mut file =
+        cfb::CompoundFile::create_with_version(cfb::Version::V3, std::io::Cursor::new(Vec::new()))
+            .unwrap();
+    file.create_stream("/Workbook")
+        .unwrap()
+        .write_all(&stream)
+        .unwrap();
+    file.flush().unwrap();
+    file.into_inner().into_inner()
+}
+
+#[test]
+fn xls_file_is_read() {
+    let bytes = xls(&[
+        xls_label(0, 0, "nis"),
+        xls_label(0, 1, "nama"),
+        xls_number(1, 0, 2_024_000_123.0),
+        xls_label(1, 1, " Ahmad "),
+    ]);
+
+    let table = parse::read(&bytes, "data.xls").unwrap();
+    assert_eq!(table.headers, ["nis", "nama"]);
+    assert_eq!(table.rows, [["2024000123", "Ahmad"]]);
+}
+
+#[test]
+fn xls_limits() {
+    let header = xls_label(0, 0, "nis");
+    let table = parse::read(
+        &xls(&[header.clone(), xls_number(10_000, 99, 1.0)]),
+        "data.xls",
+    )
+    .unwrap();
+    assert_eq!(table.rows.len(), 1);
+
+    // The last one spans 98 million cells: refused while the file is opened.
+    for (row, column) in [(10_001, 0), (0, 100), (65_535, 1_500)] {
+        let bytes = xls(&[header.clone(), xls_number(row, column, 1.0)]);
+        assert!(bytes.len() < 10_000);
+        assert_too_many_cells(&bytes, "data.xls");
+    }
+}
+
+#[test]
+fn xlsx_text_limit() {
+    // Excel stores a repeated text once, so a tiny file can hold a lot of it.
+    let text = "a".repeat(32_767);
+    let repeated = |rows: u32| {
+        let mut book = Workbook::new();
+        let sheet = book.add_worksheet();
+        for row in 0..rows {
+            for column in 0..100 {
+                sheet.write(row, column, &text).unwrap();
+            }
+        }
+        book.save_to_buffer().unwrap()
+    };
+    // 600 cells are just under 20 MB of text, 700 are over.
+    assert!(parse::read(&repeated(6), "data.xlsx").is_ok());
+    assert_too_many_cells(&repeated(7), "data.xlsx");
 }

@@ -29,6 +29,7 @@ toml = "1.2.3"
 webbrowser = "1.2.8"
 
 [dev-dependencies]
+cfb = "0.17"
 rust_xlsxwriter = "0.107.0"
 tempfile = "3.27.0"
 tower = { version = "0.5.3", features = ["util"] }

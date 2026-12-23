@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Seek};
 use std::path::Path;
 
-use calamine::{Data, Reader, Xls, Xlsx, XlsxError};
+use calamine::{Data, Reader, Xls, XlsError, XlsOptions, Xlsx, XlsxError};
 use sha2::{Digest, Sha256};
 
 use super::ImportError;
@@ -17,6 +17,12 @@ pub const MAX_BYTES: usize = 5 * 1024 * 1024;
 /// them is allocated, as a small file can describe a huge table.
 pub const MAX_ROWS: usize = 10_000;
 pub const MAX_COLUMNS: usize = 100;
+/// Most text accepted in all cells together: spreadsheets store a repeated
+/// text once, so the file size does not bound it.
+const MAX_TEXT_BYTES: usize = 20 * 1024 * 1024;
+/// Cells calamine may allocate for the sheets of an .xls file: a full table
+/// (`(MAX_ROWS + 1) * MAX_COLUMNS`) and some room for other sheets.
+const MAX_XLS_CELLS: usize = 1_100_000;
 
 const UTF8_BOM: &[u8] = b"\xef\xbb\xbf";
 
@@ -68,8 +74,10 @@ fn table(
 ) -> Result<RawTable, ImportError> {
     let mut headers: Option<Vec<String>> = None;
     let mut data = Vec::new();
+    let mut text_bytes = 0;
     for row in rows {
         let mut row = row?;
+        count_text(&mut text_bytes, row.iter().map(String::len).sum())?;
         // Values beyond the last header are dropped.
         let width = headers.as_ref().map_or(row.len(), Vec::len);
         if row.iter().take(width).all(String::is_empty) {
@@ -160,13 +168,20 @@ fn read_excel(bytes: &[u8]) -> Result<RawTable, ImportError> {
     if let Ok(workbook) = Xlsx::new(Cursor::new(bytes)) {
         return read_xlsx(workbook);
     }
-    let mut workbook = Xls::new(Cursor::new(bytes)).map_err(|_| ImportError::Unreadable)?;
+    // `Xls` builds a dense grid for every sheet as soon as the file is opened,
+    // so the limit has to be given to it.
+    let mut options = XlsOptions::default();
+    options.max_cells = MAX_XLS_CELLS;
+    let mut workbook =
+        Xls::new_with_options(Cursor::new(bytes), options).map_err(|error| match error {
+            XlsError::CellLimitExceeded { .. } => ImportError::TooManyCells,
+            _ => ImportError::Unreadable,
+        })?;
     let range = workbook
         .worksheet_range_at(0)
         .ok_or(ImportError::NoHeader)?
         .map_err(|_| ImportError::Unreadable)?;
-    // The format itself limits a sheet to 65,536 x 256, so checking afterwards
-    // is enough.
+    // Within that limit the grid may still be larger than a table may be.
     if let Some((row, column)) = range.end() {
         check_position(row, column)?;
     }
@@ -192,6 +207,7 @@ fn read_xlsx<R: Read + Seek>(mut workbook: Xlsx<R>) -> Result<RawTable, ImportEr
     };
 
     let mut cells = BTreeMap::new();
+    let mut text_bytes = 0;
     while let Some(cell) = reader.next_cell().map_err(|_| ImportError::Unreadable)? {
         let (row, column) = cell.get_position();
         let text = cell_text(&cell.get_value().clone().into());
@@ -200,6 +216,7 @@ fn read_xlsx<R: Read + Seek>(mut workbook: Xlsx<R>) -> Result<RawTable, ImportEr
             continue;
         }
         check_position(row, column)?;
+        count_text(&mut text_bytes, text.len())?;
         cells.insert((row, column), text);
     }
 
@@ -219,6 +236,15 @@ fn read_xlsx<R: Read + Seek>(mut workbook: Xlsx<R>) -> Result<RawTable, ImportEr
 /// `MAX_ROWS` rows, or outside `MAX_COLUMNS` columns.
 fn check_position(row: u32, column: u32) -> Result<(), ImportError> {
     if row as usize > MAX_ROWS || column as usize >= MAX_COLUMNS {
+        return Err(ImportError::TooManyCells);
+    }
+    Ok(())
+}
+
+/// Adds to the running size of the cell texts, up to `MAX_TEXT_BYTES`.
+fn count_text(total: &mut usize, bytes: usize) -> Result<(), ImportError> {
+    *total = total.saturating_add(bytes);
+    if *total > MAX_TEXT_BYTES {
         return Err(ImportError::TooManyCells);
     }
     Ok(())
