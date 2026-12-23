@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use common::{TestApp, TestResponse};
-use openrustsimponpes::auth::{password, session};
+use openrustsimponpes::auth::password;
 use openrustsimponpes::users;
 
 const PASSWORD: &str = "rahasia123";
@@ -14,6 +14,8 @@ const BAD_USERNAME: &str = "Username hanya boleh huruf kecil, angka, titik, gari
                             atau tanda hubung (3–32 karakter)";
 const SHORT_PASSWORD: &str = "Password minimal 8 karakter";
 const LAST_ADMIN: &str = "Minimal harus ada satu admin aktif";
+const NO_ROLE: &str = "Pilih minimal satu peran";
+const WRONG_CREDENTIALS: &str = "Username atau password salah";
 
 async fn app_with_admin() -> (TestApp, i64) {
     let app = TestApp::new().await;
@@ -115,6 +117,7 @@ async fn non_admin_forbidden() {
             vec![("password", "password-baru")],
         ),
         (format!("/pengguna/{id}/nonaktifkan"), vec![]),
+        (format!("/pengguna/{id}/aktifkan"), vec![]),
     ];
     for (path, fields) in posts {
         let res = app.post_form(&path, &fields).await;
@@ -267,9 +270,13 @@ async fn unknown_user_is_not_found() {
     let (app, _) = app_with_admin().await;
     assert_eq!(app.get("/pengguna/999").await.status, StatusCode::NOT_FOUND);
     for (path, fields) in [
-        ("/pengguna/999", vec![("full_name", "X")]),
+        (
+            "/pengguna/999",
+            vec![("full_name", "X"), ("role_admin", "on")],
+        ),
         ("/pengguna/999/reset-password", vec![("password", PASSWORD)]),
         ("/pengguna/999/nonaktifkan", vec![]),
+        ("/pengguna/999/aktifkan", vec![]),
     ] {
         let res = app.post_form(path, &fields).await;
         assert_eq!(res.status, StatusCode::NOT_FOUND, "{path}");
@@ -403,8 +410,8 @@ async fn concurrent_removal_keeps_one_admin() {
         let app = TestApp::new().await;
         let a = app.create_user("satu", PASSWORD, &["admin"]).await;
         let b = app.create_user("dua", PASSWORD, &["admin"]).await;
-        let token_a = session::create(&app.state.pool, a).await.unwrap();
-        let token_b = session::create(&app.state.pool, b).await.unwrap();
+        let token_a = app.session_for(a).await;
+        let token_b = app.session_for(b).await;
         // The jar is empty, so these headers are sent as they are.
         let post = |token: &str, path: String, body: &'static str| {
             let req = Request::post(path)
@@ -424,7 +431,7 @@ async fn concurrent_removal_keeps_one_admin() {
             (
                 format!("/pengguna/{a}"),
                 format!("/pengguna/{b}"),
-                "full_name=X",
+                "full_name=X&role_ustadz=on",
             )
         };
 
@@ -468,4 +475,113 @@ async fn list_ustadz_returns_active_ustadz_by_name() {
         list,
         [(a, "Nama ali".to_owned()), (b, "Nama budi".to_owned())]
     );
+}
+
+#[tokio::test]
+async fn a_role_is_required() {
+    let (app, _) = app_with_admin().await;
+    let res = app
+        .post_form(
+            "/pengguna/baru",
+            &[
+                ("username", "budi"),
+                ("full_name", "Budi"),
+                ("password", PASSWORD),
+            ],
+        )
+        .await;
+    assert!(res.body.contains(NO_ROLE), "{}", res.body);
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM users").await, 1);
+
+    let id = app.create_user("budi", PASSWORD, &["ustadz"]).await;
+    let res = app
+        .post_form(&format!("/pengguna/{id}"), &[("full_name", "Ganti")])
+        .await;
+    assert!(res.body.contains(NO_ROLE), "{}", res.body);
+    assert_eq!(roles(&app, id).await, ["ustadz"]);
+    assert_eq!(
+        count(&app, "SELECT COUNT(*) FROM users WHERE full_name = 'Ganti'").await,
+        0
+    );
+    assert!(audit(&app).await.is_empty());
+}
+
+#[tokio::test]
+async fn reactivated_user_logs_in_again() {
+    let (app, admin) = app_with_admin().await;
+    let id = app.create_user("budi", PASSWORD, &["ustadz"]).await;
+    let old = other_browser(&app, "budi").await;
+    let page = format!("/pengguna/{id}");
+    let activate = format!("/pengguna/{id}/aktifkan");
+    assert!(!app.get(&page).await.body.contains(&activate));
+
+    app.post_form(&format!("/pengguna/{id}/nonaktifkan"), &[])
+        .await;
+    assert!(app.get(&page).await.body.contains(&activate));
+
+    assert_redirects(&app.post_form(&activate, &[]).await, "/pengguna");
+
+    assert!(active(&app, id).await);
+    assert_redirects(&get_as(&app, &old, "/").await, "/login");
+    let new = other_browser(&app, "budi").await;
+    assert_eq!(get_as(&app, &new, "/").await.status, StatusCode::OK);
+
+    let rows = audit(&app).await;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        (rows[1].0, rows[1].1.as_str(), rows[1].3),
+        (Some(admin), "update", Some(id))
+    );
+    assert!(rows[1].4.contains(r#""active":true"#));
+
+    // Sent twice: nothing changes and the new session stays.
+    assert_redirects(&app.post_form(&activate, &[]).await, "/pengguna");
+    assert_eq!(audit(&app).await.len(), 2);
+    assert_eq!(sessions_of(&app, id).await, 1);
+}
+
+/// A reset or a deactivation that lands while the password is being checked.
+/// The login purges expired sessions between the check and the new session, so
+/// a trigger on that delete makes the change at exactly that moment.
+#[tokio::test]
+async fn login_in_flight_does_not_survive_a_change() {
+    for change in [
+        "UPDATE users SET password_hash = 'changed' WHERE username = 'budi'",
+        "UPDATE users SET active = 0 WHERE username = 'budi'",
+    ] {
+        let app = TestApp::new().await;
+        let id = app.create_user("budi", PASSWORD, &["ustadz"]).await;
+        sqlx::query(
+            "INSERT INTO sessions(token_hash, user_id, created_at, last_seen_at) \
+             VALUES ('expired', ?, '2000-01-01T00:00:00Z', '2000-01-01T00:00:00Z')",
+        )
+        .bind(id)
+        .execute(&app.state.pool)
+        .await
+        .unwrap();
+        let trigger = format!(
+            "CREATE TRIGGER in_flight AFTER DELETE ON sessions \
+             WHEN old.token_hash = 'expired' BEGIN {change}; END"
+        );
+        sqlx::query(sqlx::AssertSqlSafe(trigger))
+            .execute(&app.state.pool)
+            .await
+            .unwrap();
+
+        let res = app.login("budi", PASSWORD).await;
+
+        assert_eq!(res.status, StatusCode::OK, "{change}");
+        assert!(res.body.contains(WRONG_CREDENTIALS), "{change}");
+        assert!(!res.headers.contains_key(header::SET_COOKIE), "{change}");
+        assert_eq!(sessions_of(&app, id).await, 0, "{change}");
+        assert_eq!(
+            count(
+                &app,
+                "SELECT COUNT(*) FROM login_attempts WHERE success = 1"
+            )
+            .await,
+            0,
+            "{change}"
+        );
+    }
 }

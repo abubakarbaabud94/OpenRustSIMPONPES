@@ -169,6 +169,31 @@ async fn setup_validates() {
 }
 
 #[tokio::test]
+async fn setup_applies_the_username_rule() {
+    const BAD_USERNAME: &str = "Username hanya boleh huruf kecil, angka, titik, garis bawah, \
+                                atau tanda hubung (3–32 karakter)";
+    let app = fresh_on_server_pc().await;
+    let too_long = "a".repeat(33);
+    for bad in ["ab", "admin pondok", "admin@pondok", "admín", &too_long] {
+        let fields = fields_with(&[("username", bad)]);
+        let res = app.post_multipart("/setup", &fields, None).await;
+        assert!(res.body.contains(BAD_USERNAME), "{bad:?}: {}", res.body);
+    }
+    assert_nothing_created(&app).await;
+
+    let fields = fields_with(&[("username", " Admin.Pondok ")]);
+    assert_redirects(&app.post_multipart("/setup", &fields, None).await, "/");
+    assert_eq!(
+        count(
+            &app,
+            "SELECT COUNT(*) FROM users WHERE username = 'admin.pondok' COLLATE BINARY"
+        )
+        .await,
+        1
+    );
+}
+
+#[tokio::test]
 async fn setup_saves_logo() {
     let cases = [
         ("Lambang.PNG", PNG, "logo.png"),

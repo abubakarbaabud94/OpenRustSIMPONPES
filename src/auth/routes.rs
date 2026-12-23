@@ -85,8 +85,8 @@ pub async fn login(
             .await?;
 
     let password = form.password;
-    let user_id = tokio::task::spawn_blocking(move || match found {
-        Some((id, hash)) => password::verify(&password, &hash).then_some(id),
+    let verified = tokio::task::spawn_blocking(move || match found {
+        Some((id, hash)) => password::verify(&password, &hash).then_some((id, hash)),
         None => {
             password::verify(&password, &DUMMY_HASH);
             None
@@ -95,28 +95,45 @@ pub async fn login(
     .await
     .map_err(anyhow::Error::from)?;
 
-    rate_limit::record(&state.pool, username, &ip, user_id.is_some()).await?;
-    let Some(user_id) = user_id else {
-        return render(LoginPage {
+    let response = match verified {
+        Some((user_id, hash)) => {
+            session::purge_expired(&state.pool).await?;
+            // `None` if the account changed while the password was checked.
+            start_session(&state.pool, user_id, &hash).await?
+        }
+        None => None,
+    };
+
+    rate_limit::record(&state.pool, username, &ip, response.is_some()).await?;
+    match response {
+        Some(response) => Ok(response),
+        None => render(LoginPage {
             user: None,
             username,
             error: Some(WRONG_CREDENTIALS),
-        });
-    };
-    session::purge_expired(&state.pool).await?;
-    start_session(&state.pool, user_id).await
+        }),
+    }
 }
 
 /// Logs the user in: a new session, its cookie and a redirect to the home page.
-pub async fn start_session(pool: &SqlitePool, user_id: i64) -> Result<Response, AppError> {
-    let token = session::create(pool, user_id).await?;
+/// `None` if the account no longer matches, see [`session::create`].
+pub async fn start_session(
+    pool: &SqlitePool,
+    user_id: i64,
+    password_hash: &str,
+) -> Result<Option<Response>, AppError> {
+    let Some(token) = session::create(pool, user_id, password_hash).await? else {
+        return Ok(None);
+    };
     // No `Secure`: the LAN is served over plain HTTP.
     // Max-Age keeps the session across browser restarts; the server still
     // enforces both of its own limits.
     let max_age = session::ABSOLUTE_LIMIT.whole_seconds();
     let cookie =
         format!("{SESSION_COOKIE}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={max_age}");
-    Ok(([(header::SET_COOKIE, cookie)], Redirect::to("/")).into_response())
+    Ok(Some(
+        ([(header::SET_COOKIE, cookie)], Redirect::to("/")).into_response(),
+    ))
 }
 
 pub async fn logout(

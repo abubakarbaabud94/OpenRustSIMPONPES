@@ -6,7 +6,7 @@ use axum::extract::{Path, State};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use serde::Deserialize;
 
-use super::{ChangeError, User};
+use super::{BAD_USERNAME, ChangeError, User};
 use crate::app::AppState;
 use crate::auth::{self, CurrentUser, Role, password};
 use crate::error::AppError;
@@ -14,11 +14,10 @@ use crate::users;
 
 const MIN_PASSWORD_CHARS: usize = 8;
 const SHORT_PASSWORD: &str = "Password minimal 8 karakter";
-const BAD_USERNAME: &str = "Username hanya boleh huruf kecil, angka, titik, garis bawah, \
-                            atau tanda hubung (3–32 karakter)";
 const NAME_REQUIRED: &str = "Nama lengkap wajib diisi";
 const USERNAME_TAKEN: &str = "Username sudah dipakai";
 const LAST_ADMIN: &str = "Minimal harus ada satu admin aktif";
+const ROLE_REQUIRED: &str = "Pilih minimal satu peran";
 
 #[derive(Template)]
 #[template(path = "users/list.html")]
@@ -171,6 +170,9 @@ pub async fn create(
     if fields.password.chars().count() < MIN_PASSWORD_CHARS {
         return show(&fields, SHORT_PASSWORD);
     }
+    if fields.roles().is_empty() {
+        return show(&fields, ROLE_REQUIRED);
+    }
     let password_hash = hash(std::mem::take(&mut fields.password)).await?;
     let created = users::create(
         &state.pool,
@@ -214,6 +216,9 @@ pub async fn update(
         return refused(&state, &user, id, NAME_REQUIRED).await;
     }
     let roles = fields.roles();
+    if roles.is_empty() {
+        return refused(&state, &user, id, ROLE_REQUIRED).await;
+    }
     match users::update(&state.pool, user.id, id, full_name, &roles).await {
         // Who gave up their own admin role may no longer see the list.
         Ok(()) if id == user.id && !roles.contains(&Role::Admin) => {
@@ -249,6 +254,18 @@ pub async fn deactivate(
     auth::require(&user, &[Role::Admin])?;
     // Deactivating oneself ends the session, so the list redirects to the login.
     match users::deactivate(&state.pool, user.id, id).await {
+        Ok(()) => Ok(Redirect::to("/pengguna").into_response()),
+        Err(error) => refused(&state, &user, id, message(error)?).await,
+    }
+}
+
+pub async fn activate(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<i64>,
+) -> Result<Response, AppError> {
+    auth::require(&user, &[Role::Admin])?;
+    match users::activate(&state.pool, user.id, id).await {
         Ok(()) => Ok(Redirect::to("/pengguna").into_response()),
         Err(error) => refused(&state, &user, id, message(error)?).await,
     }

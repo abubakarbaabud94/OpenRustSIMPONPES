@@ -43,11 +43,17 @@
 <h2>Nonaktifkan</h2>
 <details>
   <summary>Nonaktifkan pengguna ini</summary>
-  <p>Pengguna tidak bisa masuk lagi dan keluar dari semua perangkat.</p>
+  <p>Pengguna tidak bisa masuk dan keluar dari semua perangkat. Bisa diaktifkan kembali kapan saja.</p>
   <form method="post" action="/pengguna/{{ target.id }}/nonaktifkan" class="stack">
     <button type="submit" class="danger">Ya, nonaktifkan</button>
   </form>
 </details>
+{% else %}
+<h2>Aktifkan kembali</h2>
+<p>Pengguna ini nonaktif. Setelah diaktifkan, ia bisa masuk lagi.</p>
+<form method="post" action="/pengguna/{{ target.id }}/aktifkan" class="stack">
+  <button type="submit">Aktifkan kembali</button>
+</form>
 {% endif %}
 {% endif %}
 {% endblock %}

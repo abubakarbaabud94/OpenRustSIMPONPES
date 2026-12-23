@@ -25,20 +25,31 @@ struct SessionRow {
     last_seen_at: String,
 }
 
-/// Starts a session and returns the token to put in the cookie.
-pub async fn create(pool: &SqlitePool, user_id: i64) -> anyhow::Result<String> {
+/// Starts a session and returns the token to put in the cookie, or `None` if the
+/// user is no longer active or `password_hash` is no longer theirs.
+///
+/// Checked in the insert itself: a password reset or deactivation that happens
+/// while a login is verifying the password must not be outlived by its session.
+pub async fn create(
+    pool: &SqlitePool,
+    user_id: i64,
+    password_hash: &str,
+) -> anyhow::Result<Option<String>> {
     let token = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>());
     let now = db::timestamp(OffsetDateTime::now_utc())?;
-    sqlx::query(
-        "INSERT INTO sessions(token_hash, user_id, created_at, last_seen_at) VALUES (?, ?, ?, ?)",
+    let inserted = sqlx::query(
+        "INSERT INTO sessions(token_hash, user_id, created_at, last_seen_at) \
+         SELECT ?1, id, ?3, ?4 FROM users WHERE id = ?2 AND active = 1 AND password_hash = ?5",
     )
     .bind(token_hash(&token))
     .bind(user_id)
     .bind(&now)
     .bind(&now)
+    .bind(password_hash)
     .execute(pool)
-    .await?;
-    Ok(token)
+    .await?
+    .rows_affected();
+    Ok((inserted > 0).then_some(token))
 }
 
 /// The user owning a session that is still valid. Expired sessions are deleted.

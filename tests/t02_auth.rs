@@ -106,7 +106,7 @@ async fn login_success_sets_cookie() {
 async fn session_token_stored_only_as_hash() {
     let app = TestApp::new().await;
     let id = app.create_user("budi", PASSWORD, &["admin"]).await;
-    let token = session::create(&app.state.pool, id).await.unwrap();
+    let token = app.session_for(id).await;
     // 32 bytes in unpadded base64url.
     assert_eq!(token.len(), 43);
     let stored: String = sqlx::query_scalar("SELECT token_hash FROM sessions")
@@ -203,7 +203,7 @@ async fn login_purges_expired_sessions_of_all_users() {
     let other = app.create_user("siti", PASSWORD, &["ustadz"]).await;
     app.create_user("budi", PASSWORD, &["admin"]).await;
     for column in ["last_seen_at", "created_at"] {
-        session::create(&app.state.pool, other).await.unwrap();
+        app.session_for(other).await;
         let age = if column == "created_at" {
             "-31 days"
         } else {

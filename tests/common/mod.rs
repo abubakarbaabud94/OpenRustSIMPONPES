@@ -10,7 +10,7 @@ use axum::body::{Body, to_bytes};
 use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use openrustsimponpes::app::{AppState, build_router};
-use openrustsimponpes::auth::password;
+use openrustsimponpes::auth::{password, session};
 use openrustsimponpes::config::{self, DataDir};
 use openrustsimponpes::db;
 use openrustsimponpes::setup::code::SetupCode;
@@ -155,6 +155,19 @@ impl TestApp {
     /// Replaces the cookie jar and returns the old one, to act as several users.
     pub fn swap_cookies(&self, jar: BTreeMap<String, String>) -> BTreeMap<String, String> {
         std::mem::replace(&mut self.cookies.lock().unwrap(), jar)
+    }
+
+    /// Starts a session without going through `/login`; returns its token.
+    pub async fn session_for(&self, user_id: i64) -> String {
+        let hash: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = ?")
+            .bind(user_id)
+            .fetch_one(&self.state.pool)
+            .await
+            .expect("password hash");
+        session::create(&self.state.pool, user_id, &hash)
+            .await
+            .expect("session")
+            .expect("active user")
     }
 
     /// Logs in through `/login`; the session cookie stays in the jar.

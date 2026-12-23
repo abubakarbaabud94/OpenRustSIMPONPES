@@ -13,6 +13,10 @@ use crate::{audit, db};
 
 const ENTITY: &str = "user";
 
+/// Shown when [`valid_username`] refuses a name.
+pub const BAD_USERNAME: &str = "Username hanya boleh huruf kecil, angka, titik, garis bawah, \
+                                atau tanda hubung (3–32 karakter)";
+
 pub struct User {
     pub id: i64,
     pub username: String,
@@ -245,6 +249,25 @@ pub async fn deactivate(pool: &SqlitePool, actor: i64, id: i64) -> Result<(), Ch
             detail,
         )
         .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Lets a deactivated user log in again. Their old sessions stay gone.
+pub async fn activate(pool: &SqlitePool, actor: i64, id: i64) -> Result<(), ChangeError> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let username = username_of(&mut tx, id).await?;
+    let changed = sqlx::query("UPDATE users SET active = 1 WHERE id = ? AND active = 0")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    // Nothing to do when the form is sent twice.
+    if changed > 0 {
+        delete_sessions(&mut tx, id).await?;
+        let detail = json!({ "username": username, "active": true });
+        audit::log(&mut *tx, Some(actor), "update", ENTITY, Some(id), detail).await?;
     }
     tx.commit().await?;
     Ok(())

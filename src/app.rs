@@ -54,6 +54,7 @@ pub fn build_router(state: AppState) -> Router {
             post(user_routes::reset_password),
         )
         .route("/pengguna/{id}/nonaktifkan", post(user_routes::deactivate))
+        .route("/pengguna/{id}/aktifkan", post(user_routes::activate))
         .route("/health", get(health))
         .route("/static/{*path}", get(assets::serve))
         .fallback(not_found)

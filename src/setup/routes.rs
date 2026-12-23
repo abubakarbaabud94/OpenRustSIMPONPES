@@ -18,6 +18,7 @@ use crate::db;
 use crate::error::AppError;
 use crate::setup;
 use crate::setup::code::Verdict;
+use crate::users;
 
 const MIN_PASSWORD_CHARS: usize = 8;
 const MAX_LOGO_BYTES: usize = 1024 * 1024;
@@ -168,7 +169,8 @@ pub async fn submit(
         .await
         .map_err(anyhow::Error::from)??;
     let user_id = save(&state, &form, logo_extension, &hash).await?;
-    start_session(&state.pool, user_id).await
+    let response = start_session(&state.pool, user_id, &hash).await?;
+    Ok(response.unwrap_or_else(|| Redirect::to("/login").into_response()))
 }
 
 /// Fills `form` field by field, so that it keeps what was read before an error.
@@ -198,6 +200,9 @@ async fn read_form(mut multipart: Multipart, form: &mut SetupForm) -> Result<(),
         // Surrounding spaces are part of a password.
         *target = if name.starts_with("password") {
             value
+        } else if name == "username" {
+            // ASCII only, as for the users added later.
+            value.trim().to_ascii_lowercase()
         } else {
             value.trim().to_owned()
         };
@@ -212,6 +217,9 @@ fn validate(form: &SetupForm) -> Result<Option<&'static str>, &'static str> {
     }
     if form.username.is_empty() {
         return Err("Username wajib diisi");
+    }
+    if !users::valid_username(&form.username) {
+        return Err(users::BAD_USERNAME);
     }
     if form.full_name.is_empty() {
         return Err("Nama lengkap wajib diisi");
