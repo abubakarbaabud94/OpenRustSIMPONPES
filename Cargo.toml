@@ -27,6 +27,7 @@ time = { version = "0.3.55", features = ["formatting", "parsing"] }
 tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread", "net"] }
 toml = "1.2.3"
 webbrowser = "1.2.8"
+zip = { version = "9.1", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 cfb = "0.17"

@@ -2,11 +2,12 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::io::{Cursor, Read, Seek};
+use std::io::Cursor;
 use std::path::Path;
 
-use calamine::{Data, Reader, Xls, XlsError, XlsOptions, Xlsx, XlsxError};
+use calamine::{Data, Reader, Xlsx, XlsxError};
 use sha2::{Digest, Sha256};
+use zip::ZipArchive;
 
 use super::ImportError;
 
@@ -20,11 +21,12 @@ pub const MAX_COLUMNS: usize = 100;
 /// Most text accepted in all cells together: spreadsheets store a repeated
 /// text once, so the file size does not bound it.
 const MAX_TEXT_BYTES: usize = 20 * 1024 * 1024;
-/// Cells calamine may allocate for the sheets of an .xls file: a full table
-/// (`(MAX_ROWS + 1) * MAX_COLUMNS`) and some room for other sheets.
-const MAX_XLS_CELLS: usize = 1_100_000;
-
+/// Limits on an .xlsx, which is a zip: calamine loads some of its parts whole.
+const MAX_UNPACKED_BYTES: u64 = 50 * 1024 * 1024;
+const MAX_COMPRESSION_RATIO: u64 = 100;
 const UTF8_BOM: &[u8] = b"\xef\xbb\xbf";
+/// Start of an OLE compound file, the container of legacy .xls.
+const CFB_SIGNATURE: &[u8] = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1";
 
 /// The contents of an imported file. Every row has exactly one cell per header,
 /// cells are trimmed, and rows without any value are left out. Header names may
@@ -61,9 +63,14 @@ pub fn read(bytes: &[u8], filename: &str) -> Result<RawTable, ImportError> {
         .extension()
         .and_then(|extension| extension.to_str())
         .map(str::to_ascii_lowercase);
+    // Legacy Excel is refused outright: calamine loads all of it when the file
+    // is opened, so a small crafted file can exhaust memory.
+    if extension.as_deref() == Some("xls") || bytes.starts_with(CFB_SIGNATURE) {
+        return Err(ImportError::LegacyExcel);
+    }
     match extension.as_deref() {
         Some("csv") => read_csv(bytes),
-        Some("xlsx" | "xls") => read_excel(bytes),
+        Some("xlsx") => read_xlsx(bytes),
         _ => Err(ImportError::Unsupported),
     }
 }
@@ -162,39 +169,32 @@ fn header_line(text: &str) -> (u8, &str) {
     (delimiter, if has_name { &text[start..] } else { "" })
 }
 
-/// Reads the first worksheet. The content, not the extension, tells .xlsx from
-/// .xls; other spreadsheet formats are not accepted.
-fn read_excel(bytes: &[u8]) -> Result<RawTable, ImportError> {
-    if let Ok(workbook) = Xlsx::new(Cursor::new(bytes)) {
-        return read_xlsx(workbook);
+/// Rejects a zip that unpacks to far more than a spreadsheet would, judging by
+/// the sizes it declares. Those can be forged, but reading an entry fails as
+/// soon as it yields more than declared.
+fn check_archive(bytes: &[u8]) -> Result<(), ImportError> {
+    let unreadable = |_| ImportError::Unreadable;
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(unreadable)?;
+    let mut total = 0_u64;
+    for index in 0..archive.len() {
+        let entry = archive.by_index_raw(index).map_err(unreadable)?;
+        total = total.saturating_add(entry.size());
+        let ratio_limit = entry
+            .compressed_size()
+            .saturating_mul(MAX_COMPRESSION_RATIO);
+        if total > MAX_UNPACKED_BYTES || entry.size() > ratio_limit {
+            return Err(ImportError::TooManyCells);
+        }
     }
-    // `Xls` builds a dense grid for every sheet as soon as the file is opened,
-    // so the limit has to be given to it.
-    let mut options = XlsOptions::default();
-    options.max_cells = MAX_XLS_CELLS;
-    let mut workbook =
-        Xls::new_with_options(Cursor::new(bytes), options).map_err(|error| match error {
-            XlsError::CellLimitExceeded { .. } => ImportError::TooManyCells,
-            _ => ImportError::Unreadable,
-        })?;
-    let range = workbook
-        .worksheet_range_at(0)
-        .ok_or(ImportError::NoHeader)?
-        .map_err(|_| ImportError::Unreadable)?;
-    // Within that limit the grid may still be larger than a table may be.
-    if let Some((row, column)) = range.end() {
-        check_position(row, column)?;
-    }
-    table(
-        range
-            .rows()
-            .map(|row| Ok(row.iter().map(cell_text).collect())),
-    )
+    Ok(())
 }
 
-/// Walks the cells one by one: calamine's own `worksheet_range` allocates the
-/// whole rectangle between the outermost cells, however far apart they are.
-fn read_xlsx<R: Read + Seek>(mut workbook: Xlsx<R>) -> Result<RawTable, ImportError> {
+/// Reads the first worksheet, walking the cells one by one: calamine's own
+/// `worksheet_range` allocates the whole rectangle between the outermost cells,
+/// however far apart they are.
+fn read_xlsx(bytes: &[u8]) -> Result<RawTable, ImportError> {
+    check_archive(bytes)?;
+    let mut workbook = Xlsx::new(Cursor::new(bytes)).map_err(|_| ImportError::Unreadable)?;
     let name = workbook
         .sheet_names()
         .into_iter()

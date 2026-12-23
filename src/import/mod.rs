@@ -9,6 +9,7 @@ use std::fmt;
 pub enum ImportError {
     TooLarge,
     Unsupported,
+    LegacyExcel,
     Unreadable,
     NoHeader,
     TooManyCells,
@@ -19,6 +20,9 @@ impl fmt::Display for ImportError {
         f.write_str(match self {
             Self::TooLarge => "File terlalu besar (maksimal 5 MB)",
             Self::Unsupported => "Format file tidak didukung. Gunakan CSV atau Excel (.xlsx)",
+            Self::LegacyExcel => {
+                "File Excel lama (.xls) tidak didukung. Simpan ulang sebagai .xlsx lalu unggah lagi."
+            }
             Self::Unreadable => {
                 "File tidak bisa dibaca. Pastikan formatnya CSV atau Excel (.xlsx)."
             }

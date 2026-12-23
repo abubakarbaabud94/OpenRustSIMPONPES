@@ -138,10 +138,32 @@ fn xlsx_date_cell_to_iso() {
     assert_eq!(table.rows[1][2], "2011-12-31");
 }
 
+const LEGACY_EXCEL: &str =
+    "File Excel lama (.xls) tidak didukung. Simpan ulang sebagai .xlsx lalu unggah lagi.";
+
+/// The first bytes of an OLE compound file, the container of .xls.
+const CFB_SIGNATURE: &[u8] = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1";
+
+fn assert_legacy_excel(bytes: &[u8], name: &str) {
+    let error = parse::read(bytes, name).unwrap_err();
+    assert!(
+        matches!(error, ImportError::LegacyExcel),
+        "{name}: {error:?}"
+    );
+    assert_eq!(error.to_string(), LEGACY_EXCEL);
+}
+
 #[test]
-fn xls_extension_is_read_like_xlsx() {
-    let table = parse::read(&fixture("santri.xlsx"), "DATA SANTRI.XLS").unwrap();
-    assert_eq!(table.rows.len(), 3);
+fn xls_extension_is_not_accepted() {
+    assert_legacy_excel(&fixture("santri.xlsx"), "DATA SANTRI.XLS");
+    assert_legacy_excel(b"bukan excel", "data.xls");
+}
+
+#[test]
+fn xls_content_is_not_accepted_under_any_name() {
+    for name in ["data.xlsx", "data.csv", "data.pdf", "data"] {
+        assert_legacy_excel(CFB_SIGNATURE, name);
+    }
 }
 
 #[test]
@@ -225,7 +247,6 @@ fn unsupported_extension() {
 fn unreadable_file() {
     for (bytes, name) in [
         (&b"bukan excel"[..], "data.xlsx"),
-        (&b"bukan excel"[..], "data.xls"),
         (&b"PK\x03\x04\x00\x00\x00\x00"[..], "data.csv"),
     ] {
         let error = parse::read(bytes, name).unwrap_err();
@@ -430,41 +451,26 @@ fn xls(cells: &[Vec<u8>]) -> Vec<u8> {
 }
 
 #[test]
-fn xls_file_is_read() {
-    let bytes = xls(&[
-        xls_label(0, 0, "nis"),
-        xls_label(0, 1, "nama"),
-        xls_number(1, 0, 2_024_000_123.0),
-        xls_label(1, 1, " Ahmad "),
-    ]);
-
-    let table = parse::read(&bytes, "data.xls").unwrap();
-    assert_eq!(table.headers, ["nis", "nama"]);
-    assert_eq!(table.rows, [["2024000123", "Ahmad"]]);
-}
-
-#[test]
-fn xls_limits() {
+fn crafted_xls_files_are_not_opened() {
     let header = xls_label(0, 0, "nis");
-    let table = parse::read(
-        &xls(&[header.clone(), xls_number(10_000, 99, 1.0)]),
-        "data.xls",
-    )
-    .unwrap();
-    assert_eq!(table.rows.len(), 1);
-
-    // The last one spans 98 million cells: refused while the file is opened.
-    for (row, column) in [(10_001, 0), (0, 100), (65_535, 1_500)] {
-        let bytes = xls(&[header.clone(), xls_number(row, column, 1.0)]);
-        assert!(bytes.len() < 10_000);
-        assert_too_many_cells(&bytes, "data.xls");
+    // The second one spans 98 million cells, which calamine would allocate.
+    for far in [xls_number(1, 0, 1.0), xls_number(65_535, 1_500, 1.0)] {
+        let bytes = xls(&[header.clone(), far]);
+        assert_legacy_excel(&bytes, "data.xls");
+        assert_legacy_excel(&bytes, "data.xlsx");
     }
 }
 
 #[test]
 fn xlsx_text_limit() {
     // Excel stores a repeated text once, so a tiny file can hold a lot of it.
-    let text = "a".repeat(32_767);
+    let mut seed = 1_u32;
+    let text: String = (0..32_767)
+        .map(|_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            char::from(b'0' + (seed >> 26) as u8)
+        })
+        .collect();
     let repeated = |rows: u32| {
         let mut book = Workbook::new();
         let sheet = book.add_worksheet();
@@ -478,4 +484,88 @@ fn xlsx_text_limit() {
     // 600 cells are just under 20 MB of text, 700 are over.
     assert!(parse::read(&repeated(6), "data.xlsx").is_ok());
     assert_too_many_cells(&repeated(7), "data.xlsx");
+}
+
+/// A deflated zip with one entry per given content.
+fn zip_of(entries: &[&[u8]]) -> Vec<u8> {
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (index, content) in entries.iter().enumerate() {
+        writer.start_file(format!("{index}.xml"), options).unwrap();
+        writer.write_all(content).unwrap();
+    }
+    writer.finish().unwrap().into_inner()
+}
+
+#[test]
+fn xlsx_highly_compressed_entry_rejected() {
+    let bytes = zip_of(&[b"<sheet/>", &vec![b' '; 1_000_000]]);
+    assert_too_many_cells(&bytes, "data.xlsx");
+}
+
+#[test]
+fn xlsx_unpacked_size_limit() {
+    // Compresses about 25:1, within the ratio limit.
+    let content: Vec<u8> = (0..130_000)
+        .flat_map(|line| format!("{}{line:08}", "x".repeat(200)).into_bytes())
+        .collect();
+    let half = content.len() / 2;
+    assert!(content.len() > 25 * 1024 * 1024 && content.len() < 50 * 1024 * 1024);
+
+    let under = zip_of(&[&content]);
+    // Not a workbook, but it gets past the size check.
+    assert!(matches!(
+        parse::read(&under, "data.xlsx"),
+        Err(ImportError::Unreadable)
+    ));
+    let over = zip_of(&[&content, &content[..half], &content[..half]]);
+    assert!(over.len() < LIMIT);
+    assert_too_many_cells(&over, "data.xlsx");
+}
+
+#[test]
+fn xlsx_understated_entry_size_is_not_read_past() {
+    let mut book = Workbook::new();
+    let sheet = book.add_worksheet();
+    sheet.write(0, 0, "nis").unwrap();
+    sheet.write(1, 0, "1".repeat(10_000)).unwrap();
+    let mut bytes = book.save_to_buffer().unwrap();
+    let size = zip::ZipArchive::new(std::io::Cursor::new(&bytes))
+        .unwrap()
+        .by_name("xl/sharedStrings.xml")
+        .unwrap()
+        .size() as u32;
+    // Declare 100 bytes in both the local and the central header.
+    let mut patched = 0;
+    for at in 0..bytes.len() - 4 {
+        if bytes[at..at + 4] == size.to_le_bytes() {
+            bytes[at..at + 4].copy_from_slice(&100_u32.to_le_bytes());
+            patched += 1;
+        }
+    }
+    assert_eq!(patched, 2);
+
+    let error = parse::read(&bytes, "data.xlsx").unwrap_err();
+    assert!(matches!(error, ImportError::Unreadable), "{error:?}");
+}
+
+#[test]
+fn xlsx_full_size_santri_list_accepted() {
+    // Repetitive data, as a real list is, must not look like a bomb.
+    let mut book = Workbook::new();
+    let sheet = book.add_worksheet();
+    let bold = Format::new().set_bold();
+    for row in 0..=10_000 {
+        for column in 0..12 {
+            sheet.write(row, column, "Bandung").unwrap();
+        }
+        for column in 12..20 {
+            sheet.write_blank(row, column, &bold).unwrap();
+        }
+    }
+    let bytes = book.save_to_buffer().unwrap();
+
+    let table = parse::read(&bytes, "data.xlsx").unwrap();
+    assert_eq!(table.rows.len(), 10_000);
 }
