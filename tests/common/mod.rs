@@ -1,0 +1,113 @@
+//! Shared test harness: a real router on top of a fresh, temporary data folder.
+#![allow(dead_code)]
+
+use std::collections::BTreeMap;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::{Arc, Mutex};
+
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::extract::ConnectInfo;
+use axum::http::{HeaderMap, Request, StatusCode, header};
+use openrustsimponpes::app::{AppState, build_router};
+use openrustsimponpes::config::{self, DataDir};
+use openrustsimponpes::db;
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+pub struct TestResponse {
+    pub status: StatusCode,
+    pub headers: HeaderMap,
+    pub body: String,
+}
+
+pub struct TestApp {
+    pub state: AppState,
+    /// Client address reported to the app; change it to simulate another device.
+    pub ip: IpAddr,
+    router: Router,
+    cookies: Mutex<BTreeMap<String, String>>,
+    // Held so the folder is removed only when the app is dropped.
+    _tmp: TempDir,
+}
+
+impl TestApp {
+    pub async fn new() -> Self {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let data_dir = DataDir::new(tmp.path().join("data"));
+        data_dir.ensure().expect("data dir");
+        config::load_or_create(&data_dir).expect("config");
+        let pool = db::connect(&data_dir.db_path).await.expect("database");
+        let state = AppState {
+            pool,
+            data_dir: Arc::new(data_dir),
+        };
+        Self {
+            router: build_router(state.clone()),
+            state,
+            ip: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)),
+            cookies: Mutex::new(BTreeMap::new()),
+            _tmp: tmp,
+        }
+    }
+
+    pub async fn get(&self, path: &str) -> TestResponse {
+        let req = Request::get(path).body(Body::empty()).expect("request");
+        self.send(req).await
+    }
+
+    pub async fn post_form(&self, path: &str, fields: &[(&str, &str)]) -> TestResponse {
+        let req = Request::post(path)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(
+                serde_urlencoded::to_string(fields).expect("form"),
+            ))
+            .expect("request");
+        self.send(req).await
+    }
+
+    /// Sends any request, adding the client address and the stored cookies.
+    pub async fn send(&self, mut req: Request<Body>) -> TestResponse {
+        req.extensions_mut()
+            .insert(ConnectInfo(SocketAddr::new(self.ip, 50000)));
+        let cookie = self
+            .cookies
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        if !cookie.is_empty() {
+            req.headers_mut()
+                .insert(header::COOKIE, cookie.parse().expect("cookie header"));
+        }
+
+        let res = self.router.clone().oneshot(req).await.expect("response");
+        let status = res.status();
+        let headers = res.headers().clone();
+        self.store_cookies(&headers);
+        let bytes = to_bytes(res.into_body(), usize::MAX).await.expect("body");
+        TestResponse {
+            status,
+            headers,
+            body: String::from_utf8_lossy(&bytes).into_owned(),
+        }
+    }
+
+    fn store_cookies(&self, headers: &HeaderMap) {
+        let mut jar = self.cookies.lock().unwrap();
+        for value in headers.get_all(header::SET_COOKIE) {
+            let value = value.to_str().expect("set-cookie");
+            let mut parts = value.split(';').map(str::trim);
+            let Some((name, val)) = parts.next().and_then(|p| p.split_once('=')) else {
+                continue;
+            };
+            if val.is_empty() || parts.any(|p| p.eq_ignore_ascii_case("max-age=0")) {
+                jar.remove(name);
+            } else {
+                jar.insert(name.to_owned(), val.to_owned());
+            }
+        }
+    }
+}
