@@ -1,19 +1,21 @@
 //! Login, logout and the home page.
 
+use std::net::SocketAddr;
 use std::sync::LazyLock;
 
 use askama::Template;
-use axum::Form;
-use axum::extract::State;
+use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, header};
 use axum::response::{Html, IntoResponse, Redirect, Response};
+use axum::{Extension, Form};
 use serde::Deserialize;
 
-use super::{CurrentUser, Role, SESSION_COOKIE, password, session, session_token};
+use super::{CurrentUser, Role, SESSION_COOKIE, password, rate_limit, session, session_token};
 use crate::app::AppState;
 use crate::error::AppError;
 
 const WRONG_CREDENTIALS: &str = "Username atau password salah";
+const TOO_MANY_ATTEMPTS: &str = "Terlalu banyak percobaan. Coba lagi dalam 15 menit.";
 
 /// Verified against when the username is unknown, so that the response time
 /// does not reveal which usernames exist.
@@ -54,9 +56,19 @@ pub async fn login_page() -> Result<Response, AppError> {
 
 pub async fn login(
     State(state): State<AppState>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
     Form(form): Form<LoginForm>,
 ) -> Result<Response, AppError> {
     let username = form.username.trim();
+    let ip = rate_limit::client_ip(peer.map(|Extension(ConnectInfo(addr))| addr), &headers);
+    // Before the password check, which is expensive.
+    if !rate_limit::check(&state.pool, username, &ip).await? {
+        return render(LoginPage {
+            username,
+            error: Some(TOO_MANY_ATTEMPTS),
+        });
+    }
     let found: Option<(i64, String)> =
         sqlx::query_as("SELECT id, password_hash FROM users WHERE username = ? AND active = 1")
             .bind(username)
@@ -74,15 +86,21 @@ pub async fn login(
     .await
     .map_err(anyhow::Error::from)?;
 
+    rate_limit::record(&state.pool, username, &ip, user_id.is_some()).await?;
     let Some(user_id) = user_id else {
         return render(LoginPage {
             username,
             error: Some(WRONG_CREDENTIALS),
         });
     };
+    session::purge_expired(&state.pool).await?;
     let token = session::create(&state.pool, user_id).await?;
     // No `Secure`: the LAN is served over plain HTTP.
-    let cookie = format!("{SESSION_COOKIE}={token}; HttpOnly; SameSite=Lax; Path=/");
+    // Max-Age keeps the session across browser restarts; the server still
+    // enforces both of its own limits.
+    let max_age = session::ABSOLUTE_LIMIT.whole_seconds();
+    let cookie =
+        format!("{SESSION_COOKIE}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={max_age}");
     Ok(([(header::SET_COOKIE, cookie)], Redirect::to("/")).into_response())
 }
 

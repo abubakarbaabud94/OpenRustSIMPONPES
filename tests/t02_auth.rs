@@ -97,6 +97,7 @@ async fn login_success_sets_cookie() {
     assert!(cookie.contains("HttpOnly"));
     assert!(cookie.contains("SameSite=Lax"));
     assert!(cookie.contains("Path=/"));
+    assert!(cookie.contains("Max-Age=2592000"));
     assert!(!cookie.contains("Secure"));
     assert_eq!(app.get("/").await.status, StatusCode::OK);
 }
@@ -194,6 +195,33 @@ async fn session_expires_after_30_days_absolute() {
     age_session(&app, "created_at", "-31 days").await;
     age_session(&app, "last_seen_at", "+0 seconds").await;
     assert_redirects_to_login(&app.get("/").await);
+}
+
+#[tokio::test]
+async fn login_purges_expired_sessions_of_all_users() {
+    let app = TestApp::new().await;
+    let other = app.create_user("siti", PASSWORD, &["ustadz"]).await;
+    app.create_user("budi", PASSWORD, &["admin"]).await;
+    for column in ["last_seen_at", "created_at"] {
+        session::create(&app.state.pool, other).await.unwrap();
+        let age = if column == "created_at" {
+            "-31 days"
+        } else {
+            "-8 days"
+        };
+        age_session(&app, column, age).await;
+        app.login("budi", PASSWORD).await;
+        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions WHERE user_id = ?")
+            .bind(other)
+            .fetch_one(&app.state.pool)
+            .await
+            .unwrap();
+        assert_eq!(left, 0, "expired by {column}");
+        sqlx::query("DELETE FROM sessions")
+            .execute(&app.state.pool)
+            .await
+            .unwrap();
+    }
 }
 
 #[tokio::test]

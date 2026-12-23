@@ -86,6 +86,18 @@ pub async fn lookup(pool: &SqlitePool, token: &str) -> anyhow::Result<Option<Cur
     }))
 }
 
+/// Deletes the expired sessions of all users.
+pub async fn purge_expired(pool: &SqlitePool) -> anyhow::Result<()> {
+    let now = OffsetDateTime::now_utc();
+    // Stored timestamps share one format, so they compare as text.
+    sqlx::query("DELETE FROM sessions WHERE last_seen_at <= ? OR created_at <= ?")
+        .bind(db::timestamp(now - IDLE_LIMIT)?)
+        .bind(db::timestamp(now - ABSOLUTE_LIMIT)?)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 /// Ends a session. Unknown tokens are ignored.
 pub async fn destroy(pool: &SqlitePool, token: &str) -> anyhow::Result<()> {
     sqlx::query("DELETE FROM sessions WHERE token_hash = ?")
