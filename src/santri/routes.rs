@@ -14,6 +14,7 @@ use crate::app::AppState;
 use crate::auth::{self, CurrentUser, Role};
 use crate::error::AppError;
 use crate::finance::{self, FinanceSection};
+use crate::hafalan::rekap;
 use crate::{db, master, santri, wali};
 
 pub(crate) const NIS_REQUIRED: &str = "NIS wajib diisi";
@@ -100,6 +101,8 @@ struct DetailPage<'a> {
     can_edit: bool,
     /// `None` for those who may not see anything about money.
     finance: Option<FinanceSection>,
+    /// The hafalan total; `None` for those who may not see this santri's.
+    hafalan: Option<String>,
 }
 
 /// Asks for a notice about one of the guardians, after adding them.
@@ -364,6 +367,11 @@ async fn detail(
     } else {
         None
     };
+    let hafalan = if santri::visible_for_hafalan(&state.pool, &user, id).await? {
+        Some(rekap::total(&state.pool, id).await?.label())
+    } else {
+        None
+    };
     render(DetailPage {
         user: Some(&user),
         santri: &santri,
@@ -371,6 +379,7 @@ async fn detail(
         notice,
         can_edit: user.has(Role::Admin),
         finance,
+        hafalan,
     })
 }
 

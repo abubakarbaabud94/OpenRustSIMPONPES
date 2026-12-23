@@ -1,5 +1,6 @@
 //! Hafalan (tahfidz): setoran and their settings.
 
+pub mod rekap;
 pub mod routes;
 pub mod setoran;
 pub mod settings;

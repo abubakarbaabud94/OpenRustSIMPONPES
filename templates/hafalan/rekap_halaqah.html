@@ -1,0 +1,40 @@
+{% extends "layout.html" %}
+{% block title %}Santri belum setor - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Santri belum setor</h1>
+<p><a href="/hafalan">Daftar santri</a></p>
+{% if let Some(error) = error %}
+<p class="error" role="alert">{{ error }}</p>
+{% endif %}
+<form method="get" action="/hafalan/halaqah" class="stack">
+  {% if !halaqahs.is_empty() %}
+  <label>Halaqah
+    <select name="id">
+      <option value="">{% if admin %}Semua halaqah{% else %}Halaqah saya{% endif %}</option>
+      {% for (id, name) in halaqahs %}
+      <option value="{{ id }}"{% if picked.unwrap_or(0) == *id %} selected{% endif %}>{{ name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  {% endif %}
+  <label>Belum setor dalam berapa hari
+    <input type="number" name="hari" min="1" max="60" value="{{ days }}">
+  </label>
+  <button type="submit">Tampilkan</button>
+</form>
+<p class="muted">{{ lines.len() }} santri belum setor sejak {{ since }}.</p>
+<ul class="items">
+  {% for line in lines %}
+  <li class="row">
+    <div>
+      <strong><a href="/hafalan/santri/{{ line.row.santri_id }}">{{ line.row.full_name }}</a></strong>
+      <div class="muted">NIS {{ line.row.nis }} · {{ line.row.halaqah.as_deref().unwrap_or("Tanpa halaqah") }}</div>
+      <div class="muted">{% if let Some(last) = line.last.as_deref() %}terakhir {{ last }}{% else %}belum pernah setor{% endif %}</div>
+    </div>
+    {% if ready %}
+    <a class="button" href="/hafalan/santri/{{ line.row.santri_id }}/setor">Setor</a>
+    {% endif %}
+  </li>
+  {% endfor %}
+</ul>
+{% endblock %}

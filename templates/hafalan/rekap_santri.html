@@ -1,0 +1,45 @@
+{% extends "layout.html" %}
+{% block title %}Rekap hafalan {{ santri.full_name }} - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Rekap hafalan: {{ santri.full_name }}</h1>
+<p><a href="/santri/{{ santri.id }}">Data santri</a> · <a href="/hafalan">Daftar santri</a></p>
+<p><strong>{{ total.label() }}</strong></p>
+<p>Juz selesai: {% if completed.is_empty() %}belum ada{% else %}{{ completed }}{% endif %}</p>
+{% if ready %}
+<p><a class="button" href="/hafalan/santri/{{ santri.id }}/setor">Setor</a></p>
+{% endif %}
+<h2>Setoran 12 minggu terakhir</h2>
+<p class="muted">Jumlah setoran per minggu; tanggal di bawah batang adalah hari Senin.</p>
+<svg class="chart" viewBox="0 0 360 160" aria-hidden="true">
+  {% for bar in bars %}
+  <rect x="{{ bar.x }}" y="{{ bar.y }}" width="22" height="{{ bar.height }}"/>
+  <text x="{{ bar.middle }}" y="{{ bar.count_y }}">{{ bar.count }}</text>
+  <text x="{{ bar.middle }}" y="155">{{ bar.label }}</text>
+  {% endfor %}
+</svg>
+<table class="sr-only">
+  <caption>Jumlah setoran per minggu</caption>
+  <thead><tr><th scope="col">Minggu mulai</th><th scope="col">Jumlah setoran</th></tr></thead>
+  <tbody>
+    {% for bar in bars %}
+    <tr><th scope="row">{{ bar.date }}</th><td>{{ bar.count }}</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+<h2>Riwayat</h2>
+<ul class="items">
+  {% for entry in entries %}
+  <li>
+    <a href="/hafalan/setoran/{{ entry.setoran.id }}">{{ entry.date }}</a> · {{ entry.setoran.type_name }}
+    <div>{% if entry.setoran.cancelled %}<s>{{ entry.range }}</s>{% else %}{{ entry.range }}{% endif %}</div>
+    <div class="muted">Nilai {{ entry.setoran.grade_name }} · {{ entry.setoran.ustadz_name }} · {% if entry.setoran.cancelled %}<span class="error">dibatalkan</span>{% else %}sah{% endif %}</div>
+  </li>
+  {% else %}
+  <li class="muted">Belum ada setoran.</li>
+  {% endfor %}
+</ul>
+<p class="pager">
+  {% if let Some(page) = previous %}<a href="/hafalan/santri/{{ santri.id }}?page={{ page }}">Sebelumnya</a>{% endif %}
+  {% if let Some(page) = next %}<a href="/hafalan/santri/{{ santri.id }}?page={{ page }}">Berikutnya</a>{% endif %}
+</p>
+{% endblock %}

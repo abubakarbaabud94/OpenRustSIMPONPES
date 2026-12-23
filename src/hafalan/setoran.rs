@@ -205,7 +205,7 @@ pub async fn cancel(
 
 /// The four ayah columns of a row.
 #[derive(sqlx::FromRow)]
-struct Span {
+pub(super) struct Span {
     start_surah: i64,
     start_ayah: i64,
     end_surah: i64,
@@ -215,7 +215,7 @@ struct Span {
 impl Span {
     /// The range of setoran `id`; `None`, and a line in the log, if the stored
     /// ayat are not one.
-    fn range(&self, id: i64) -> Option<Range> {
+    pub(super) fn range(&self, id: i64) -> Option<Range> {
         let ayah = |surah: i64, ayah: i64| {
             Some(Ayah {
                 surah: surah.try_into().ok()?,

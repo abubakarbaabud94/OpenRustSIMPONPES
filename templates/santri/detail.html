@@ -52,6 +52,13 @@
     {% endfor %}
   </ul>
 </section>
+{% if let Some(total) = hafalan %}
+<section id="hafalan">
+  <h2>Hafalan</h2>
+  <p>{{ total }}</p>
+  <p><a href="/hafalan/santri/{{ santri.id }}">Rekap hafalan</a></p>
+</section>
+{% endif %}
 {% if let Some(finance) = finance %}
 <section id="keuangan">
   <h2>Keuangan</h2>

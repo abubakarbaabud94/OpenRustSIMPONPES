@@ -1,5 +1,5 @@
-//! The pages under `/hafalan`: the list of santri and recording setoran for
-//! admins and ustadz, the settings pages for admins only.
+//! The pages under `/hafalan`: the list of santri, recording setoran and the
+//! recaps for admins and ustadz, the settings pages for admins only.
 
 use askama::Template;
 use axum::extract::{Path, Query, State};
@@ -8,9 +8,10 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Form, Router};
 use serde::Deserialize;
-use time::Date;
 use time::format_description::well_known::Iso8601;
+use time::{Date, Duration};
 
+use super::rekap::{self, IdleRow, Total};
 use super::require_hafalan;
 use super::setoran::{self, NewSetoran, Setoran, SetoranError};
 use super::settings::{self, Grade, Preset, SetoranType, SettingsError};
@@ -31,10 +32,17 @@ const BAD_DATE: &str = "Tanggal setoran tidak valid";
 const MAX_LISTED: usize = 100;
 /// Stands for "no halaqah" in the picker and the address.
 const NO_HALAQAH: i64 = 0;
+/// The weeks in a santri's chart.
+const CHART_WEEKS: u8 = 12;
+const DEFAULT_DAYS: u16 = 3;
+const MAX_DAYS: u16 = 60;
+const BAD_DAYS: &str = "Jumlah hari 1 sampai 60";
 
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/hafalan", get(home))
+        .route("/hafalan/halaqah", get(idle_page))
+        .route("/hafalan/santri/{id}", get(santri_page))
         .route(
             "/hafalan/santri/{id}/setor",
             get(setor_page).post(submit_setoran),
@@ -633,6 +641,205 @@ async fn cancel_setoran(
             show_detail(&state, &user, id, false, Some(message)).await
         }
     }
+}
+
+/// One week's bar, placed in a chart of 360 by 160 units.
+struct Bar {
+    x: u32,
+    y: u32,
+    height: u32,
+    middle: u32,
+    count_y: u32,
+    count: u32,
+    /// The Monday, as day/month.
+    label: String,
+    /// The Monday in full.
+    date: String,
+}
+
+/// Where the bars stand, and how tall the tallest is.
+const BASE: u32 = 140;
+const TALLEST: u32 = 120;
+
+fn bars(weeks: &[rekap::Week]) -> Vec<Bar> {
+    let most = weeks.iter().map(|w| w.setoran).max().unwrap_or(0).max(1);
+    weeks
+        .iter()
+        .zip((0u32..).map(|i| i * 30))
+        .map(|(week, slot)| {
+            let height = (week.setoran * TALLEST).div_ceil(most);
+            Bar {
+                x: slot + 4,
+                y: BASE - height,
+                height,
+                middle: slot + 15,
+                count_y: BASE - height - 4,
+                count: week.setoran,
+                label: format!("{}/{}", week.monday.day(), u8::from(week.monday.month())),
+                date: date_label(&week.monday.to_string()),
+            }
+        })
+        .collect()
+}
+
+/// One setoran in the history.
+struct Entry {
+    setoran: Setoran,
+    date: String,
+    range: String,
+}
+
+#[derive(Template)]
+#[template(path = "hafalan/rekap_santri.html")]
+struct SantriPage<'a> {
+    user: Option<&'a CurrentUser>,
+    santri: &'a Santri,
+    total: &'a Total,
+    /// The completed juz, highest first.
+    completed: String,
+    bars: &'a [Bar],
+    entries: &'a [Entry],
+    previous: Option<u32>,
+    next: Option<u32>,
+    /// Whether the setoran types have been chosen.
+    ready: bool,
+}
+
+#[derive(Deserialize)]
+struct PageQuery {
+    #[serde(default)]
+    page: String,
+}
+
+async fn santri_page(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<i64>,
+    Query(query): Query<PageQuery>,
+) -> Result<Response, AppError> {
+    let santri = open_santri(&state, &user, id).await?;
+    let page: u32 = query.page.parse().unwrap_or(1).max(1);
+    let total = rekap::total(&state.pool, id).await?;
+    let completed: Vec<String> = total
+        .completed_juz
+        .iter()
+        .rev()
+        .map(ToString::to_string)
+        .collect();
+    let weeks = rekap::weekly(&state.pool, id, today(&state).await?, CHART_WEEKS).await?;
+    let (found, count) = setoran::for_santri(&state.pool, id, page).await?;
+    let entries: Vec<Entry> = found
+        .into_iter()
+        .map(|setoran| Entry {
+            date: date_label(&setoran.recorded_on),
+            range: setoran.range.label(),
+            setoran,
+        })
+        .collect();
+    let more = u64::from(page) * u64::from(setoran::PAGE_SIZE) < count;
+    render(SantriPage {
+        user: Some(&user),
+        santri: &santri,
+        total: &total,
+        completed: completed.join(", "),
+        bars: &bars(&weeks),
+        entries: &entries,
+        previous: (page > 1).then(|| page - 1),
+        next: more.then(|| page.saturating_add(1)),
+        ready: !settings::types(&state.pool, false).await?.is_empty(),
+    })
+}
+
+struct IdleLine {
+    row: IdleRow,
+    last: Option<String>,
+}
+
+#[derive(Template)]
+#[template(path = "hafalan/rekap_halaqah.html")]
+struct IdlePage<'a> {
+    user: Option<&'a CurrentUser>,
+    lines: &'a [IdleLine],
+    /// The halaqahs to choose from.
+    halaqahs: &'a [(i64, String)],
+    picked: Option<i64>,
+    admin: bool,
+    days: u16,
+    since: String,
+    ready: bool,
+    error: Option<&'a str>,
+}
+
+#[derive(Deserialize)]
+struct IdleQuery {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    hari: String,
+}
+
+/// The number of days asked for, brought within bounds, and whether it had to be.
+fn read_days(text: &str) -> (u16, Option<&'static str>) {
+    let text = text.trim();
+    if text.is_empty() {
+        return (DEFAULT_DAYS, None);
+    }
+    let Ok(asked) = text.parse::<i64>() else {
+        return (DEFAULT_DAYS, Some(BAD_DAYS));
+    };
+    let days = asked.clamp(1, i64::from(MAX_DAYS));
+    let error = (days != asked).then_some(BAD_DAYS);
+    (u16::try_from(days).unwrap_or(DEFAULT_DAYS), error)
+}
+
+async fn idle_page(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Query(query): Query<IdleQuery>,
+) -> Result<Response, AppError> {
+    require_hafalan(&user)?;
+    let mut halaqahs: Vec<(i64, String)> =
+        sqlx::query_as("SELECT id, name FROM halaqahs ORDER BY name COLLATE NOCASE, id")
+            .fetch_all(&state.pool)
+            .await
+            .map_err(anyhow::Error::from)?;
+    if !user.is_admin() {
+        let own = santri::halaqah_ids_of(&state.pool, user.id).await?;
+        halaqahs.retain(|(id, _)| own.contains(id));
+    }
+    // No number means all of them.
+    let picked: Option<i64> = query.id.parse().ok();
+    if let Some(id) = picked
+        && !halaqahs.iter().any(|(known, _)| *known == id)
+    {
+        return Err(if user.is_admin() {
+            AppError::NotFound
+        } else {
+            AppError::Forbidden
+        });
+    }
+    let (days, error) = read_days(&query.hari);
+    let today = today(&state).await?;
+    let lines: Vec<IdleLine> = rekap::halaqah_idle(&state.pool, &user, picked, today, days)
+        .await?
+        .into_iter()
+        .map(|row| IdleLine {
+            last: row.last.map(|date| date_label(&date.to_string())),
+            row,
+        })
+        .collect();
+    let since = today - Duration::days(i64::from(days) - 1);
+    render(IdlePage {
+        user: Some(&user),
+        lines: &lines,
+        halaqahs: &halaqahs,
+        picked,
+        admin: user.is_admin(),
+        days,
+        since: date_label(&since.to_string()),
+        ready: !settings::types(&state.pool, false).await?.is_empty(),
+        error,
+    })
 }
 
 async fn show_settings(

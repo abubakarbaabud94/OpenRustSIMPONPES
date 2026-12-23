@@ -200,7 +200,7 @@ pub async fn visible_to(
 
 /// Like [`push_access`], for hafalan: admins see everyone, an ustadz the santri
 /// now in their own halaqahs. The bendahara role grants nothing here.
-fn push_hafalan_access(query: &mut QueryBuilder<Sqlite>, user: &CurrentUser) {
+pub(crate) fn push_hafalan_access(query: &mut QueryBuilder<Sqlite>, user: &CurrentUser) {
     if user.has(Role::Admin) {
         return;
     }
