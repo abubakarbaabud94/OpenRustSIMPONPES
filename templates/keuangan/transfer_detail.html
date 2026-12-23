@@ -21,11 +21,11 @@
   <input type="hidden" name="pilih" value="{{ pilih }}">
   <label>Nominal diterima
     <input type="text" name="nominal" value="{{ nominal }}" inputmode="numeric" autocomplete="off"
-      hx-get="/keuangan/transfer/{{ proof.id }}/cocokkan" hx-trigger="input changed delay:400ms" hx-include="[name='pilih'], [name='q']" hx-target="#cocok" hx-swap="outerHTML">
+      hx-get="/keuangan/transfer/{{ proof.id }}/cocokkan" hx-trigger="input changed delay:400ms" hx-include="[name='pilih'], [name='q'], [name='paid_on']" hx-target="#cocok" hx-swap="outerHTML">
   </label>
   <label>Cari santri lain (boleh kosong)
     <input type="search" name="q" value="{{ q }}" placeholder="Nama atau NIS" autocomplete="off"
-      hx-get="/keuangan/transfer/{{ proof.id }}/cocokkan" hx-trigger="keyup changed delay:300ms, search" hx-include="[name='pilih'], [name='nominal']" hx-target="#cocok" hx-swap="outerHTML">
+      hx-get="/keuangan/transfer/{{ proof.id }}/cocokkan" hx-trigger="keyup changed delay:300ms, search" hx-include="[name='pilih'], [name='nominal'], [name='paid_on']" hx-target="#cocok" hx-swap="outerHTML">
   </label>
   <button type="submit" formmethod="get" formaction="/keuangan/transfer/{{ proof.id }}">Cocokkan</button>
   {% include "keuangan/transfer_cocok.html" %}

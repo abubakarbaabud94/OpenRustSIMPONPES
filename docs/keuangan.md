@@ -95,6 +95,12 @@ di halaman **Bayar** santri.
    dibayar.
 5. Cek **Tanggal transfer**, lalu tekan **Terima dan catat pembayaran**.
 
+**Satu transfer untuk dua santri (kakak-adik)**: satu bukti hanya untuk satu santri. Unggah
+foto yang sama **dua kali**, lalu terima masing-masing bukti untuk satu santri, dengan
+**Nominal diterima** sebesar bagiannya saja. Misalnya transfer Rp 600.000: terima Rp 300.000
+pada bukti kakak dan Rp 300.000 pada bukti adik. Jangan catat bagian adik sebagai kelebihan di
+bukti kakak.
+
 **Uang yang bukan untuk tagihan mana pun** (misalnya tagihannya sudah lunas): pilih santrinya,
 kosongkan semua **Alokasi**, pilih **Kelebihan, harus dikembalikan**, lalu
 **Terima dan catat pembayaran**. Seluruh nominal dicatat di **Kelebihan bayar**. Di rekap,
@@ -190,17 +196,20 @@ Buka pembayarannya, tekan **Batalkan pembayaran**, isi **Alasan pembatalan**, la
 
 ### Kalau pembayaran yang dibatalkan berasal dari bukti transfer
 
-Buktinya tetap **Diterima** dan tidak bisa diproses lagi, padahal uangnya sudah masuk. Catat
-ulang uang itu dengan salah satu cara:
+Halaman pembayarannya menampilkan **Pembayaran ini dari bukti transfer** beserta tautan ke
+buktinya. Buktinya tetap **Diterima** dan tidak bisa diproses lagi, padahal uangnya sudah masuk.
+Catat ulang uang itu dengan salah satu cara:
 
 - **Untuk tagihan yang benar**: **Bayar** → pilih tagihan, **Metode**
   **Transfer (tanpa bukti)**, isi **Tanggal bayar** sama dengan tanggal transfer aslinya, dan
   angka kode uniknya di **Selisih kode unik**.
-- **Kalau uangnya bukan untuk tagihan mana pun, atau lebih besar dari sisa tagihan**: unggah
-  foto yang sama sebagai bukti baru (**Unggah bukti transfer**), lalu terima dengan
-  **Kelebihan, harus dikembalikan**. Alokasi boleh diisi sebagian atau dikosongkan semua. Tulis
-  di **Alasan pembatalan** pembayaran lama bahwa uangnya dicatat ulang lewat bukti baru
-  (sebutkan tanggal unggahnya). Karena itu, unggah dulu buktinya, baru batalkan.
+- **Kalau uangnya bukan untuk tagihan mana pun, atau lebih besar dari sisa tagihan**, urutannya:
+  **unggah bukti baru, batalkan pembayaran lama, lalu terima bukti baru**.
+  1. Unggah foto yang sama sebagai bukti baru (**Unggah bukti transfer**). Jangan diterima dulu.
+  2. Batalkan pembayaran lama. Tulis di **Alasan pembatalan** bahwa uangnya dicatat ulang lewat
+     bukti baru (sebutkan tanggal unggahnya).
+  3. Terima bukti baru dengan **Kelebihan, harus dikembalikan**. Alokasi boleh diisi sebagian
+     atau dikosongkan semua.
 
 Catatan **Kelebihan bayar** dari bukti lama **tidak** ikut batal. Jadi yang dicatat ulang hanya
 uang yang belum ada di **Kelebihan bayar**. Contoh: transfer Rp 350.000 dicatat sebagai
@@ -229,8 +238,12 @@ harus ditagih, buat lewat **Buat tagihan** dengan **Ditagihkan kepada** **Satu s
 
 Setiap tagihan yang belum lunas punya angka kecil yang berbeda, mulai dari `001`. **Nominal
 transfer** adalah sisa tagihan ditambah kode itu. Contoh: sisa Rp 300.000 dengan kode `027`
-menjadi Rp 300.027. Dengan begitu, mutasi rekening menunjukkan siapa yang mentransfer walaupun
-wali tidak menulis keterangan.
+menjadi Rp 300.027. Dengan begitu, mutasi rekening membantu mengenali siapa yang mentransfer
+walaupun wali tidak menulis keterangan.
+
+Nominal ini tidak selalu menunjuk ke satu tagihan. Setelah ada cicilan atau potongan, dua
+tagihan bisa punya nominal transfer yang sama. Di halaman bukti, semua tagihan yang cocok
+ditampilkan di **Cocok dengan kode unik**: pilih santri yang benar.
 
 Kode hanya untuk transfer. Pembayaran tunai tidak memakainya. Kalau wali mentransfer tanpa kode,
 terima buktinya dengan mencari nama santri.

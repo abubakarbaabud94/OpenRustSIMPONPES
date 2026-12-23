@@ -246,6 +246,8 @@ pub struct Payment {
     /// `YYYY-MM-DD`.
     pub paid_on: String,
     pub note: Option<String>,
+    /// The transfer proof this payment came from.
+    pub proof_id: Option<i64>,
     pub cancelled: bool,
     pub cancel_reason: Option<String>,
     pub received_by_name: String,
@@ -268,6 +270,7 @@ struct PaymentRow {
     method: String,
     paid_on: String,
     note: Option<String>,
+    proof_id: Option<i64>,
     status: String,
     cancel_reason: Option<String>,
     received_by_name: String,
@@ -297,6 +300,7 @@ impl TryFrom<PaymentRow> for Payment {
             method,
             paid_on: row.paid_on,
             note: row.note,
+            proof_id: row.proof_id,
             cancelled: row.status == "batal",
             cancel_reason: row.cancel_reason,
             received_by_name: row.received_by_name,
@@ -307,7 +311,7 @@ impl TryFrom<PaymentRow> for Payment {
 
 const SELECT: &str = "SELECT p.id, p.receipt_no, p.bill_id, b.title AS bill_title, \
     b.santri_id, s.full_name AS santri_name, s.nis, c.name AS class_name, p.amount, \
-    p.rounding_amount, p.method, p.paid_on, p.note, p.status, p.cancel_reason, \
+    p.rounding_amount, p.method, p.paid_on, p.note, p.proof_id, p.status, p.cancel_reason, \
     u.full_name AS received_by_name, \
     b.amount - (SELECT COALESCE(SUM(e.amount), 0) FROM payments e \
         WHERE e.bill_id = p.bill_id AND e.status = 'sah' AND e.id <= p.id) AS remaining_after \

@@ -328,10 +328,31 @@ async fn double_submit_same_token() {
     let fields = [("form_token", token.as_str())];
     // The first one pays the bill in full; the second must still end on it.
     let first = paid_id(&pay(&app, id, "300.000", &fields).await);
-    let second = paid_id(&pay(&app, id, "300.000", &fields).await);
-    assert_eq!(first, second);
+    let again = pay(&app, id, "300.000", &fields).await;
+    assert_eq!(again.status, StatusCode::SEE_OTHER, "body: {}", again.body);
+    let to = again.headers[header::LOCATION].to_str().unwrap().to_owned();
+    assert_eq!(to, format!("/pembayaran/{first}?ulang=1"));
     assert_eq!(payment_count(&app).await, 1);
     assert_eq!(bill(&app, id).await.paid_amount, 300_000);
+
+    // The page says that nothing new was stored; the plain page does not.
+    let notice = "Pembayaran ini sudah tersimpan sebelumnya. \
+                  Tidak ada pembayaran baru yang dicatat.";
+    let page = app.get(&to).await;
+    assert!(page.body.contains(notice), "{}", page.body);
+    let page = app.get(&format!("/pembayaran/{first}")).await;
+    assert!(!page.body.contains(notice), "{}", page.body);
+}
+
+#[tokio::test]
+async fn payment_form_is_never_cached() {
+    let (app, _, _, id) = with_bill().await;
+    let form = app.get(&pay_path(id)).await;
+    assert_eq!(form.headers[header::CACHE_CONTROL], "no-store");
+    // Also when it comes back with a message and the same token.
+    let refused = pay(&app, id, "999.000", &[]).await;
+    assert!(refused.body.contains("form_token"), "{}", refused.body);
+    assert_eq!(refused.headers[header::CACHE_CONTROL], "no-store");
 }
 
 #[tokio::test]
@@ -448,6 +469,15 @@ async fn receipt_numbers_per_year() {
             "KW-2024-000001",
         ]
     );
+}
+
+#[tokio::test]
+async fn cash_payment_page_has_no_proof_warning() {
+    let (app, _, _, id) = with_bill().await;
+    let payment = paid_id(&pay(&app, id, "1000", &[]).await);
+    let page = app.get(&format!("/pembayaran/{payment}")).await;
+    assert!(!page.body.contains("bukti transfer"), "{}", page.body);
+    assert!(!page.body.contains("/keuangan/transfer/"), "{}", page.body);
 }
 
 #[tokio::test]

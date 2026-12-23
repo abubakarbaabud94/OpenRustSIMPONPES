@@ -10,7 +10,7 @@
   <p>Cocok dengan kode unik:</p>
   <ul class="items">
     {% for one in &suggestion.matches %}
-    <li><a href="/keuangan/transfer/{{ proof.id }}?nominal={{ nominal|urlencode }}&pilih={{ one.santri_id }}">{{ one.santri_name }}</a>
+    <li><a href="/keuangan/transfer/{{ proof.id }}?nominal={{ nominal|urlencode }}&pilih={{ one.santri_id }}&paid_on={{ paid_on|urlencode }}">{{ one.santri_name }}</a>
       <div class="muted">NIS {{ one.nis }} · {{ one.title }}</div></li>
     {% endfor %}
   </ul>
@@ -23,7 +23,7 @@
   <p>Hasil pencarian santri:</p>
   <ul class="items">
     {% for santri in &suggestion.found %}
-    <li><a href="/keuangan/transfer/{{ proof.id }}?nominal={{ nominal|urlencode }}&pilih={{ santri.id }}">{{ santri.full_name }}</a>
+    <li><a href="/keuangan/transfer/{{ proof.id }}?nominal={{ nominal|urlencode }}&pilih={{ santri.id }}&paid_on={{ paid_on|urlencode }}">{{ santri.full_name }}</a>
       <span class="muted">NIS {{ santri.nis }}</span></li>
     {% endfor %}
   </ul>
@@ -54,6 +54,8 @@
   </label>
   <button type="submit">Terima dan catat pembayaran</button>
   {% else %}
+  {# A half-typed amount shows no santri; the chosen date must survive that. #}
+  <input type="hidden" name="paid_on" value="{{ paid_on }}">
   <p class="muted">Isi nominal atau cari santri untuk mengalokasikan pembayaran.</p>
   {% endif %}
 </div>

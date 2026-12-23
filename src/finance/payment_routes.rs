@@ -339,7 +339,7 @@ async fn show_pay(
         _ => None,
     }
     .and_then(|reason| reason.message());
-    render(PayPage {
+    let mut response = render(PayPage {
         user: Some(user),
         bill: &bill,
         remaining: money::format_rupiah(bill.remaining()),
@@ -347,7 +347,13 @@ async fn show_pay(
         fields: &fields,
         today: today.to_string(),
         error: closed.as_deref().or(error),
-    })
+    })?;
+    // With Back a cached form would return with its used token, and the next
+    // installment typed into it would not be stored.
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
 }
 
 async fn today(state: &AppState) -> Result<Date, AppError> {
@@ -398,7 +404,9 @@ async fn pay(
             tx.commit().await?;
             Ok(payment_page(payment))
         }
-        Err(PaymentError::Duplicate(payment)) => Ok(payment_page(payment)),
+        Err(PaymentError::Duplicate(payment)) => {
+            Ok(Redirect::to(&format!("/pembayaran/{payment}?ulang=1")).into_response())
+        }
         Err(error) => {
             tx.rollback().await?;
             match (error.message(), error) {
@@ -421,6 +429,8 @@ struct SummaryPage<'a> {
     amount: String,
     rounding: String,
     remaining: String,
+    /// The form of this payment was sent again.
+    repeated: bool,
     error: Option<&'a str>,
 }
 
@@ -428,6 +438,7 @@ async fn show_summary(
     state: &AppState,
     user: &CurrentUser,
     id: i64,
+    repeated: bool,
     error: Option<&str>,
 ) -> Result<Response, AppError> {
     let payment = payments::find(&state.pool, id)
@@ -440,17 +451,25 @@ async fn show_summary(
         amount: money::format_rupiah(payment.amount),
         rounding: money::format_rupiah(payment.rounding_amount),
         remaining: money::format_rupiah(payment.remaining_after),
+        repeated,
         error,
     })
+}
+
+#[derive(Deserialize)]
+struct SummaryQuery {
+    #[serde(default)]
+    ulang: String,
 }
 
 async fn summary(
     State(state): State<AppState>,
     user: CurrentUser,
     Path(id): Path<i64>,
+    Query(query): Query<SummaryQuery>,
 ) -> Result<Response, AppError> {
     require_finance(&user)?;
-    show_summary(&state, &user, id, None).await
+    show_summary(&state, &user, id, query.ulang == "1", None).await
 }
 
 #[derive(Template)]
@@ -520,7 +539,7 @@ async fn cancel(
         Err(error) => error,
     };
     match (error.message(), error) {
-        (Some(message), _) => show_summary(&state, &user, id, Some(&message)).await,
+        (Some(message), _) => show_summary(&state, &user, id, false, Some(&message)).await,
         (None, PaymentError::Internal(error)) => Err(error.into()),
         (None, _) => Err(AppError::NotFound),
     }

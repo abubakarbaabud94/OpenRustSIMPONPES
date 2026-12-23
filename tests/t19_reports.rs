@@ -8,7 +8,7 @@ use openrustsimponpes::finance::bills::{self, BillSource, CreateOutcome, NewBill
 use openrustsimponpes::finance::payments::{self, Method, NewPayment};
 use openrustsimponpes::finance::reports::{self, ArrearsFilter, Cell, DayTotal, MonthTotal};
 use openrustsimponpes::finance::transfers::{self, Acceptance, Leftover};
-use openrustsimponpes::finance::{clock, settings};
+use openrustsimponpes::finance::{clock, money, settings};
 use time::{Date, Month};
 
 const PHOTO: &[u8] = include_bytes!("fixtures/bukti.jpg");
@@ -675,6 +675,39 @@ async fn finance_home_summary() {
             "Rp 50.000",
         ],
     );
+}
+
+#[tokio::test]
+async fn finance_home_counts_today_and_this_month() {
+    let app = TestApp::new().await;
+    let user = app.login_as_bendahara().await;
+    let spp = (add_fee(&app, "SPP").await, "SPP");
+    let aisyah = app.create_santri("001", "Aisyah", "P", None).await;
+    let id = new_bill(&app, aisyah, spp, "2026-01", 900_000).await;
+    let today = today(&app).await;
+
+    cash(&app, user, id, 10_000, today).await;
+    let cancelled = cash(&app, user, id, 5_000, today).await;
+    payments::cancel(&app.state.pool, user, cancelled, "Salah")
+        .await
+        .unwrap();
+    // Earlier this month, unless today is the first; and in an earlier month.
+    let mut month = 10_000;
+    if today.day() > 1 {
+        cash(&app, user, id, 2_000, today.replace_day(1).unwrap()).await;
+        month += 2_000;
+    }
+    let last_month = today.replace_day(1).unwrap().previous_day().unwrap();
+    cash(&app, user, id, 70_000, last_month).await;
+
+    let page = app.get("/keuangan").await;
+    for (label, amount) in [("hari ini", 10_000), ("bulan ini", month)] {
+        let wanted = format!(
+            "<dt>Uang masuk {label}</dt><dd>{}</dd>",
+            money::format_rupiah(amount)
+        );
+        assert!(page.body.contains(&wanted), "{wanted}: {}", page.body);
+    }
 }
 
 /// 2.000 santri with 24 months of bills (48.000) and 50.000 payments.

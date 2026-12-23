@@ -1,12 +1,16 @@
 mod common;
 
+use std::sync::Arc;
+
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use common::{TestApp, TestResponse};
 use openrustsimponpes::finance::bills::{
     self, Bill, BillSource, BillStatus, CreateOutcome, NewBill,
 };
-use openrustsimponpes::finance::transfers::{self, ProofError};
+use openrustsimponpes::finance::transfers::{
+    self, Acceptance, Leftover, ProofError, TransferError,
+};
 use openrustsimponpes::finance::{clock, reports, settings};
 
 const PHOTO: &[u8] = include_bytes!("fixtures/bukti.jpg");
@@ -765,4 +769,169 @@ async fn transfers_audited() {
         detail("return", "refund", refund).await,
         serde_json::json!({ "amount": 50_000, "returned_on": "2026-01-06" })
     );
+}
+
+#[tokio::test]
+async fn payment_from_a_proof_warns_before_cancelling() {
+    let (app, _, santri, id) = with_bill().await;
+    let proof = proof(&app, None).await;
+    let res = accept(&app, proof, "300.000", santri, &[(id, "300.000")], "").await;
+    assert_done(&res, &detail_path(proof));
+    let payment = number(&app, "SELECT id FROM payments").await;
+    let path = format!("/pembayaran/{payment}");
+
+    let warning = format!(
+        "Pembayaran ini dari bukti transfer #{proof}. Uangnya sudah diterima; catat ulang ke \
+         tagihan yang benar lewat Bayar (Transfer) atau catat sebagai kelebihan bayar."
+    );
+    let link = format!(r#"href="{}""#, detail_path(proof));
+    let page = app.get(&path).await;
+    // On the page, and again on the cancel form.
+    assert_eq!(page.body.matches(&warning).count(), 2, "{}", page.body);
+    let form = page.body.split("/batalkan").nth(1).expect("cancel form");
+    assert!(form.contains(&warning), "{}", page.body);
+    assert!(page.body.contains(&link), "{}", page.body);
+
+    // Still said after the cancellation, when the money has to be recorded again.
+    app.post_form(&format!("{path}/batalkan"), &[("reason", "Salah tagihan")])
+        .await;
+    let page = app.get(&path).await;
+    assert_eq!(page.body.matches(&warning).count(), 1, "{}", page.body);
+    assert!(page.body.contains(&link), "{}", page.body);
+}
+
+#[tokio::test]
+async fn typed_transfer_date_survives_rematching() {
+    let (app, _, santri, _) = with_bill().await;
+    let proof = proof(&app, Some(santri)).await;
+    let cocok = format!("{}/cocokkan", detail_path(proof));
+
+    // Both inputs that replace the fragment send the date along.
+    let page = app.get(&detail_path(proof)).await;
+    let includes: Vec<&str> = page
+        .body
+        .split(r#"hx-include=""#)
+        .skip(1)
+        .map(|rest| rest.split('"').next().unwrap())
+        .collect();
+    assert_eq!(includes.len(), 2, "{}", page.body);
+    for include in includes {
+        assert!(include.contains("[name='paid_on']"), "{include}");
+    }
+
+    let res = app
+        .get(&format!("{cocok}?nominal=300.007&paid_on=2026-01-05"))
+        .await;
+    assert!(
+        res.body.contains(r#"name="paid_on" value="2026-01-05""#),
+        "{}",
+        res.body
+    );
+    // The links that choose a santri keep it too.
+    assert!(res.body.contains("paid_on=2026-01-05"), "{}", res.body);
+
+    // While no santri is shown (a half-typed amount) the date is not lost.
+    let other = self::proof(&app, None).await;
+    let res = app
+        .get(&format!(
+            "{}/cocokkan?nominal=30&paid_on=2026-01-05",
+            detail_path(other)
+        ))
+        .await;
+    assert!(
+        res.body
+            .contains(r#"type="hidden" name="paid_on" value="2026-01-05""#),
+        "{}",
+        res.body
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_accepts_record_once() {
+    let (app, user, santri, _) = with_bill().await;
+    // Several rounds, so that the two really meet.
+    for round in 0..10 {
+        let id = new_bill(
+            &app,
+            santri,
+            &format!("Putaran {round}"),
+            100_000,
+            100 + round,
+        )
+        .await;
+        let proof = proof(&app, Some(santri)).await;
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let tasks = [(); 2].map(|()| {
+            let pool = app.state.pool.clone();
+            let barrier = barrier.clone();
+            tokio::spawn(async move {
+                let acceptance = Acceptance {
+                    received_amount: 100_000,
+                    santri_id: santri,
+                    // Half of the bill, so that only the proof stops the second.
+                    allocations: vec![(id, 50_000)],
+                    leftover: Leftover::Refund,
+                    paid_on: None,
+                };
+                barrier.wait().await;
+                transfers::accept(&pool, user, proof, acceptance).await
+            })
+        });
+        let mut succeeded = 0;
+        for task in tasks {
+            match task.await.unwrap() {
+                Ok(_) => succeeded += 1,
+                Err(TransferError::Processed) => {}
+                Err(other) => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(succeeded, 1);
+        assert_eq!(bill(&app, id).await.paid_amount, 50_000);
+    }
+    assert_eq!(number(&app, "SELECT COUNT(*) FROM payments").await, 10);
+    assert_eq!(number(&app, "SELECT COUNT(*) FROM refunds").await, 10);
+}
+
+#[tokio::test]
+async fn split_rounding_is_on_the_first_payment_only() {
+    let (app, _, santri, spp) = with_bill().await;
+    let makan = new_bill(&app, santri, "Makan", 200_000, 9).await;
+    let proof = proof(&app, Some(santri)).await;
+    let allocations = [(spp, "300.000"), (makan, "200.000")];
+    let res = accept(&app, proof, "500.007", santri, &allocations, "pembulatan").await;
+    assert_done(&res, &detail_path(proof));
+    let rounding: Vec<(i64, i64)> =
+        sqlx::query_as("SELECT bill_id, rounding_amount FROM payments ORDER BY id")
+            .fetch_all(&app.state.pool)
+            .await
+            .unwrap();
+    assert_eq!(rounding, [(spp, 7), (makan, 0)]);
+}
+
+#[tokio::test]
+async fn ustadz_cannot_mark_a_refund_returned() {
+    let (app, _, santri, id) = with_bill().await;
+    let proof = proof(&app, None).await;
+    accept(
+        &app,
+        proof,
+        "350.000",
+        santri,
+        &[(id, "300.000")],
+        "kelebihan",
+    )
+    .await;
+    let refund = number(&app, "SELECT id FROM refunds").await;
+    app.create_user("ustadz", "rahasia123", &["ustadz"]).await;
+    app.login("ustadz", "rahasia123").await;
+
+    let res = app
+        .post_form(
+            &format!("/keuangan/kelebihan/{refund}/dikembalikan"),
+            &[("returned_on", "2026-01-06")],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    let waiting = "SELECT COUNT(*) FROM refunds WHERE status = 'harus_dikembalikan'";
+    assert_eq!(number(&app, waiting).await, 1);
 }
