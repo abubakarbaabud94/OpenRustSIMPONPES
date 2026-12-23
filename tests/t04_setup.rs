@@ -456,3 +456,22 @@ async fn server_pc_is_not_affected_by_the_lock() {
     app.ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
     assert_redirects(&submit(&app).await, "/");
 }
+
+#[tokio::test]
+async fn setup_caps_the_password_length() {
+    let app = fresh_on_server_pc().await;
+    let long = "p".repeat(1025);
+    let fields = fields_with(&[("password", &long), ("password_confirm", &long)]);
+    let res = app.post_multipart("/setup", &fields, None).await;
+    assert!(
+        res.body
+            .contains("Password terlalu panjang (maksimal 1024 karakter)."),
+        "{}",
+        res.body
+    );
+    assert_nothing_created(&app).await;
+
+    let max = "p".repeat(1024);
+    let fields = fields_with(&[("password", &max), ("password_confirm", &max)]);
+    assert_redirects(&app.post_multipart("/setup", &fields, None).await, "/");
+}

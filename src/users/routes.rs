@@ -170,6 +170,9 @@ pub async fn create(
     if fields.password.chars().count() < MIN_PASSWORD_CHARS {
         return show(&fields, SHORT_PASSWORD);
     }
+    if fields.password.len() > password::MAX_BYTES {
+        return show(&fields, password::TOO_LONG);
+    }
     if fields.roles().is_empty() {
         return show(&fields, ROLE_REQUIRED);
     }
@@ -238,6 +241,9 @@ pub async fn reset_password(
     auth::require(&user, &[Role::Admin])?;
     if form.password.chars().count() < MIN_PASSWORD_CHARS {
         return refused(&state, &user, id, SHORT_PASSWORD).await;
+    }
+    if form.password.len() > password::MAX_BYTES {
+        return refused(&state, &user, id, password::TOO_LONG).await;
     }
     let password_hash = hash(form.password).await?;
     match users::reset_password(&state.pool, user.id, id, &password_hash).await {

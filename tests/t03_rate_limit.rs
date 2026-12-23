@@ -177,3 +177,54 @@ async fn successful_login_purges_old_attempts() {
         .unwrap();
     assert_eq!(left, 1);
 }
+
+async fn attempts(app: &TestApp) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM login_attempts")
+        .fetch_one(&app.state.pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn oversized_input_is_a_wrong_login_and_is_not_stored() {
+    let app = app_with_admin().await;
+    let long_name = "a".repeat(65);
+    let long_password = "p".repeat(1025);
+    for (username, password) in [
+        (long_name.as_str(), PASSWORD),
+        ("admin", long_password.as_str()),
+    ] {
+        let res = app.login(username, password).await;
+        assert_eq!(res.status, StatusCode::OK);
+        assert!(res.body.contains("Username atau password salah"));
+        assert!(!res.headers.contains_key(header::SET_COOKIE));
+    }
+    assert_eq!(attempts(&app).await, 0);
+
+    // The limits themselves are still tried.
+    fail(&app, &"a".repeat(64), 1).await;
+    let res = app.login("admin", &"p".repeat(1024)).await;
+    assert!(res.body.contains("Username atau password salah"));
+    assert_eq!(attempts(&app).await, 2);
+}
+
+#[tokio::test]
+async fn every_attempt_purges_old_attempts() {
+    let app = app_with_admin().await;
+    fail(&app, "orang", 3).await;
+    age_attempts(&app, "-25 hours").await;
+    fail(&app, "admin", 1).await;
+    assert_eq!(attempts(&app).await, 1);
+
+    // Refused attempts too.
+    fail(&app, "admin", 4).await;
+    sqlx::query(
+        "INSERT INTO login_attempts(username, ip, success, attempted_at) \
+         VALUES ('orang', '192.0.2.9', 0, strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-25 hours'))",
+    )
+    .execute(&app.state.pool)
+    .await
+    .unwrap();
+    assert_locked(&app.login("admin", PASSWORD).await);
+    assert_eq!(attempts(&app).await, 5);
+}

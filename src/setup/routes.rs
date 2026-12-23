@@ -227,6 +227,9 @@ fn validate(form: &SetupForm) -> Result<Option<&'static str>, &'static str> {
     if form.password.chars().count() < MIN_PASSWORD_CHARS {
         return Err("Password minimal 8 karakter");
     }
+    if form.password.len() > password::MAX_BYTES {
+        return Err(password::TOO_LONG);
+    }
     if form.password != form.password_confirm {
         return Err("Konfirmasi password tidak sama");
     }

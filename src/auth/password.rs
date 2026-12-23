@@ -3,6 +3,11 @@
 use argon2::Argon2;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 
+/// Longest password accepted, in bytes, so that hashing one stays cheap.
+pub const MAX_BYTES: usize = 1024;
+/// Shown when a new password is longer than [`MAX_BYTES`].
+pub const TOO_LONG: &str = "Password terlalu panjang (maksimal 1024 karakter).";
+
 /// Returns a PHC string containing a random salt. This is CPU heavy.
 pub fn hash(password: &str) -> anyhow::Result<String> {
     Argon2::default()

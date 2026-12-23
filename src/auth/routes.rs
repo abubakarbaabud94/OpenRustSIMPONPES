@@ -20,6 +20,9 @@ use crate::error::AppError;
 
 const WRONG_CREDENTIALS: &str = "Username atau password salah";
 const TOO_MANY_ATTEMPTS: &str = "Terlalu banyak percobaan. Coba lagi dalam 15 menit.";
+/// Longer than any username there can be. Without a limit, every failed login
+/// could store megabytes.
+const MAX_USERNAME_BYTES: usize = 64;
 
 /// Verified against when the username is unknown, so that the response time
 /// does not reveal which usernames exist.
@@ -69,6 +72,14 @@ pub async fn login(
     Form(form): Form<LoginForm>,
 ) -> Result<Response, AppError> {
     let username = form.username.trim();
+    // Answered like any wrong login, but neither stored nor hashed.
+    if username.len() > MAX_USERNAME_BYTES || form.password.len() > password::MAX_BYTES {
+        return render(LoginPage {
+            user: None,
+            username,
+            error: Some(WRONG_CREDENTIALS),
+        });
+    }
     let ip = rate_limit::client_ip(peer.map(|Extension(ConnectInfo(addr))| addr), &headers);
     // Before the password check, which is expensive.
     if !rate_limit::check(&state.pool, username, &ip).await? {

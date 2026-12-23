@@ -585,3 +585,30 @@ async fn login_in_flight_does_not_survive_a_change() {
         );
     }
 }
+
+#[tokio::test]
+async fn password_length_is_capped_on_create_and_reset() {
+    const TOO_LONG: &str = "Password terlalu panjang (maksimal 1024 karakter).";
+    let (app, admin) = app_with_admin().await;
+    let long = "p".repeat(1025);
+    let fields = [
+        ("username", "budi"),
+        ("full_name", "Budi"),
+        ("password", long.as_str()),
+        ("role_ustadz", "on"),
+    ];
+    let res = app.post_form("/pengguna/baru", &fields).await;
+    assert!(res.body.contains(TOO_LONG), "{}", res.body);
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM users").await, 1);
+
+    let res = app
+        .post_form(
+            &format!("/pengguna/{admin}/reset-password"),
+            &[("password", &long)],
+        )
+        .await;
+    assert!(res.body.contains(TOO_LONG), "{}", res.body);
+    // Nothing changed: the session and the old password still work.
+    assert_eq!(sessions_of(&app, admin).await, 1);
+    assert_redirects(&app.login("admin", PASSWORD).await, "/");
+}

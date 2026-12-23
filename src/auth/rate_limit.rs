@@ -18,7 +18,7 @@ const MAX_PER_USERNAME: u32 = 5;
 const MAX_PER_IP: u32 = 20;
 /// Both the period in which failures add up and how long a lock lasts.
 const WINDOW: Duration = Duration::minutes(15);
-/// Attempts older than this are deleted on the next successful login.
+/// Attempts older than this are deleted on the next login attempt.
 const KEEP: Duration = Duration::days(1);
 
 /// Whether the connection itself comes from this machine (127.0.0.0/8, ::1 or
@@ -49,7 +49,12 @@ pub async fn check(pool: &SqlitePool, username: &str, ip: &str) -> anyhow::Resul
     // Takes the write lock first, so that concurrent checks cannot interleave.
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let now = OffsetDateTime::now_utc();
+    sqlx::query("DELETE FROM login_attempts WHERE attempted_at < ?")
+        .bind(db::timestamp(now - KEEP)?)
+        .execute(&mut *tx)
+        .await?;
     if username_locked(&mut tx, username, now).await? || ip_locked(&mut tx, ip, now).await? {
+        tx.commit().await?;
         return Ok(false);
     }
     sqlx::query(
@@ -83,10 +88,6 @@ pub async fn record(
     .bind(ip)
     .execute(pool)
     .await?;
-    sqlx::query("DELETE FROM login_attempts WHERE attempted_at < ?")
-        .bind(db::timestamp(OffsetDateTime::now_utc() - KEEP)?)
-        .execute(pool)
-        .await?;
     Ok(())
 }
 
