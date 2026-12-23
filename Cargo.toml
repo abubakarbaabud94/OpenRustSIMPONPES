@@ -3,6 +3,8 @@ name = "openrustsimponpes"
 version = "0.1.0"
 edition = "2024"
 description = "Sistem informasi pesantren dalam satu file program"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/abubakarbaabud94/OpenRustSIMPONPES"
 
 [dependencies]
 anyhow = "1.0.105"

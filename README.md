@@ -36,3 +36,14 @@ tangkapan layar di `target/screenshots/`.
 ## Pustaka yang disertakan
 
 - [htmx](https://htmx.org) 2.0.11 (`static/htmx.min.js`)
+
+## Lisensi
+
+OpenRustSIMPONPES adalah perangkat lunak bebas dengan lisensi
+[GNU Affero General Public License v3.0 atau yang lebih baru](LICENSE) (AGPL-3.0-or-later).
+
+Artinya, setiap pondok boleh memakai, menyalin, mengubah, dan membagikan program ini dengan bebas.
+Kalau program yang **sudah diubah** dijalankan untuk orang lain (misalnya diakses lewat jaringan
+atau internet), kode sumber versi ubahan itu wajib dibuka dengan lisensi yang sama. Setiap halaman
+aplikasi menampilkan tautan "Kode sumber"; kalau mengubah program, arahkan tautan itu ke kode
+versi Anda.

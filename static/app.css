@@ -44,3 +44,11 @@ input.pick { width: auto; margin-right: 0.5rem; }
 dt { color: #666; }
 dd { margin: 0 0 0.5rem; white-space: pre-line; }
 .pager { display: flex; gap: 1.5rem; }
+
+.site-footer {
+  max-width: 60rem;
+  margin: 2rem auto 1rem;
+  padding: 0 1rem;
+  font-size: 0.85rem;
+  color: #666;
+}
