@@ -17,6 +17,9 @@
       {% if user.is_finance() %}
       <a href="/keuangan">Keuangan</a>
       {% endif %}
+      {% if user.is_hafalan() %}
+      <a href="/hafalan">Hafalan</a>
+      {% endif %}
       {% if user.is_admin() %}
       <a href="/pengguna">Pengguna</a>
       <a href="/impor">Impor data</a>

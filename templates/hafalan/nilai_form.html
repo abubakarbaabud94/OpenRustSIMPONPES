@@ -1,0 +1,25 @@
+{% extends "layout.html" %}
+{% block title %}{% if id.is_some() %}Ubah{% else %}Tambah{% endif %} nilai - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>{% if id.is_some() %}Ubah{% else %}Tambah{% endif %} nilai</h1>
+<p><a href="/hafalan/pengaturan">Kembali ke pengaturan hafalan</a></p>
+{% if let Some(error) = error %}
+<p class="error" role="alert">{{ error }}</p>
+{% endif %}
+<form method="post" action="/hafalan/nilai/{% if let Some(id) = id %}{{ id }}{% else %}baru{% endif %}" class="stack">
+  <label>Nama
+    <input type="text" name="name" value="{{ fields.name }}" maxlength="40" autocomplete="off" required>
+  </label>
+  <label>
+    <input type="checkbox" name="counts"{% if fields.counts.is_some() %} checked{% endif %}>
+    Dihitung ke total hafalan
+  </label>
+  {% if id.is_some() %}
+  <label>
+    <input type="checkbox" name="active"{% if fields.active.is_some() %} checked{% endif %}>
+    Aktif (bisa dipilih saat mencatat setoran)
+  </label>
+  {% endif %}
+  <button type="submit">Simpan</button>
+</form>
+{% endblock %}

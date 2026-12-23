@@ -1,0 +1,45 @@
+{% extends "layout.html" %}
+{% block title %}Pengaturan hafalan - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Pengaturan hafalan</h1>
+{% if let Some(error) = error %}
+<p class="error" role="alert">{{ error }}</p>
+{% endif %}
+<h2>Jenis setoran</h2>
+{% if types.is_empty() %}
+{% include "hafalan/preset.html" %}
+{% else %}
+<p><a href="/hafalan/jenis/baru">Tambah jenis setoran</a></p>
+<ul class="items">
+  {% for item in types %}
+  <li>
+    <a href="/hafalan/jenis/{{ item.id }}">{{ item.name }}</a>
+    {% if !item.active %}<span class="muted">(Nonaktif)</span>{% endif %}
+    <div class="muted">{% if item.adds %}Menambah hafalan{% else %}Tidak menambah hafalan{% endif %}</div>
+  </li>
+  {% endfor %}
+</ul>
+{% endif %}
+<h2>Nilai</h2>
+<p><a href="/hafalan/nilai/baru">Tambah nilai</a></p>
+<ul class="items">
+  {% for item in grades %}
+  <li>
+    <a href="/hafalan/nilai/{{ item.id }}">{{ item.name }}</a>
+    {% if !item.active %}<span class="muted">(Nonaktif)</span>{% endif %}
+    <div class="muted">{% if item.counts %}Dihitung ke total hafalan{% else %}Tidak dihitung{% endif %}</div>
+  </li>
+  {% endfor %}
+</ul>
+<h2>Urutan hafalan</h2>
+<form method="post" action="/hafalan/pengaturan/urutan" class="stack">
+  <label>Urutan surah
+    <select name="order">
+      {% for item in orders %}
+      <option value="{{ item.as_str() }}"{% if item.as_str() == order.as_str() %} selected{% endif %}>{{ item.label() }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <button type="submit">Simpan</button>
+</form>
+{% endblock %}

@@ -14,6 +14,7 @@ use crate::config::DataDir;
 use crate::csrf;
 use crate::error::AppError;
 use crate::finance::routes as finance_routes;
+use crate::hafalan::routes as hafalan_routes;
 use crate::import::routes as import_routes;
 use crate::master::routes as master_routes;
 use crate::santri::routes as santri_routes;
@@ -66,6 +67,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(wali_routes::router())
         .merge(import_routes::router())
         .merge(finance_routes::router())
+        .merge(hafalan_routes::router())
         .route("/health", get(health))
         .route("/static/{*path}", get(assets::serve))
         .fallback(not_found)

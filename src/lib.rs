@@ -9,6 +9,7 @@ pub mod csrf;
 pub mod db;
 pub mod error;
 pub mod finance;
+pub mod hafalan;
 pub mod import;
 pub mod master;
 pub mod quran;

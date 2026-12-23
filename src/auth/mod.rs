@@ -69,6 +69,11 @@ impl CurrentUser {
     pub fn is_finance(&self) -> bool {
         self.has(Role::Admin) || self.has(Role::Bendahara)
     }
+
+    /// Whether the hafalan pages are open to the user.
+    pub fn is_hafalan(&self) -> bool {
+        self.has(Role::Admin) || self.has(Role::Ustadz)
+    }
 }
 
 /// Fails with `Forbidden` unless the user has at least one of the roles.
