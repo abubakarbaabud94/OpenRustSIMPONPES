@@ -11,6 +11,7 @@ pub mod error;
 pub mod finance;
 pub mod import;
 pub mod master;
+pub mod quran;
 pub mod santri;
 pub mod setup;
 pub mod users;

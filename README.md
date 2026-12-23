@@ -54,3 +54,6 @@ Kalau program yang **sudah diubah** dijalankan untuk orang lain (misalnya diakse
 atau internet), kode sumber versi ubahan itu wajib dibuka dengan lisensi yang sama. Setiap halaman
 aplikasi menampilkan tautan "Kode sumber"; kalau mengubah program, arahkan tautan itu ke kode
 versi Anda.
+
+Data surah, juz, dan halaman: Tanzil Quran Metadata (tanzil.net), CC BY 3.0. Halaman mengikuti
+Mushaf Madinah 604 halaman sebagai perkiraan.
