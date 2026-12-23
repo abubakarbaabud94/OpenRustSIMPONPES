@@ -140,13 +140,17 @@ pub struct NewBill {
     /// Before the discount; more than 0.
     pub gross_amount: i64,
     pub source: BillSource,
+    /// Bill the santri again although their bill for this fee type and period
+    /// was cancelled. Only for one santri chosen by hand: a cancellation has to
+    /// stick for group and automatic runs.
+    pub reissue_cancelled: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum CreateOutcome {
     Created(i64),
-    /// The santri already has a bill for this fee type and period that is not
-    /// cancelled.
+    /// The santri already has a bill for this fee type and period. A cancelled
+    /// one counts too, unless [`NewBill::reissue_cancelled`] is set.
     AlreadyExists,
     /// The discount covers everything, so there is nothing to bill.
     Exempt,
@@ -197,11 +201,13 @@ pub async fn create_in(
 ) -> anyhow::Result<CreateOutcome> {
     let exists: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM bills \
-         WHERE santri_id = ? AND fee_type_id = ? AND period = ? AND status <> 'batal')",
+         WHERE santri_id = ? AND fee_type_id = ? AND period = ? \
+         AND (status <> 'batal' OR NOT ?))",
     )
     .bind(new.santri_id)
     .bind(new.fee_type_id)
     .bind(&new.period)
+    .bind(new.reissue_cancelled)
     .fetch_one(&mut *conn)
     .await?;
     if exists {

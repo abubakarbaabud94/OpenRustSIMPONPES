@@ -155,6 +155,7 @@ pub async fn generate_for(
             title: title.clone(),
             gross_amount: spec.gross_amount.unwrap_or(fee.default_amount),
             source: BillSource::Manual,
+            reissue_cancelled: single,
         };
         match bills::create_in(&mut tx, Some(actor), new).await? {
             CreateOutcome::Created(_) => report.created += 1,

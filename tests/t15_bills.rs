@@ -98,6 +98,7 @@ async fn new_bill(app: &TestApp, santri: i64, fee: i64, period: &str) -> i64 {
             title: format!("Tagihan {period}"),
             gross_amount: 300_000,
             source: BillSource::Manual,
+            reissue_cancelled: false,
         },
     )
     .await
@@ -611,6 +612,46 @@ async fn cancelled_bill_can_be_issued_again() {
         .post_form(NEW, &form(&spp_text, "santri", &titled))
         .await;
     assert_refused(&res, "Sudah ada tagihan SPP Januari 2027 untuk santri ini");
+}
+
+#[tokio::test]
+async fn group_runs_skip_cancelled_bills() {
+    let (app, user) = bendahara().await;
+    let spp = add_spp(&app).await;
+    let a = app.create_santri("001", "Aisyah", "P", Some("1A")).await;
+    app.create_santri("002", "Budi", "L", Some("1A")).await;
+    let class = class_id(&app, "1A").await;
+    let spp_text = spp.to_string();
+    let class_text = class.to_string();
+    let fields = form(&spp_text, "kelas", &[("class_id", &class_text)]);
+    let res = app.post_form(NEW, &fields).await;
+    created(&app, &res).await;
+    let cancelled = all_bills(&app).await[0].id;
+    bills::cancel(&app.state.pool, user, cancelled, "Pindah pondok")
+        .await
+        .unwrap();
+
+    let res = app.post_form(NEW, &fields).await;
+    let list = created(&app, &res).await;
+    assert!(list.contains("0 tagihan dibuat, 2 sudah ada"), "{list}");
+    for target in [Target::Gender("P".to_owned()), Target::AllActive] {
+        let report = billing::generate_for(&app.state.pool, user, spec(spp, target))
+            .await
+            .unwrap();
+        assert_eq!(report.created, 0);
+    }
+    assert_eq!(all_bills(&app).await.len(), 2);
+
+    // Billing that santri by hand issues it again.
+    let res = app
+        .post_form(NEW, &form(&spp_text, "santri", &[("santri", "001")]))
+        .await;
+    let list = created(&app, &res).await;
+    assert!(list.contains("1 tagihan dibuat"), "{list}");
+    let stored = all_bills(&app).await;
+    assert_eq!(stored.len(), 3);
+    assert_eq!(stored[2].santri_id, a);
+    assert_eq!(stored[2].status, BillStatus::Belum);
 }
 
 #[tokio::test]
