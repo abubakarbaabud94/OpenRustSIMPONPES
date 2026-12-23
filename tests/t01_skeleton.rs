@@ -148,6 +148,8 @@ async fn key_columns_refuse_null() {
         ("user_roles", "role"),
         ("santri_guardians", "santri_id"),
         ("santri_guardians", "guardian_id"),
+        ("sessions", "token_hash"),
+        ("import_mappings", "signature"),
     ] {
         let not_null: bool =
             sqlx::query_scalar("SELECT \"notnull\" FROM pragma_table_info(?) WHERE name = ?")

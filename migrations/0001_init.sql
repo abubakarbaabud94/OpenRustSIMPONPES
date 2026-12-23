@@ -24,7 +24,7 @@ CREATE TABLE user_roles (
 );
 
 CREATE TABLE sessions (
-    token_hash   TEXT PRIMARY KEY,
+    token_hash   TEXT NOT NULL PRIMARY KEY,
     user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     created_at   TEXT NOT NULL,
     last_seen_at TEXT NOT NULL
@@ -110,7 +110,7 @@ CREATE TABLE santri_guardians (
 CREATE UNIQUE INDEX one_primary_guardian ON santri_guardians(santri_id) WHERE is_primary = 1;
 
 CREATE TABLE import_mappings (
-    signature  TEXT PRIMARY KEY,
+    signature  TEXT NOT NULL PRIMARY KEY,
     mapping    TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
