@@ -569,3 +569,31 @@ fn xlsx_full_size_santri_list_accepted() {
     let table = parse::read(&bytes, "data.xlsx").unwrap();
     assert_eq!(table.rows.len(), 10_000);
 }
+
+#[test]
+fn csv_rows_keep_their_line_numbers() {
+    // Blank and separator-only lines above the header and between the rows,
+    // with every kind of line ending.
+    for eol in ["\n", "\r\n", "\r"] {
+        let lines = ["", ";;", "NIS;Nama", "1;A", "", ";", "", "2;B", "3;C", ""];
+        let table = csv(&lines.join(eol));
+        assert_eq!(table.row_numbers, [4, 8, 9], "{eol:?}");
+        assert_eq!(table.rows.len(), 3);
+    }
+    // A cell over two lines counts as two lines of the file.
+    let table = csv("\nNIS,Nama\n\n1,\"A\n\nB\"\n\n2,C\n");
+    assert_eq!(table.row_numbers, [4, 8]);
+}
+
+#[test]
+fn xlsx_rows_keep_their_sheet_numbers() {
+    let mut book = Workbook::new();
+    let sheet = book.add_worksheet();
+    // Rows 1 and 2 are empty, and so is row 5.
+    sheet.write(2, 0, "NIS").unwrap();
+    sheet.write(3, 0, "1").unwrap();
+    sheet.write(5, 0, "2").unwrap();
+    let table = parse::read(&book.save_to_buffer().unwrap(), "a.xlsx").unwrap();
+    assert_eq!(table.headers, ["NIS"]);
+    assert_eq!(table.row_numbers, [4, 6]);
+}

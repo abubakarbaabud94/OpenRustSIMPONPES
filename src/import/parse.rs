@@ -35,6 +35,9 @@ const CFB_SIGNATURE: &[u8] = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1";
 pub struct RawTable {
     pub headers: Vec<String>,
     pub rows: Vec<Vec<String>>,
+    /// Where each of `rows` starts in the file: the row of the sheet, or the
+    /// line of a CSV file, counted from 1.
+    pub row_numbers: Vec<usize>,
 }
 
 impl RawTable {
@@ -75,15 +78,19 @@ pub fn read(bytes: &[u8], filename: &str) -> Result<RawTable, ImportError> {
     }
 }
 
+/// A row with its number in the file.
+type NumberedRow = (usize, Vec<String>);
+
 /// The first row with a value is the header row.
 fn table(
-    rows: impl IntoIterator<Item = Result<Vec<String>, ImportError>>,
+    rows: impl IntoIterator<Item = Result<NumberedRow, ImportError>>,
 ) -> Result<RawTable, ImportError> {
     let mut headers: Option<Vec<String>> = None;
     let mut data = Vec::new();
+    let mut row_numbers = Vec::new();
     let mut text_bytes = 0;
     for row in rows {
-        let mut row = row?;
+        let (number, mut row) = row?;
         count_text(&mut text_bytes, row.iter().map(String::len).sum())?;
         // Values beyond the last header are dropped.
         let width = headers.as_ref().map_or(row.len(), Vec::len);
@@ -100,12 +107,14 @@ fn table(
         } else {
             row.resize(width, String::new());
             data.push(row);
+            row_numbers.push(number);
         }
     }
     let headers = headers.ok_or(ImportError::NoHeader)?;
     Ok(RawTable {
         headers,
         rows: data,
+        row_numbers,
     })
 }
 
@@ -114,8 +123,10 @@ fn read_csv(bytes: &[u8]) -> Result<RawTable, ImportError> {
     if bytes.contains(&0) {
         return Err(ImportError::Unreadable);
     }
-    let text = decode(bytes.strip_prefix(UTF8_BOM).unwrap_or(bytes));
-    let (delimiter, text) = header_line(&text);
+    let whole = decode(bytes.strip_prefix(UTF8_BOM).unwrap_or(bytes));
+    let (delimiter, text) = header_line(&whole);
+    let cut = whole.len() - text.len();
+    let mut lines = LineCounter::new(&whole);
     let mut reader = csv::ReaderBuilder::new()
         .delimiter(delimiter)
         .has_headers(false)
@@ -123,8 +134,49 @@ fn read_csv(bytes: &[u8]) -> Result<RawTable, ImportError> {
         .from_reader(text.as_bytes());
     table(reader.records().map(|record| {
         let record = record.map_err(|_| ImportError::Unreadable)?;
-        Ok(record.iter().map(|cell| cell.trim().to_owned()).collect())
+        let position = record.position().ok_or(ImportError::Unreadable)?;
+        let line = lines.line_of_record(cut + position.byte() as usize);
+        let cells = record.iter().map(|cell| cell.trim().to_owned()).collect();
+        Ok((line, cells))
     }))
+}
+
+/// Numbers the lines of a CSV file. The csv crate's own line number is that of
+/// the empty lines it skips before a record, and ignores a lone `\r`.
+struct LineCounter<'a> {
+    text: &'a [u8],
+    /// How far the line breaks have been counted, and the line reached there.
+    counted: usize,
+    line: usize,
+}
+
+impl<'a> LineCounter<'a> {
+    fn new(text: &'a str) -> Self {
+        LineCounter {
+            text: text.as_bytes(),
+            counted: 0,
+            line: 1,
+        }
+    }
+
+    /// The line of the record the reader started to read at `offset`. Offsets
+    /// must not decrease.
+    fn line_of_record(&mut self, offset: usize) -> usize {
+        let mut start = offset.max(self.counted);
+        while matches!(self.text.get(start), Some(b'\r' | b'\n')) {
+            start += 1;
+        }
+        for at in self.counted..start {
+            let ends_line = match self.text[at] {
+                b'\n' => true,
+                b'\r' => self.text.get(at + 1) != Some(&b'\n'),
+                _ => false,
+            };
+            self.line += usize::from(ends_line);
+        }
+        self.counted = start;
+        self.line
+    }
 }
 
 /// UTF-8, or else Windows-1252, which Excel on Windows uses when saving CSV.
@@ -229,7 +281,10 @@ fn read_xlsx(bytes: &[u8]) -> Result<RawTable, ImportError> {
         rows.entry(row)
             .or_insert_with(|| vec![String::new(); width])[(column - first) as usize] = text;
     }
-    table(rows.into_values().map(Ok))
+    table(
+        rows.into_iter()
+            .map(|(row, cells)| Ok((row as usize + 1, cells))),
+    )
 }
 
 /// Rejects a worksheet position (zero-based) outside the header row plus

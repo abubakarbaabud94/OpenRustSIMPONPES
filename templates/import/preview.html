@@ -29,7 +29,9 @@
 <h2>Baris siap</h2>
 <ul class="items">
   {% for row in samples %}
-  <li><strong>Baris {{ row.row_no }}:</strong> {{ row.values.nis }} {{ row.values.full_name }} <span class="muted">Siap</span></li>
+  <li><strong>Baris {{ row.row_no }}:</strong> {{ row.values.nis }} {{ row.values.full_name }} <span class="muted">Siap</span>
+    {% if let Some(note) = row.note %}<div><strong>Catatan:</strong> {{ note }}</div>{% endif %}
+  </li>
   {% endfor %}
 </ul>
 {% if more_samples > 0 %}

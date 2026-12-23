@@ -3,6 +3,9 @@
 {% block content %}
 <h1>Impor selesai</h1>
 <p>{{ saved.imported }} santri diimpor, {{ saved.skipped }} baris dilewati</p>
+{% if saved.noted > 0 %}
+<p>{{ saved.noted }} baris punya catatan nomor WA: santrinya dihubungkan ke data wali dengan nama berbeda. Periksa walinya di halaman santri.</p>
+{% endif %}
 {% if !saved.classes.is_empty() %}
 <p>Kelas baru: {{ saved.classes.join(", ") }}</p>
 {% endif %}

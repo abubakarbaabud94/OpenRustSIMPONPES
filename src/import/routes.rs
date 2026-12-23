@@ -20,6 +20,7 @@ use axum::{Form, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::SqliteConnection;
+use tokio::fs::DirEntry;
 use tokio::sync::Mutex;
 
 use super::parse::{self, RawTable};
@@ -40,11 +41,12 @@ const PREFIX: &str = "import-";
 const KEEP_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 /// How many rows each list of the preview shows.
 const SHOWN_ERRORS: usize = 200;
-const SHOWN_READY: usize = 50;
+const SHOWN_READY: usize = 200;
 
 const NO_FILE: &str = "Pilih file yang akan diimpor";
 const UNREADABLE_FORM: &str = "Formulir tidak bisa dibaca.";
 const GONE: &str = "File impor tidak ditemukan atau sudah kedaluwarsa. Unggah lagi.";
+const ALREADY_SAVED: &str = "Impor sudah disimpan.";
 const COLUMN_TWICE: &str = "Satu kolom hanya boleh dipilih sekali";
 
 /// Held while saving, so that a form sent twice saves only once.
@@ -130,6 +132,8 @@ struct Upload {
 struct Saved {
     imported: usize,
     skipped: usize,
+    /// Imported rows with a note about their guardian.
+    noted: usize,
     classes: Vec<String>,
     rooms: Vec<String>,
     halaqahs: Vec<String>,
@@ -222,9 +226,8 @@ async fn delete_old_files(state: &AppState) {
             if !entry.file_name().to_string_lossy().starts_with(PREFIX) {
                 continue;
             }
-            let modified = entry.metadata().await?.modified()?;
-            if now.duration_since(modified).is_ok_and(|age| age > KEEP_FOR) {
-                tokio::fs::remove_file(entry.path()).await?;
+            if let Err(error) = delete_if_old(&entry, now).await {
+                eprintln!("failed to delete {}: {error}", entry.path().display());
             }
         }
         Ok(())
@@ -233,6 +236,30 @@ async fn delete_old_files(state: &AppState) {
     if let Err(error) = result {
         eprintln!("failed to delete old import files: {error}");
     }
+}
+
+async fn delete_if_old(entry: &DirEntry, now: SystemTime) -> std::io::Result<()> {
+    let modified = entry.metadata().await?.modified()?;
+    if now.duration_since(modified).is_ok_and(|age| age > KEEP_FOR) {
+        tokio::fs::remove_file(entry.path()).await?;
+    }
+    Ok(())
+}
+
+/// Where it is noted that an upload has been saved.
+fn marker(data: &std::path::Path) -> PathBuf {
+    data.with_extension("done")
+}
+
+/// The upload page, saying why the upload asked for is not there.
+async fn gone(state: &AppState, user: &CurrentUser, id: &str) -> Result<Response, AppError> {
+    let saved = match paths(state, id) {
+        Some((data, _)) => tokio::fs::try_exists(marker(&data))
+            .await
+            .context("gagal membaca file impor")?,
+        None => false,
+    };
+    upload_form(user, Some(if saved { ALREADY_SAVED } else { GONE }))
 }
 
 async fn upload_page(
@@ -388,7 +415,7 @@ async fn columns_page(
 ) -> Result<Response, AppError> {
     auth::require(&user, &[Role::Admin])?;
     let Some(upload) = load(&state, &id).await? else {
-        return upload_form(&user, Some(GONE));
+        return gone(&state, &user, &id).await;
     };
     let mapping = suggestion(&state, &upload).await?;
     mapping_form(&user, &id, &upload, &mapping, &[])
@@ -402,7 +429,7 @@ async fn choose_columns(
 ) -> Result<Response, AppError> {
     auth::require(&user, &[Role::Admin])?;
     let Some(mut upload) = load(&state, &id).await? else {
-        return upload_form(&user, Some(GONE));
+        return gone(&state, &user, &id).await;
     };
     let chosen: BTreeMap<String, usize> = form
         .into_iter()
@@ -446,14 +473,16 @@ async fn preview(
 ) -> Result<Response, AppError> {
     auth::require(&user, &[Role::Admin])?;
     let Some(upload) = load(&state, &id).await? else {
-        return upload_form(&user, Some(GONE));
+        return gone(&state, &user, &id).await;
     };
     let Some(mapping) = chosen_mapping(&upload) else {
         return Ok(columns_redirect(&id));
     };
     let results = validate::validate(&upload.table, &mapping, &state.pool).await?;
-    let (ready, failed): (Vec<&RowResult>, Vec<&RowResult>) =
+    let (mut ready, failed): (Vec<&RowResult>, Vec<&RowResult>) =
         results.iter().partition(|row| row.is_ready());
+    // Rows with a note come first, so that the cap does not hide them.
+    ready.sort_by_key(|row| row.note.is_none());
     render(PreviewPage {
         user: Some(&user),
         id: &id,
@@ -534,10 +563,11 @@ async fn commit(
     mapping: &Mapping,
 ) -> anyhow::Result<Saved> {
     let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
-    let existing = validate::existing_nis(&mut *tx).await?;
+    let existing = validate::existing(&mut tx).await?;
     let mut saved = Saved {
         imported: 0,
         skipped: 0,
+        noted: 0,
         classes: Vec::new(),
         rooms: Vec::new(),
         halaqahs: Vec::new(),
@@ -551,6 +581,7 @@ async fn commit(
             .await
             .with_context(|| format!("gagal mengimpor baris {}", row.row_no))?;
         saved.imported += 1;
+        saved.noted += usize::from(row.note.is_some());
     }
     sqlx::query(
         "INSERT INTO import_mappings(signature, mapping, updated_at) VALUES (?, ?, ?) \
@@ -583,15 +614,19 @@ async fn save(
     auth::require(&user, &[Role::Admin])?;
     let _saving = SAVING.lock().await;
     let Some(upload) = load(&state, &id).await? else {
-        return upload_form(&user, Some(GONE));
+        return gone(&state, &user, &id).await;
     };
     let Some(mapping) = chosen_mapping(&upload) else {
         return Ok(columns_redirect(&id));
     };
     let saved = commit(&state, user.id, &upload, &mapping).await?;
     let (data, meta) = paths(&state, &id).context("id impor tidak sah")?;
+    // The import is stored, so a failure from here on is only reported.
+    if let Err(error) = tokio::fs::write(marker(&data), b"").await {
+        eprintln!("failed to mark import {id} as saved: {error}");
+    }
     for path in [data, meta] {
-        // The import is stored; a file left behind is deleted after a day.
+        // A file left behind is deleted after a day.
         if let Err(error) = tokio::fs::remove_file(&path).await {
             eprintln!("failed to delete {}: {error}", path.display());
         }

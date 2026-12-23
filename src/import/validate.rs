@@ -1,8 +1,9 @@
 //! Checks the rows of a file against the chosen columns and the database.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::RangeInclusive;
 
-use sqlx::{SqliteExecutor, SqlitePool};
+use sqlx::{SqliteConnection, SqlitePool};
 use time::{Date, Duration, Month};
 
 use super::parse::RawTable;
@@ -19,8 +20,10 @@ const BAD_ENTRY_DATE: &str = "Tanggal masuk tidak valid";
 const BAD_RELATION: &str = "Hubungan wali tidak dikenal (isi Ayah, Ibu, atau Wali lain)";
 const BAD_WA: &str = "Nomor WA tidak valid";
 
-/// The largest Excel serial number taken as a date (in the year 2119).
-const MAX_SERIAL: u32 = 80_000;
+/// The Excel serial numbers taken as a date, and the years any date may be in.
+/// Outside them a number is more likely a year or a typing error.
+const SERIALS: RangeInclusive<u32> = 10_958..=73_051;
+const YEARS: RangeInclusive<i32> = 1930..=2099;
 
 /// The guardian named by a row.
 #[derive(Debug, Clone)]
@@ -48,10 +51,12 @@ pub struct Values {
 
 #[derive(Debug, Clone)]
 pub struct RowResult {
-    /// The row in the spreadsheet: the header is row 1.
+    /// The row in the spreadsheet, or the line of a CSV file.
     pub row_no: usize,
     pub values: Values,
     pub errors: Vec<String>,
+    /// Worth a look, but does not stop the row from being saved.
+    pub note: Option<String>,
 }
 
 impl RowResult {
@@ -60,14 +65,26 @@ impl RowResult {
     }
 }
 
-/// Every NIS in the database.
-pub async fn existing_nis<'e>(
-    executor: impl SqliteExecutor<'e>,
-) -> anyhow::Result<HashSet<String>> {
+/// What [`check`] compares the file with.
+pub struct Existing {
+    /// Every NIS.
+    pub nis: HashSet<String>,
+    /// The guardian's name by WA number.
+    pub guardians: HashMap<String, String>,
+}
+
+pub async fn existing(conn: &mut SqliteConnection) -> anyhow::Result<Existing> {
     let nis: Vec<String> = sqlx::query_scalar("SELECT nis FROM santri")
-        .fetch_all(executor)
+        .fetch_all(&mut *conn)
         .await?;
-    Ok(nis.into_iter().collect())
+    let guardians: Vec<(String, String)> =
+        sqlx::query_as("SELECT wa_number, full_name FROM guardians WHERE wa_number IS NOT NULL")
+            .fetch_all(conn)
+            .await?;
+    Ok(Existing {
+        nis: nis.into_iter().collect(),
+        guardians: guardians.into_iter().collect(),
+    })
 }
 
 pub async fn validate(
@@ -75,11 +92,12 @@ pub async fn validate(
     mapping: &Mapping,
     pool: &SqlitePool,
 ) -> anyhow::Result<Vec<RowResult>> {
-    Ok(check(table, mapping, &existing_nis(pool).await?))
+    let existing = existing(&mut *pool.acquire().await?).await?;
+    Ok(check(table, mapping, &existing))
 }
 
-/// [`validate`] against NIS that were read already.
-pub fn check(table: &RawTable, mapping: &Mapping, existing: &HashSet<String>) -> Vec<RowResult> {
+/// [`validate`] against what was read from the database already.
+pub fn check(table: &RawTable, mapping: &Mapping, existing: &Existing) -> Vec<RowResult> {
     let cell = |row: &'_ [String], field| -> String {
         mapping
             .get(&field)
@@ -91,11 +109,11 @@ pub fn check(table: &RawTable, mapping: &Mapping, existing: &HashSet<String>) ->
     for row in &table.rows {
         *times_in_file.entry(cell(row, Field::Nis)).or_default() += 1;
     }
-    table
+    let mut results: Vec<RowResult> = table
         .rows
         .iter()
-        .enumerate()
-        .map(|(index, row)| {
+        .zip(&table.row_numbers)
+        .map(|(row, &row_no)| {
             let value = |field| cell(row, field);
             let mut errors = Vec::new();
             let mut refuse = |message: &str| errors.push(message.to_owned());
@@ -107,7 +125,7 @@ pub fn check(table: &RawTable, mapping: &Mapping, existing: &HashSet<String>) ->
             } else if times_in_file[&nis] > 1 {
                 refuse(NIS_REPEATED);
             }
-            if existing.contains(&nis) {
+            if existing.nis.contains(&nis) {
                 refuse(NIS_TAKEN);
             }
             let full_name = value(Field::Name);
@@ -165,7 +183,7 @@ pub fn check(table: &RawTable, mapping: &Mapping, existing: &HashSet<String>) ->
             });
 
             RowResult {
-                row_no: index + 2,
+                row_no,
                 values: Values {
                     nis,
                     full_name,
@@ -179,9 +197,44 @@ pub fn check(table: &RawTable, mapping: &Mapping, existing: &HashSet<String>) ->
                     guardian,
                 },
                 errors,
+                note: None,
             }
         })
-        .collect()
+        .collect();
+    add_notes(&mut results, &existing.guardians);
+    results
+}
+
+/// Points out the rows whose guardian will be saved under another name, as
+/// their number is taken: a sign that the number may be wrong.
+fn add_notes(results: &mut [RowResult], known: &HashMap<String, String>) {
+    let same = |a: &str, b: &str| a.trim().to_lowercase() == b.trim().to_lowercase();
+    // The first row to be saved with each new number names its guardian.
+    let mut first: HashMap<String, (usize, String)> = HashMap::new();
+    for row in results.iter_mut().filter(|row| row.is_ready()) {
+        let Some(guardian) = &row.values.guardian else {
+            continue;
+        };
+        let Some(wa) = &guardian.wa_number else {
+            continue;
+        };
+        if let Some(name) = known.get(wa) {
+            if !same(name, &guardian.full_name) {
+                row.note = Some(format!(
+                    "Nomor WA sudah milik wali {name}; santri akan dihubungkan ke wali tersebut."
+                ));
+            }
+        } else if let Some((row_no, name)) = first.get(wa) {
+            if !same(name, &guardian.full_name) {
+                row.note = Some(format!(
+                    "Nomor WA sama dengan baris {row_no} ({name}); keduanya akan memakai satu \
+                     data wali."
+                ));
+            }
+        } else {
+            first.insert(wa.clone(), (row.row_no, guardian.full_name.clone()));
+        }
+    }
 }
 
 /// `YYYY-MM-DD`, `DD/MM/YYYY`, `DD-MM-YYYY` or an Excel serial number, as
@@ -189,20 +242,14 @@ pub fn check(table: &RawTable, mapping: &Mapping, existing: &HashSet<String>) ->
 fn parse_date(value: &str) -> Option<String> {
     let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
     if digits(value) {
-        let days = value
-            .parse()
-            .ok()
-            .filter(|d| (1..=MAX_SERIAL).contains(d))?;
+        let days = value.parse().ok().filter(|d| SERIALS.contains(d))?;
         // Day 0 of the Excel calendar, which counts a 29 February 1900.
         let start = Date::from_calendar_date(1899, Month::December, 30).ok()?;
-        return Some(
-            start
-                .checked_add(Duration::days(i64::from(days)))?
-                .to_string(),
-        );
+        let date = start.checked_add(Duration::days(i64::from(days)))?;
+        return in_years(date.to_string());
     }
     if db::valid_date(value) {
-        return Some(value.to_owned());
+        return in_years(value.to_owned());
     }
     let separator = if value.contains('/') { '/' } else { '-' };
     let mut parts = value.split(separator);
@@ -212,5 +259,11 @@ fn parse_date(value: &str) -> Option<String> {
         return None;
     }
     let date = format!("{year}-{month:0>2}-{day:0>2}");
-    db::valid_date(&date).then_some(date)
+    db::valid_date(&date).then_some(date).and_then(in_years)
+}
+
+/// A `YYYY-MM-DD` date, if its year is one that is accepted.
+fn in_years(date: String) -> Option<String> {
+    let year = date.get(..4)?.parse().ok()?;
+    YEARS.contains(&year).then_some(date)
 }

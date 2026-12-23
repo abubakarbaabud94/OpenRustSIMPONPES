@@ -86,6 +86,15 @@ fn chosen(body: &str, field: &str) -> String {
     value[..value.find('"').unwrap()].to_owned()
 }
 
+/// The list entry of a row in the preview.
+fn item(res: &TestResponse, row: u32) -> &str {
+    let start = res
+        .body
+        .find(&format!("Baris {row}:"))
+        .unwrap_or_else(|| panic!("row {row}: {}", res.body));
+    &res.body[start..start + res.body[start..].find("</li>").unwrap()]
+}
+
 async fn scalar(app: &TestApp, sql: &str) -> i64 {
     sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_owned()))
         .fetch_one(&app.state.pool)
@@ -239,23 +248,16 @@ async fn preview_flags_errors() {
     for summary in ["8 baris dibaca", "1 baris siap", "7 baris bermasalah"] {
         assert!(res.body.contains(summary), "{summary}: {}", res.body);
     }
-    let item = |row: u32| {
-        let start = res
-            .body
-            .find(&format!("Baris {row}:"))
-            .unwrap_or_else(|| panic!("row {row}: {}", res.body));
-        &res.body[start..start + res.body[start..].find("</li>").unwrap()]
-    };
-    assert!(item(2).contains("Siap"));
-    assert!(item(3).contains("NIS ganda di dalam file"));
-    assert!(item(4).contains("NIS ganda di dalam file"));
-    assert!(item(5).contains("NIS sudah dipakai"));
-    assert!(item(6).contains("Jenis kelamin tidak dikenal"));
-    assert!(item(7).contains("Nomor WA tidak valid"));
-    assert!(item(8).contains("Tanggal lahir tidak valid"));
-    assert!(item(9).contains("NIS wajib diisi"));
-    assert!(item(9).contains("Nama wajib diisi"));
-    assert!(item(9).contains("Jenis kelamin wajib diisi"));
+    assert!(item(&res, 2).contains("Siap"));
+    assert!(item(&res, 3).contains("NIS ganda di dalam file"));
+    assert!(item(&res, 4).contains("NIS ganda di dalam file"));
+    assert!(item(&res, 5).contains("NIS sudah dipakai"));
+    assert!(item(&res, 6).contains("Jenis kelamin tidak dikenal"));
+    assert!(item(&res, 7).contains("Nomor WA tidak valid"));
+    assert!(item(&res, 8).contains("Tanggal lahir tidak valid"));
+    assert!(item(&res, 9).contains("NIS wajib diisi"));
+    assert!(item(&res, 9).contains("Nama wajib diisi"));
+    assert!(item(&res, 9).contains("Jenis kelamin wajib diisi"));
     // A preview stores nothing.
     assert_eq!(scalar(&app, "SELECT COUNT(*) FROM santri").await, 1);
     assert_eq!(scalar(&app, "SELECT COUNT(*) FROM classes").await, 0);
@@ -430,9 +432,23 @@ async fn places_guardians_and_relations_are_stored() {
         ("wa_wali", "9"),
     ];
     app.post_form(&format!("{import}/kolom"), &mapping).await;
+    let preview = app.get(&format!("{import}/pratinjau")).await;
+    assert!(
+        item(&preview, 2).contains(
+            "Nomor WA sudah milik wali Sudah Ada; santri akan dihubungkan ke wali tersebut."
+        ),
+        "{}",
+        preview.body
+    );
+    assert!(!item(&preview, 3).contains("Nomor WA"));
     let res = commit(&app, &import).await;
     assert!(
         res.body.contains("2 santri diimpor, 1 baris dilewati"),
+        "{}",
+        res.body
+    );
+    assert!(
+        res.body.contains("1 baris punya catatan nomor WA"),
         "{}",
         res.body
     );
@@ -525,11 +541,15 @@ async fn temp_file_deleted_after_commit() {
             .any(|path| fs::read(path).unwrap() == file.as_bytes())
     );
     assert_eq!(commit(&app, &import).await.status, StatusCode::OK);
-    assert_eq!(temp_files(&app), Vec::<PathBuf>::new());
+    // Only an empty marker stays, until it is a day old.
+    let left = temp_files(&app);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(left[0].to_string_lossy().ends_with(".done"));
+    assert_eq!(fs::read(&left[0]).unwrap(), b"");
 
     // Sending the form again imports nothing.
     let res = commit(&app, &import).await;
-    assert!(res.body.contains("Unggah lagi"), "{}", res.body);
+    assert!(res.body.contains("Impor sudah disimpan."), "{}", res.body);
     assert_eq!(
         scalar(
             &app,
@@ -550,6 +570,15 @@ async fn old_temp_files_are_deleted_when_the_page_is_opened() {
     for path in [&old, &logo] {
         let file = fs::File::create(path).unwrap();
         file.set_modified(yesterday).unwrap();
+    }
+    // Entries that cannot be deleted as files do not stop the others.
+    for i in 0..20 {
+        let stuck = uploads.join(format!("import-stuck{i}"));
+        fs::create_dir(&stuck).unwrap();
+        fs::File::open(&stuck)
+            .unwrap()
+            .set_modified(yesterday)
+            .unwrap();
     }
     upload(&app, &csv(&["1;A;L;;;;"])).await;
     let fresh: Vec<PathBuf> = temp_files(&app).into_iter().filter(|p| *p != old).collect();
@@ -628,4 +657,89 @@ async fn only_admins_may_import() {
         assert_eq!(commit(&app, &import).await.status, StatusCode::FORBIDDEN);
     }
     assert_eq!(scalar(&app, "SELECT COUNT(*) FROM santri").await, 0);
+}
+
+#[tokio::test]
+async fn preview_shows_the_line_of_the_file() {
+    let app = app_with_admin().await;
+    let file = format!("\n\n{HEADERS}\n1;A;L;;;;\n\n;;\n2;B;X;;;;\n");
+    let import = upload_mapped(&app, &file, MAPPING).await;
+    let res = app.get(&format!("{import}/pratinjau")).await;
+    assert!(item(&res, 4).contains("Siap"), "{}", res.body);
+    assert!(
+        item(&res, 7).contains("Jenis kelamin tidak dikenal"),
+        "{}",
+        res.body
+    );
+}
+
+#[tokio::test]
+async fn years_and_small_numbers_are_not_dates() {
+    let app = app_with_admin().await;
+    let file = csv(&[
+        "1;A;L;2010;;;",
+        "2;B;L;7;;;",
+        "3;C;L;0210-01-01;;;",
+        "4;D;L;31/12/1929;;;",
+        "5;E;L;01-01-2100;;;",
+        "6;F;L;10958;;;",
+        "7;G;L;73051;;;",
+        "8;H;L;10959;;;",
+        "9;I;L;73050;;;",
+    ]);
+    let import = upload_mapped(&app, &file, MAPPING).await;
+    let res = commit(&app, &import).await;
+    assert!(
+        res.body.contains("2 santri diimpor, 7 baris dilewati"),
+        "{}",
+        res.body
+    );
+    let stored = text(
+        &app,
+        "SELECT group_concat(birth_date, ' ') FROM (SELECT * FROM santri ORDER BY id)",
+    )
+    .await;
+    assert_eq!(stored, "1930-01-01 2099-12-31");
+}
+
+#[tokio::test]
+async fn one_number_under_two_names_is_noted() {
+    let app = app_with_admin().await;
+    let file = csv(&[
+        "1;A;L;;;Pak Budi;081234567890",     // row 2
+        "2;B;L;;; pak budi ;081234567890",   // row 3
+        "3;C;L;;;Bu Sari;+62 812 3456 7890", // row 4
+        "4;D;X;;;Pak Lain;081234567890",     // row 5, not imported
+    ]);
+    let import = upload_mapped(&app, &file, MAPPING).await;
+    let res = app.get(&format!("{import}/pratinjau")).await;
+    assert!(
+        item(&res, 4).contains(
+            "Nomor WA sama dengan baris 2 (Pak Budi); keduanya akan memakai satu data wali."
+        ),
+        "{}",
+        res.body
+    );
+    for row in [2, 3, 5] {
+        assert!(!item(&res, row).contains("Nomor WA sama"), "{}", res.body);
+    }
+    let res = commit(&app, &import).await;
+    assert!(
+        res.body.contains("1 baris punya catatan nomor WA"),
+        "{}",
+        res.body
+    );
+    assert_eq!(scalar(&app, "SELECT COUNT(*) FROM guardians").await, 1);
+}
+
+#[tokio::test]
+async fn preview_lists_as_many_ready_rows_as_errors() {
+    let app = app_with_admin().await;
+    let rows: Vec<String> = (0..203).map(|i| format!("{i};A;L;;;;")).collect();
+    let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+    let import = upload_mapped(&app, &csv(&rows), MAPPING).await;
+    let res = app.get(&format!("{import}/pratinjau")).await;
+    assert!(res.body.contains("Baris 201:"), "{}", res.body);
+    assert!(!res.body.contains("Baris 202:"));
+    assert!(res.body.contains("dan 3 baris lain"));
 }
