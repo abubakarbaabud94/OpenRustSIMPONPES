@@ -178,20 +178,28 @@ try {
   await expectText('2 santri', 'Ahmad Fauzi', 'Siti Aminah', 'NIS 00123');
   await open('/santri/baru', 'santri-baru');
 
-  async function place(name, halaqah) {
-    await page.goto('/santri');
+  async function place(name, halaqah, slug) {
+    await open('/santri', `penempatan-${slug}-daftar`);
     await follow(link(name), /^\/santri\/\d+$/);
     const path = new URL(page.url()).pathname;
+    await capture(`penempatan-${slug}-sebelum`);
     await follow(link('Ubah data santri'), `${path}/ubah`);
+    await capture(`penempatan-${slug}-ubah`);
     await page.locator('[name=class_id]').selectOption({ label: '7A' });
     await page.locator('[name=room_id]').selectOption({ label: 'Al-Fatih 1' });
     await page.locator('[name=halaqah_id]').selectOption({ label: halaqah });
     await follow(button('Simpan'), path);
-    await expectText(halaqah);
+    await capture(`penempatan-${slug}-tersimpan`);
+    // The detail page, not the form again: the form also contains the name, as an option.
+    assert.equal(await page.locator('select[name=halaqah_id]').count(), 0, `${name} was not saved`);
+    const saved = await page.locator('dt:text-is("Halaqah") + dd').innerText();
+    assert.equal(saved, halaqah, `halaqah of ${name}`);
     return path;
   }
-  const other = await place('Siti Aminah', 'Halaqah Umar');
-  const own = await place('Ahmad Fauzi', 'Halaqah Abu Bakar');
+  const other = await place('Siti Aminah', 'Halaqah Umar', 'siti');
+  const own = await place('Ahmad Fauzi', 'Halaqah Abu Bakar', 'ahmad');
+  await open('/santri', 'santri-daftar-ditempatkan');
+  await expectText('2 santri', 'Halaqah Halaqah Umar', 'Halaqah Halaqah Abu Bakar');
   await open(`${own}/ubah`, 'santri-ubah');
 
   await open(own, 'santri-detail');

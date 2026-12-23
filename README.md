@@ -22,7 +22,9 @@ Program hasil `cargo build --release` (Linux x86_64) berukuran 12,0 MB. Target: 
 ## Uji browser
 
 Uji menyeluruh di layar selebar 360 px. Butuh Node.js serta paket `playwright` dan Chromium-nya
-yang dipasang di luar repositori ini.
+yang dipasang di luar repositori ini. Untuk pemasangan global, `run.sh` mengisi `NODE_PATH`
+dengan `npm root -g` kalau belum diisi; kalau menjalankan `smoke.mjs` langsung, awali dengan
+`NODE_PATH="$(npm root -g)"`.
 
 ```sh
 tests/e2e/run.sh

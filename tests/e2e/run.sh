@@ -5,6 +5,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
+# Lets Node find a globally installed Playwright.
+export NODE_PATH="${NODE_PATH:-$(npm root -g 2>/dev/null || true)}"
+
 cargo build --release
 binary="${CARGO_TARGET_DIR:-target}/release/openrustsimponpes"
 
@@ -30,7 +33,11 @@ ready=""
 for _ in $(seq 100); do
   # A server that stopped must not be mistaken for another one on the port.
   kill -0 "$server_pid" 2>/dev/null || break
-  if curl --silent --fail --noproxy '*' --max-time 2 "$url/health" > /dev/null; then
+  # The answer counts only if our server printed that it started (it does so
+  # after taking the port) and is still running afterwards.
+  if grep -q 'berjalan' "$data_dir/server.log" &&
+    curl --silent --fail --noproxy '*' --max-time 2 "$url/health" > /dev/null &&
+    kill -0 "$server_pid" 2>/dev/null; then
     ready=1
     break
   fi
