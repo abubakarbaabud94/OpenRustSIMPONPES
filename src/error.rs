@@ -10,6 +10,8 @@ use crate::auth::CurrentUser;
 pub enum AppError {
     NotFound,
     Forbidden,
+    /// A state-changing request sent from another site.
+    CrossSite,
     /// The message is shown to the user, so write it in Indonesian.
     BadRequest(String),
     /// Details are logged to the console, never shown to the user.
@@ -48,6 +50,12 @@ impl IntoResponse for AppError {
                 StatusCode::FORBIDDEN,
                 "Akses ditolak",
                 "Anda tidak punya izin untuk membuka halaman ini.",
+            ),
+            AppError::CrossSite => (
+                StatusCode::FORBIDDEN,
+                "Akses ditolak",
+                "Permintaan ditolak karena berasal dari situs lain. \
+                 Muat ulang halaman lalu coba lagi.",
             ),
             AppError::BadRequest(message) => (
                 StatusCode::BAD_REQUEST,

@@ -11,6 +11,7 @@ use sqlx::SqlitePool;
 use crate::assets;
 use crate::auth::routes as auth_routes;
 use crate::config::DataDir;
+use crate::csrf;
 use crate::error::AppError;
 use crate::import::routes as import_routes;
 use crate::master::routes as master_routes;
@@ -71,6 +72,8 @@ pub fn build_router(state: AppState) -> Router {
             state.clone(),
             setup_routes::require_setup,
         ))
+        // Outermost: a refused request reaches nothing else.
+        .layer(middleware::from_fn(csrf::refuse_cross_site))
         .with_state(state)
 }
 
