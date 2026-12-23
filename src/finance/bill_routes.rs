@@ -107,6 +107,9 @@ pub struct ListQuery {
     /// `1` after a run that found no free unique code.
     #[serde(default)]
     habis: String,
+    /// `1` after a run refused because of the server's clock.
+    #[serde(default)]
+    jam: String,
 }
 
 impl ListQuery {
@@ -126,6 +129,9 @@ impl ListQuery {
     fn notice(&self) -> Option<String> {
         if self.habis == "1" {
             return Some(CODES_USED_UP.to_owned());
+        }
+        if self.jam == "1" {
+            return Some(billing::CLOCK_WRONG.to_owned());
         }
         let created: u64 = self.dibuat.parse().ok()?;
         let mut notice = format!("{created} tagihan dibuat");
@@ -436,21 +442,25 @@ async fn create(
     Ok(done(&report))
 }
 
-/// Makes this month's monthly bills that are still missing.
+/// Makes the monthly bills that are still missing, up to this month.
 async fn create_current(
     State(state): State<AppState>,
     user: CurrentUser,
 ) -> Result<Response, AppError> {
     require_finance(&user)?;
     let zone = settings::zone(&state.pool).await?;
-    match billing::generate_current(&state.pool, user.id, clock::local_today(zone)).await {
-        Ok(report) => Ok(done(&report)),
-        // The only refusal of this run: there is no unique code left.
-        Err(error) if error.is::<Refused>() => {
-            Ok(Redirect::to(&format!("{LIST_PATH}?habis=1")).into_response())
-        }
-        Err(error) => Err(error.into()),
-    }
+    let error =
+        match billing::generate_current(&state.pool, user.id, clock::local_today(zone)).await {
+            Ok(report) => return Ok(done(&report)),
+            Err(error) => error,
+        };
+    // A wrong clock, or else no unique code left: the only refusals of this run.
+    let flag = match error.downcast_ref::<Refused>() {
+        Some(refused) if refused.0 == billing::CLOCK_WRONG => "jam",
+        Some(_) => "habis",
+        None => return Err(error.into()),
+    };
+    Ok(Redirect::to(&format!("{LIST_PATH}?{flag}=1")).into_response())
 }
 
 #[derive(Template)]

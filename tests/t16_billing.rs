@@ -324,24 +324,82 @@ async fn button_generates_for_new_santri() {
     assert_eq!(count(&app, by).await, user);
 }
 
+/// The button's run on a chosen date. The years used with it are long past, so
+/// the real clock never meets them.
+async fn button_run(app: &TestApp, user: i64, today: Date) -> anyhow::Result<GenerateReport> {
+    billing::generate_current(&app.state.pool, user, today).await
+}
+
 #[tokio::test]
 async fn button_ignores_billing_day_and_keeps_later_period() {
+    let app = TestApp::new().await;
+    let user = app.login_as_bendahara().await;
+    add_spp(&app).await;
+    app.create_santri("001", "Aisyah", "P", None).await;
+    set(&app, "billing_day", "28").await;
+    assert!(run(&app, date(2001, 3, 2)).await.is_empty());
+
+    let report = button_run(&app, user, date(2001, 3, 2)).await.unwrap();
+    assert_eq!(report.created, 1);
+    assert_eq!(periods(&app).await, ["2001-03"]);
+    assert_eq!(last(&app).await.as_deref(), Some("2001-03"));
+
+    set(&app, "last_generated_period", "2099-12").await;
+    button_run(&app, user, date(2001, 4, 2)).await.unwrap();
+    assert_eq!(periods(&app).await, ["2001-03", "2001-04"]);
+    assert_eq!(last(&app).await.as_deref(), Some("2099-12"));
+}
+
+#[tokio::test]
+async fn button_makes_up_missed_months_first() {
+    let app = TestApp::new().await;
+    let user = app.login_as_bendahara().await;
+    add_spp(&app).await;
+    app.create_santri("001", "Aisyah", "P", None).await;
+    set(&app, "billing_day", "28").await;
+    set(&app, "last_generated_period", "2000-12").await;
+
+    let report = button_run(&app, user, date(2001, 3, 2)).await.unwrap();
+    assert_eq!(report.created, 3);
+    assert_eq!(report.existing, 0);
+    assert_eq!(periods(&app).await, ["2001-01", "2001-02", "2001-03"]);
+    assert_eq!(last(&app).await.as_deref(), Some("2001-03"));
+}
+
+#[tokio::test]
+async fn pressing_the_button_bills_months_missed_until_now() {
     let app = TestApp::new().await;
     app.login_as_bendahara().await;
     add_spp(&app).await;
     app.create_santri("001", "Aisyah", "P", None).await;
-    // A day of the month that is after today unless today is the 28th or later.
-    set(&app, "billing_day", "28").await;
-    let (_, period) = this_period(&app).await;
+    let (today, current) = this_period(&app).await;
+    // Months since year 0, to step back from the current one.
+    let now = today.year() * 12 + i32::from(u8::from(today.month())) - 1;
+    let ago = |n: i32| format!("{:04}-{:02}", (now - n) / 12, (now - n) % 12 + 1);
+    set(&app, "last_generated_period", &ago(3)).await;
 
-    set(&app, "last_generated_period", "2099-12").await;
-    press(&app).await;
-    assert_eq!(periods(&app).await, std::slice::from_ref(&period));
-    assert_eq!(last(&app).await.as_deref(), Some("2099-12"));
+    let list = press(&app).await;
+    assert!(list.contains("3 tagihan dibuat"), "{list}");
+    assert_eq!(periods(&app).await, [ago(2), ago(1), current.clone()]);
+    assert_eq!(last(&app).await.as_deref(), Some(current.as_str()));
+}
 
-    set(&app, "last_generated_period", "2001-01").await;
-    press(&app).await;
-    assert_eq!(last(&app).await.as_deref(), Some(period.as_str()));
+#[tokio::test]
+async fn button_refuses_an_impossible_clock() {
+    const MESSAGE: &str = "Tanggal di komputer server tidak wajar. Periksa jam komputer.";
+    let app = TestApp::new().await;
+    let user = app.login_as_bendahara().await;
+    add_spp(&app).await;
+    app.create_santri("001", "Aisyah", "P", None).await;
+    for today in [date(1970, 1, 10), date(2101, 1, 10)] {
+        let error = button_run(&app, user, today).await.unwrap_err();
+        assert_eq!(error.to_string(), MESSAGE);
+    }
+    assert!(all_bills(&app).await.is_empty());
+    assert_eq!(last(&app).await, None);
+    // Where the button leads after that refusal.
+    let page = app.get(&format!("{LIST}?jam=1")).await;
+    assert!(page.body.contains(MESSAGE), "{}", page.body);
 }
 
 #[tokio::test]
@@ -362,9 +420,9 @@ async fn generation_audited() {
     let user = app.login_as_bendahara().await;
     add_spp(&app).await;
     app.create_santri("001", "Aisyah", "P", None).await;
-    set(&app, "last_generated_period", "2026-12").await;
-    run(&app, date(2027, 2, 10)).await;
-    press(&app).await;
+    set(&app, "last_generated_period", "2000-12").await;
+    run(&app, date(2001, 2, 10)).await;
+    button_run(&app, user, date(2001, 3, 2)).await.unwrap();
 
     let rows: Vec<(Option<i64>, String, Option<i64>, String)> = sqlx::query_as(
         "SELECT user_id, entity, entity_id, detail FROM audit_log \
@@ -374,11 +432,10 @@ async fn generation_audited() {
     .await
     .unwrap();
     assert_eq!(rows.len(), 3);
-    let (_, current) = this_period(&app).await;
     let expected = [
-        (None, "2027-01", "otomatis"),
-        (None, "2027-02", "otomatis"),
-        (Some(user), current.as_str(), "tombol"),
+        (None, "2001-01", "otomatis"),
+        (None, "2001-02", "otomatis"),
+        (Some(user), "2001-03", "tombol"),
     ];
     for (row, (actor, period, source)) in rows.iter().zip(expected) {
         assert_eq!((row.0, row.1.as_str(), row.2), (actor, "bill", None));

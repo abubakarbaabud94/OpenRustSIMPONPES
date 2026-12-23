@@ -1,6 +1,8 @@
 //! Creating bills: by hand for one santri or a group of them, and the monthly
 //! bills that are made automatically.
 
+use std::time::Duration;
+
 use serde_json::json;
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 use time::Date;
@@ -19,6 +21,11 @@ const MAX_CATCH_UP: i32 = 12;
 const YEARS: std::ops::RangeInclusive<i32> = 2000..=2100;
 /// The setting with the latest period that monthly bills were made for.
 const LAST_PERIOD: &str = "last_generated_period";
+/// The pause between two periods of a catch-up, so that waiting writers get the
+/// database.
+const BETWEEN_PERIODS: Duration = Duration::from_millis(50);
+pub(super) const CLOCK_WRONG: &str =
+    "Tanggal di komputer server tidak wajar. Periksa jam komputer.";
 
 /// Who is billed. Only active santri are.
 #[derive(Debug, Clone)]
@@ -238,30 +245,66 @@ pub async fn generate_due(
     pool: &SqlitePool,
     today: Date,
 ) -> anyhow::Result<Vec<(String, GenerateReport)>> {
-    let billing_day = settings::billing_day(pool).await?;
-    let stored = settings::get(pool, LAST_PERIOD).await?;
-    let last = stored.as_deref().and_then(month_index);
-    if let Some(value) = &stored
-        && last.is_none()
-    {
-        eprintln!("warning: ignoring invalid {LAST_PERIOD}: {value:?}");
-    }
-    let mut reports = Vec::new();
-    for period in due_periods(last, today, billing_day) {
-        let report = generate_monthly(pool, None, &period).await?;
-        reports.push((period, report));
-    }
-    Ok(reports)
+    let periods = periods_due(pool, today).await?;
+    generate_automatic(pool, periods).await
 }
 
-/// Makes the monthly bills of the month of `today` at once, whatever the billing
-/// day, for santri and fee types added since the automatic run.
+/// The button: first the months that were missed, then the month of `today`
+/// whatever the billing day, for santri and fee types added since the automatic
+/// run. The report counts the bills made in all of these months, and the rest
+/// for the month of `today`. Refuses when the year of `today` cannot be right.
 pub async fn generate_current(
     pool: &SqlitePool,
     actor: i64,
     today: Date,
 ) -> anyhow::Result<GenerateReport> {
-    generate_monthly(pool, Some(actor), &clock::period_of(today)).await
+    if !YEARS.contains(&today.year()) {
+        return Err(Refused(CLOCK_WRONG).into());
+    }
+    let current = clock::period_of(today);
+    // The month of `today` is left to the run below, as made by the user.
+    let mut missed = periods_due(pool, today).await?;
+    missed.retain(|period| *period != current);
+    let caught_up = generate_automatic(pool, missed).await?;
+    if !caught_up.is_empty() {
+        tokio::time::sleep(BETWEEN_PERIODS).await;
+    }
+    let mut report = generate_monthly(pool, Some(actor), &current).await?;
+    report.created += caught_up.iter().map(|(_, r)| r.created).sum::<u64>();
+    Ok(report)
+}
+
+/// The periods the automatic run has to make now, from the stored settings.
+async fn periods_due(pool: &SqlitePool, today: Date) -> anyhow::Result<Vec<String>> {
+    let billing_day = settings::billing_day(pool).await?;
+    let stored = settings::get(pool, LAST_PERIOD).await?;
+    let last = stored.as_deref().and_then(month_index);
+    if let Some(value) = &stored {
+        if last.is_none() {
+            eprintln!("warning: ignoring invalid {LAST_PERIOD}: {value:?}");
+        } else if last > month_index(&clock::period_of(today)) {
+            eprintln!(
+                "warning: {LAST_PERIOD} {value} is later than this month: \
+                 the PC clock was ahead, or is behind now"
+            );
+        }
+    }
+    Ok(due_periods(last, today, billing_day))
+}
+
+async fn generate_automatic(
+    pool: &SqlitePool,
+    periods: Vec<String>,
+) -> anyhow::Result<Vec<(String, GenerateReport)>> {
+    let mut reports = Vec::new();
+    for period in periods {
+        if !reports.is_empty() {
+            tokio::time::sleep(BETWEEN_PERIODS).await;
+        }
+        let report = generate_monthly(pool, None, &period).await?;
+        reports.push((period, report));
+    }
+    Ok(reports)
 }
 
 /// Bills every active monthly fee of one period to the active santri it applies
