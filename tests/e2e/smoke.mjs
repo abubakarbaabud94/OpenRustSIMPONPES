@@ -1,11 +1,12 @@
 // Browser test of a fresh installation on a phone-sized screen: setup wizard,
-// users, master data, import, guardians and what an ustadz may see.
+// users, master data, import, guardians, the finance pages as the treasurer and
+// what an ustadz may see.
 //
 // Run with tests/e2e/run.sh. To run against a server started by hand (with an
 // empty data folder): BASE_URL=http://127.0.0.1:8080 node tests/e2e/smoke.mjs
 
 import assert from 'node:assert/strict';
-import { mkdirSync, rmSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
@@ -16,9 +17,11 @@ const BASE_URL = (process.env.BASE_URL ?? 'http://127.0.0.1:8080').replace(/\/$/
 const WIDTH = 360;
 const SCREENSHOTS = fileURLToPath(new URL('../../target/screenshots/', import.meta.url));
 const FIXTURE = fileURLToPath(new URL('../fixtures/santri_titikkoma_bom.csv', import.meta.url));
+const PHOTO = fileURLToPath(new URL('../fixtures/bukti.jpg', import.meta.url));
 
 const ADMIN = { username: 'admin', password: 'rahasia-admin-1' };
 const USTADZ = { username: 'ustadz.hasan', password: 'rahasia-ustadz-1' };
+const BENDAHARA = { username: 'bendahara.aisyah', password: 'rahasia-bendahara-1' };
 
 rmSync(SCREENSHOTS, { recursive: true, force: true });
 mkdirSync(SCREENSHOTS, { recursive: true });
@@ -36,6 +39,12 @@ const page = await context.newPage();
 const problems = [];
 const expectedErrors = new Set();
 page.on('pageerror', (error) => problems.push(`script error: ${error.message}`));
+page.on('console', (message) => {
+  // Failed requests are judged by their status below.
+  if (message.type() === 'error' && !message.text().startsWith('Failed to load resource')) {
+    problems.push(`console error: ${message.text()}`);
+  }
+});
 page.on('response', (response) => {
   const found = `${response.status()} ${new URL(response.url()).pathname}`;
   // The browser asks for an icon by itself; the program has none.
@@ -82,6 +91,21 @@ async function follow(locator, path) {
 const button = (name) => page.getByRole('button', { name, exact: true });
 const link = (name) => page.getByRole('link', { name, exact: true });
 const text = () => page.locator('main').innerText();
+/** The value that follows a term of a description list. */
+const value = (term) => page.locator(`dt:text-is("${term}") + dd`).innerText();
+/** Rupiah as the program writes them. */
+const rupiah = (amount) => `Rp ${String(amount).replace(/\B(?=(\d{3})+$)/g, '.')}`;
+
+/** Downloads the CSV behind the link and checks that a spreadsheet can read it. */
+async function downloadCsv(header) {
+  const [download] = await Promise.all([page.waitForEvent('download'), link('Unduh CSV').click()]);
+  const bytes = readFileSync(await download.path());
+  assert.deepEqual([...bytes.subarray(0, 3)], [0xef, 0xbb, 0xbf], 'the CSV has no BOM');
+  const content = bytes.subarray(3).toString('utf8');
+  assert.equal(content.split('\r\n')[0], header);
+  console.log(`ok csv ${download.suggestedFilename()}`);
+  return content;
+}
 
 async function expectText(...parts) {
   const shown = await text();
@@ -128,6 +152,16 @@ try {
   await capture('pengguna-daftar');
   await follow(link(USTADZ.username), /^\/pengguna\/\d+$/);
   await capture('pengguna-ubah');
+
+  // A treasurer account.
+  await follow(link('Pengguna'), '/pengguna');
+  await follow(link('Tambah pengguna'), '/pengguna/baru');
+  await page.getByLabel('Username').fill(BENDAHARA.username);
+  await page.getByLabel('Nama lengkap').fill('Aisyah Nur Rahmawati');
+  await page.getByLabel('Password (minimal 8 karakter)').fill(BENDAHARA.password);
+  await page.getByLabel('Bendahara', { exact: true }).check();
+  await follow(button('Simpan'), '/pengguna');
+  await expectText(BENDAHARA.username);
 
   // 3. Master data: a class, a room and two halaqahs, one of them the ustadz's.
   async function addMaster(path, noun, slug, name, fill) {
@@ -221,12 +255,146 @@ try {
   await open(`${other}/wali/baru?cari=Slamet`, 'wali-cari');
   await expectText('Bapak Slamet Riyadi', '6281234567890');
 
-  // 6. The ustadz sees the santri of their halaqah and nobody else.
+  // 6. The treasurer: settings, a bank account and a monthly fee.
   await logout();
   await capture('login');
+  await login(BENDAHARA);
+  await capture('beranda-bendahara');
+  assert.equal(await link('Pengguna').count(), 0, 'no admin menu for a treasurer');
+  await follow(link('Keuangan'), '/keuangan');
+  await capture('keuangan-menu-awal');
+
+  await follow(link('Pengaturan'), '/keuangan/pengaturan');
+  await page.getByLabel('Tanggal pembuatan tagihan bulanan (1 sampai 28)').fill('10');
+  await page.getByLabel('Zona waktu pondok').selectOption('WIB');
+  await follow(button('Simpan'), '/keuangan/pengaturan');
+  await capture('keuangan-pengaturan');
+  await follow(link('Tambah rekening'), '/keuangan/rekening/baru');
+  await page.getByLabel('Nama bank').fill('Bank Syariah Indonesia');
+  await page.getByLabel('Nomor rekening').fill('7123-456-789');
+  await page.getByLabel('Atas nama').fill('Yayasan Darussalam Al-Hidayah');
+  await capture('rekening-baru');
+  await follow(button('Simpan'), '/keuangan/pengaturan');
+  await expectText('Bank Syariah Indonesia 7123456789');
+  await capture('keuangan-pengaturan-rekening');
+
+  await open('/keuangan/jenis', 'jenis-awal');
+  await follow(link('Tambah jenis tagihan'), '/keuangan/jenis/baru');
+  await page.getByLabel('Nama', { exact: true }).fill('SPP');
+  await page.getByLabel('Nominal (Rp)').fill('300.000');
+  await page.getByLabel('Pengulangan').selectOption('bulanan');
+  await capture('jenis-baru');
+  await follow(button('Simpan'), '/keuangan/jenis');
+  await expectText('SPP', 'Rp 300.000 · Bulanan · Semua santri');
+  await capture('jenis-daftar');
+
+  // 7. This month's bills.
+  await open('/keuangan/tagihan', 'tagihan-awal');
+  await follow(button('Buat tagihan bulan ini'), '/keuangan/tagihan');
+  await expectText('2 tagihan dibuat', 'Ahmad Fauzi', 'Siti Aminah');
+  await capture('tagihan-dibuat');
+
+  // What Siti's wali has to transfer: the fee plus the unique code of the bill.
+  await follow(page.getByRole('link', { name: /^Siti Aminah - SPP/ }), /^\/keuangan\/tagihan\/\d+$/);
+  const transfer = (await value('Nominal transfer')).match(/^Rp ([\d.]+) \(kode \d{3,}\)$/);
+  assert.ok(transfer, 'no transfer amount on the bill');
+  const nominal = Number(transfer[1].replaceAll('.', ''));
+  const code = nominal - 300_000;
+  assert.ok(code > 0 && code < 10_000, `unique code ${code}`);
+  await capture('tagihan-detail');
+
+  // 8. A cash payment in part (cicilan), up to the printed receipt.
+  await follow(link('Keuangan'), '/keuangan');
+  await follow(link('Bayar'), '/bayar');
+  await page.getByLabel('Cari nama atau NIS').pressSequentially('Ahmad');
+  await link('Ahmad Fauzi').waitFor();
+  await capture('bayar-cari');
+  await follow(link('Ahmad Fauzi'), /^\/bayar\/santri\/\d+$/);
+  await capture('bayar-santri');
+  await follow(link('Bayar'), /^\/bayar\/tagihan\/\d+$/);
+  // The rounding field belongs to transfers only (CSS `:has()`).
+  const rounding = page.getByLabel('Selisih kode unik');
+  assert.ok(await rounding.isHidden(), 'the rounding field is shown for cash');
+  await capture('bayar-tunai');
+  await page.getByLabel('Transfer (tanpa bukti)').check();
+  assert.ok(await rounding.isVisible(), 'the rounding field is hidden for a transfer');
+  await capture('bayar-transfer');
+  await page.getByLabel('Tunai', { exact: true }).check();
+  assert.ok(await rounding.isHidden(), 'the rounding field stays after choosing cash');
+  // Typed key by key: the preview follows the keyboard.
+  await page.getByLabel('Nominal', { exact: true }).clear();
+  await page.getByLabel('Nominal', { exact: true }).pressSequentially('200000');
+  await page.getByText('Akan dicatat: Rp 200.000').waitFor();
+  await follow(button('Simpan'), /^\/pembayaran\/\d+$/);
+  await expectText('Rp 200.000', 'Tunai', 'Aisyah Nur Rahmawati');
+  assert.equal(await value('Sisa tagihan setelah pembayaran ini'), 'Rp 100.000');
+  await capture('pembayaran-tunai');
+
+  await follow(link('Cetak kuitansi'), /^\/pembayaran\/\d+\/kuitansi$/);
+  await expectText('Ahmad Fauzi', 'Rp 200.000', 'Dua ratus ribu rupiah', 'Rp 100.000');
+  await capture('kuitansi');
+  const nav = page.locator('header.bar');
+  const footer = page.locator('.site-footer');
+  assert.ok(await nav.isVisible());
+  await page.emulateMedia({ media: 'print' });
+  assert.ok(await nav.isHidden(), 'the menu is printed');
+  assert.ok(await footer.isHidden(), 'the footer is printed');
+  assert.ok(await button('Cetak').isHidden(), 'the print button is printed');
+  assert.ok(await page.locator('.receipt').isVisible(), 'the receipt is not printed');
+  await capture('kuitansi-cetak');
+  await page.emulateMedia({ media: 'screen' });
+
+  // 9. A transfer proof: upload, matched by the amount, accepted with rounding.
+  await open('/keuangan/transfer/unggah', 'transfer-unggah');
+  await page.locator('input[type=file]').setInputFiles(PHOTO);
+  await follow(button('Unggah'), /^\/keuangan\/transfer\/\d+$/);
+  const proofPath = new URL(page.url()).pathname;
+  const photo = page.getByRole('img', { name: 'Foto bukti transfer' });
+  await page.waitForLoadState('load');
+  assert.ok(await photo.evaluate((img) => img.naturalWidth > 0), 'the photo is not shown');
+  await capture('transfer-detail');
+  await page.getByLabel('Nominal diterima').pressSequentially(String(nominal));
+  await page.getByText('Alokasi untuk Siti Aminah').waitFor();
+  await expectText(`Selisih ${rupiah(code)} (kode unik)`);
+  assert.ok(await page.getByLabel('Pembulatan (paling banyak Rp 9.999)').isChecked());
+  await capture('transfer-cocok');
+  await follow(button('Terima dan catat pembayaran'), proofPath);
+  await page.getByRole('heading', { name: 'Pembayaran' }).waitFor();
+  assert.equal(await value('Status'), 'Diterima');
+  assert.equal(await value('Nominal diterima'), rupiah(nominal));
+  await capture('transfer-diterima');
+  await follow(page.locator('main').getByRole('link', { name: /^KW-/ }), /^\/pembayaran\/\d+$/);
+  assert.equal(await value('Selisih kode unik'), rupiah(code));
+  assert.equal(await value('Sisa tagihan setelah pembayaran ini'), 'Rp 0');
+  await capture('pembayaran-transfer');
+  await open('/keuangan/transfer', 'transfer-antrean');
+  await open('/keuangan/kelebihan', 'kelebihan');
+
+  // 10. Reports and the CSV files.
+  await open('/keuangan', 'keuangan-menu');
+  await follow(link('Laporan tunggakan'), '/keuangan/laporan/tunggakan');
+  await expectText('Ahmad Fauzi', 'Rp 100.000', '1 santri');
+  assert.ok(!(await text()).includes('Siti Aminah'), 'a paid santri is in arrears');
+  await capture('laporan-tunggakan');
+  const arrears = await downloadCsv('NIS;Nama;Kelas;Kamar;Tagihan;Bulan;Sisa');
+  assert.ok(arrears.includes('00123;Ahmad Fauzi;7A;Al-Fatih 1;SPP '), arrears);
+  await follow(link('Kembali ke menu keuangan'), '/keuangan');
+  await follow(link('Rekap pemasukan'), '/keuangan/laporan/rekap');
+  await expectText(rupiah(200_000 + nominal));
+  await capture('laporan-rekap');
+  await downloadCsv('Tanggal;Tunai;Transfer;Selisih kode unik;Uang masuk');
+  await follow(button('Rekap bulanan'), '/keuangan/laporan/rekap');
+  await expectText(rupiah(200_000 + nominal));
+  await capture('laporan-rekap-bulanan');
+  await open(own, 'santri-detail-keuangan');
+  await expectText('Keuangan', 'SPP', 'Sisa Rp 100.000');
+
+  // 11. The ustadz sees the santri of their halaqah and nobody else.
+  await logout();
   await login(USTADZ);
   await capture('beranda-ustadz');
   assert.equal(await link('Pengguna').count(), 0, 'no admin menu for an ustadz');
+  assert.equal(await link('Keuangan').count(), 0, 'no finance menu for an ustadz');
 
   await open('/santri', 'ustadz-santri-daftar');
   await expectText('1 santri', 'Ahmad Fauzi');
@@ -242,11 +410,14 @@ try {
   await open(own, 'ustadz-santri-detail');
   await expectText('Ahmad Fauzi', 'Bapak Slamet Riyadi');
   assert.equal(await link('Ubah data santri').count(), 0);
+  assert.ok(!(await text()).includes('SPP'), 'an ustadz sees money');
 
   await openRefused(other, 403, 'ustadz-santri-lain-ditolak');
   await expectText('Akses ditolak');
   assert.ok(!(await page.content()).includes('Siti Aminah'), 'the refusal names the santri');
   await openRefused('/pengguna', 403, 'ustadz-pengguna-ditolak');
+  await openRefused('/keuangan', 403, 'ustadz-keuangan-ditolak');
+  await expectText('Akses ditolak');
   await openRefused('/tidak-ada', 404, 'tidak-ditemukan');
 
   console.log(`Lulus: ${shots} halaman, tangkapan layar di ${SCREENSHOTS}`);

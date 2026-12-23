@@ -1,0 +1,223 @@
+# Panduan Keuangan untuk Bendahara
+
+Panduan ini untuk bendahara pondok. Tulisan **tebal** adalah nama menu, tombol, atau isian yang
+ada di layar.
+
+Menu **Keuangan** hanya terlihat oleh akun **Admin** dan **Bendahara**. Akun bendahara dibuat oleh
+admin lewat **Pengguna** → **Tambah pengguna**, lalu centang **Bendahara**.
+
+Halaman depan **Keuangan** menampilkan **Uang masuk hari ini**, **Uang masuk bulan ini**,
+**Tunggakan**, **Transfer menunggu verifikasi**, dan **Kelebihan belum dikembalikan**.
+
+## 1. Persiapan (sekali di awal)
+
+### Tanggal tagihan dan zona waktu
+
+Buka **Keuangan** → **Pengaturan**.
+
+1. **Tanggal pembuatan tagihan bulanan (1 sampai 28)**: tanggal tagihan bulanan dibuat otomatis.
+2. **Zona waktu pondok**: **WIB (UTC+7)**, **WITA (UTC+8)**, atau **WIT (UTC+9)**.
+3. Tekan **Simpan**.
+
+Nama dan alamat pondok (yang tercetak di kuitansi) sudah diisi saat pengaturan awal program.
+
+### Rekening tujuan
+
+Di halaman yang sama, tekan **Tambah rekening**, isi **Nama bank**, **Nomor rekening**, dan
+**Atas nama**, lalu **Simpan**. Rekening yang tidak dipakai lagi dibuka lalu ditekan
+**Nonaktifkan**. Selama belum ada rekening, **Beranda** menampilkan pengingat.
+
+### Jenis tagihan
+
+Buka **Keuangan** → **Jenis tagihan** → **Tambah jenis tagihan**.
+
+| Isian | Keterangan |
+|---|---|
+| **Nama** | Misalnya `SPP` atau `Uang Gedung` |
+| **Nominal (Rp)** | Misalnya `300.000` |
+| **Pengulangan** | **Bulanan** (dibuat tiap bulan) atau **Sekali** (dibuat manual) |
+| **Berlaku untuk** | **Semua**, **Putra (L)**, atau **Putri (P)** |
+| **Kelas** | Kosongkan untuk semua kelas |
+
+Mengubah nominal hanya berlaku untuk tagihan **baru**. Tagihan yang sudah dibuat tidak berubah.
+Jenis yang tidak dipakai lagi: hilangkan centang **Aktif (dipakai untuk tagihan baru)**.
+
+### Potongan (beasiswa, keringanan)
+
+Buka halaman santri (**Santri** → nama santri), di bagian **Keuangan** → **Potongan** tekan
+**Tambah potongan**. Pilih **Jenis tagihan**, **Bentuk potongan** (**Nominal (Rp)** atau
+**Persen (%)**), isi **Besar potongan** dan **Alasan**, lalu **Simpan**.
+
+Potongan dipakai saat tagihan **dibuat**, jadi atur potongan sebelum tagihan bulan itu dibuat.
+Kalau terlambat, batalkan tagihannya lalu buat lagi untuk santri itu (lihat bagian 4). Santri
+yang potongannya menutup seluruh tagihan tidak ditagih.
+
+## 2. Pekerjaan harian
+
+### Menerima uang tunai
+
+1. **Keuangan** → **Bayar**.
+2. Ketik nama atau NIS di **Cari nama atau NIS**, lalu tekan nama santri.
+3. Di **Tagihan belum lunas**, tekan **Bayar** pada tagihan yang dibayar.
+4. Isi **Nominal** (sudah terisi sisa tagihan), pastikan **Metode** **Tunai**, cek
+   **Tanggal bayar**, isi **Catatan** bila perlu.
+5. Tekan **Simpan**.
+
+Satu pembayaran untuk satu tagihan. Kalau wali membayar dua tagihan, ulangi untuk tagihan kedua.
+
+### Cicilan
+
+Isi **Nominal** lebih kecil dari sisa tagihan. Tagihan berstatus **Sebagian** sampai lunas.
+Setiap cicilan punya kuitansi sendiri yang mencantumkan sisa tagihan.
+
+### Mencetak kuitansi
+
+Setelah menyimpan, tekan **Cetak kuitansi**, lalu **Cetak**. Di jendela cetak pilih kertas **A5**.
+Menu dan tombol tidak ikut tercetak. Kuitansi lama bisa dibuka lagi dari **Riwayat pembayaran**
+di halaman **Bayar** santri.
+
+### Memverifikasi transfer
+
+**Memasukkan bukti** (foto dari wali):
+
+1. **Keuangan** → **Verifikasi transfer** → **Unggah bukti transfer**.
+2. Kalau sudah tahu santrinya, cari di **Cari santri (boleh kosong)**.
+3. Pilih **Foto bukti transfer** (JPG, PNG, atau WebP, maksimal 5 MB), lalu **Unggah**.
+
+**Memeriksa bukti** (tab **Menunggu verifikasi**):
+
+1. Buka buktinya. **Cocokkan dengan mutasi rekening**, jangan hanya percaya foto.
+2. Isi **Nominal diterima** sesuai mutasi, sampai rupiah terakhir.
+3. Kalau nominalnya pas dengan sisa tagihan ditambah kode unik, muncul
+   **Cocok dengan kode unik** dan **Alokasi** terisi sendiri.
+4. Kalau tidak ada yang cocok (cicilan, atau membayar beberapa tagihan sekaligus), cari di
+   **Cari santri lain (boleh kosong)**, tekan namanya, lalu isi nominal pada tiap tagihan yang
+   dibayar.
+5. Cek **Tanggal transfer**, lalu tekan **Terima dan catat pembayaran**.
+
+Kalau buktinya salah atau uangnya tidak masuk, isi **Alasan penolakan** lalu **Tolak bukti**.
+Bukti yang sudah diterima atau ditolak tidak bisa diproses lagi.
+
+Transfer yang sudah dipastikan masuk tetapi tidak ada fotonya dicatat lewat **Bayar**, dengan
+**Metode** **Transfer (tanpa bukti)**. Kelebihan angka kode unik diisi di
+**Selisih kode unik**.
+
+### Pembulatan atau kelebihan bayar?
+
+Kalau uang diterima lebih besar dari jumlah alokasi, pilih salah satu:
+
+- **Pembulatan (paling banyak Rp 9.999)**: untuk angka kode unik (atau selisih kecil yang
+  diikhlaskan). Dihitung sebagai uang masuk, tidak mengurangi tagihan lain.
+- **Kelebihan, harus dikembalikan**: uang ini bukan pemasukan dan dicatat di
+  **Keuangan** → **Kelebihan bayar**. Setelah uangnya dikembalikan, isi
+  **Tanggal dikembalikan** lalu tekan **Tandai sudah dikembalikan**.
+
+## 3. Pekerjaan bulanan
+
+### Tagihan otomatis
+
+Pada tanggal yang diatur di **Pengaturan**, program membuat tagihan untuk semua jenis
+**Bulanan** yang aktif, bagi semua santri aktif yang sesuai. Program memeriksanya saat
+dijalankan dan setiap satu jam, jadi komputer server harus menyala. Kalau program lama tidak
+dijalankan, bulan yang terlewat disusulkan (paling banyak 12 bulan).
+
+### Tombol "Buat tagihan bulan ini"
+
+**Keuangan** → **Tagihan** → **Buat tagihan bulan ini**. Tekan tombol ini kalau:
+
+- ada santri baru atau jenis tagihan baru setelah tagihan bulan ini dibuat, atau
+- tagihan bulan ini ingin dibuat sebelum tanggalnya.
+
+Aman ditekan berkali-kali: tagihan yang sudah ada tidak dibuat dua kali.
+
+### Tagihan manual
+
+**Keuangan** → **Tagihan** → **Buat tagihan**, untuk tagihan **Sekali**, bulan tertentu, atau
+nominal khusus. Pilih **Jenis tagihan**, **Ditagihkan kepada** (**Satu santri**, **Kelas**,
+**Putra**, **Putri**, atau **Semua santri aktif**), **Bulan tagihan**, lalu tekan
+**Buat tagihan**.
+
+### Tunggakan
+
+**Keuangan** → **Laporan tunggakan**. Saring menurut **Kelas**, **Kamar**, **Jenis tagihan**,
+atau **Jatuh tempo sampai bulan** (bawaan: bulan ini), lalu tekan **Tampilkan**. Santri dengan
+tunggakan terbesar ada di atas.
+
+### Rekap pemasukan
+
+**Keuangan** → **Rekap pemasukan**.
+
+- **Rekap harian**: isi **Dari tanggal** dan **Sampai tanggal**.
+- **Rekap bulanan**: isi **Tahun**.
+
+Pembayaran yang dibatalkan tidak dihitung; pada rekap harian ditampilkan terpisah di
+**Pembayaran dibatalkan**. **Kelebihan bayar** juga ditampilkan terpisah.
+
+### Membuka CSV di Excel
+
+Tekan **Unduh CSV** di laporan tunggakan, rekap, atau bagian **Keuangan** halaman santri.
+Pemisah kolomnya titik koma (`;`).
+
+Supaya NIS yang diawali nol (misalnya `00123`) tidak berubah menjadi `123`, jangan klik dua kali
+file-nya. Buka Excel, pilih **Data** → **From Text/CSV** (Dari Teks/CSV), pilih file-nya,
+pastikan pemisahnya **titik koma**, lalu jadikan kolom NIS bertipe **Text**.
+
+## 4. Memperbaiki kesalahan
+
+Data keuangan tidak pernah dihapus. Yang salah **dibatalkan** dengan alasan, dan tetap tercatat.
+
+### Membatalkan pembayaran
+
+Buka pembayarannya, tekan **Batalkan pembayaran**, isi **Alasan pembatalan**, lalu
+**Ya, batalkan**. Akibatnya:
+
+- tagihannya terbuka lagi;
+- nomor kuitansinya tidak dipakai ulang, dan kuitansinya bertanda **DIBATALKAN**;
+- kode unik tagihan tetap, kecuali sudah dipakai tagihan lain; kalau begitu tagihan mendapat
+  kode baru. Cek **Nominal transfer** di halaman tagihan sebelum memberi tahu wali.
+
+Kalau pembayaran itu berasal dari bukti transfer, buktinya tetap **Diterima** dan catatan
+kelebihan bayarnya (kalau ada) **tidak** ikut batal. Catat ulang pembayaran yang benar lewat
+**Bayar** → **Transfer (tanpa bukti)**.
+
+### Membatalkan tagihan
+
+Buka tagihannya (**Keuangan** → **Tagihan**), tekan **Batalkan tagihan**, isi alasan, lalu
+**Ya, batalkan**. Tagihan yang sudah ada pembayarannya harus dibatalkan pembayarannya dulu.
+
+Kode unik tagihan yang dibatalkan bisa dipakai tagihan lain. Tagihan yang dibatalkan **tidak**
+dibuat lagi oleh tagihan otomatis, tombol, atau pembuatan per kelompok. Kalau santri itu tetap
+harus ditagih, buat lewat **Buat tagihan** dengan **Ditagihkan kepada** **Satu santri**.
+
+## 5. Tanya jawab
+
+### Apa itu kode unik, dan kenapa nominal transfernya ganjil?
+
+Setiap tagihan yang belum lunas punya angka kecil yang berbeda, mulai dari `001`. **Nominal
+transfer** adalah sisa tagihan ditambah kode itu. Contoh: sisa Rp 300.000 dengan kode `027`
+menjadi Rp 300.027. Dengan begitu, mutasi rekening menunjukkan siapa yang mentransfer walaupun
+wali tidak menulis keterangan.
+
+Kode hanya untuk transfer. Pembayaran tunai tidak memakainya. Kalau wali mentransfer tanpa kode,
+terima buktinya dengan mencari nama santri.
+
+### Jam komputer server salah. Bagaimana?
+
+Tanggal pembayaran dan bulan tagihan mengikuti jam komputer server. Betulkan dulu jam dan
+tanggalnya. Kalau tanggalnya sangat tidak wajar (sebelum tahun 2000 atau sesudah 2100) muncul
+pesan **Tanggal di komputer server tidak wajar. Periksa jam komputer.** dan tagihan tidak dibuat.
+
+Kalau jam sempat maju dan tagihan bulan yang belum waktunya sudah terbuat:
+
+1. betulkan jam;
+2. batalkan tagihan yang salah;
+3. sampai bulan yang salah itu terlewati, tagihan otomatis tidak berjalan, jadi tekan
+   **Buat tagihan bulan ini** setiap bulan;
+4. saat bulan yang tagihannya dibatalkan tiba, buat tagihannya per santri (**Satu santri**).
+
+Tanggal bayar yang salah pada pembayaran diperbaiki dengan membatalkannya lalu mencatat ulang.
+
+### Muncul "Kode unik habis"
+
+Ada lebih dari 9.999 tagihan yang belum lunas sekaligus, sehingga tidak ada kode tersisa.
+Lunasi atau batalkan sebagian tagihan lama, lalu buat tagihan lagi.

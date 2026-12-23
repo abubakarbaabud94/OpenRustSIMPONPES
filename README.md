@@ -15,13 +15,20 @@ Server berjalan di port `8080`. Pilihan yang tersedia:
 - `--port <nomor>`: port server (bawaan: isi `config.toml`)
 - `--no-browser`: tidak membuka browser otomatis
 
+## Keuangan
+
+Jenis tagihan dan potongan, tagihan bulanan otomatis atau manual, pembayaran tunai dan cicilan,
+kuitansi A5, verifikasi foto bukti transfer dengan kode unik, kelebihan bayar, pembatalan,
+laporan tunggakan dan rekap pemasukan, serta ekspor CSV. Cara pakainya:
+[Panduan Keuangan untuk Bendahara](docs/keuangan.md).
+
 ## Ukuran program
 
-Program hasil `cargo build --release` (Linux x86_64) berukuran 12,0 MB. Target: ≤ 25 MB.
+Program hasil `cargo build --release` (Linux x86_64) berukuran 14,3 MB. Target: ≤ 25 MB.
 
 ## Uji browser
 
-Uji menyeluruh di layar selebar 360 px. Butuh Node.js serta paket `playwright` dan Chromium-nya
+Uji menyeluruh di layar selebar 360 px, termasuk alur keuangan bendahara. Butuh Node.js serta paket `playwright` dan Chromium-nya
 yang dipasang di luar repositori ini. Untuk pemasangan global, `run.sh` mengisi `NODE_PATH`
 dengan `npm root -g` kalau belum diisi; kalau menjalankan `smoke.mjs` langsung, awali dengan
 `NODE_PATH="$(npm root -g)"`.
