@@ -432,3 +432,60 @@ async fn fees_audited() {
     assert!(rows[1].4.contains("350000"));
     assert!(rows[3].4.contains("Yatim"));
 }
+
+#[tokio::test]
+async fn class_used_by_a_fee_type_cannot_be_deleted() {
+    let app = TestApp::new().await;
+    app.create_user("admin", PASSWORD, &["admin"]).await;
+    assert_redirects(&app.login("admin", PASSWORD).await, "/");
+    let class = class_id(&app, "1A").await;
+    let id = class.to_string();
+    for name in ["Daftar", "Makan", "SPP", "Seragam"] {
+        let mut fields = fee(name, "1000", "bulanan", "");
+        fields.push(("class_id", &id));
+        assert_redirects(&app.post_form(NEW, &fields).await, LIST);
+    }
+    // An inactive fee type counts too.
+    let fees_now = all_fees(&app).await;
+    let spp = fees_now.iter().find(|f| f.name == "SPP").unwrap().id;
+    let mut fields = fee("SPP", "1000", "bulanan", "");
+    fields.push(("class_id", &id));
+    assert_redirects(
+        &app.post_form(&format!("{LIST}/{spp}"), &fields).await,
+        LIST,
+    );
+
+    let delete = format!("/kelas/{class}/hapus");
+    assert_refused(
+        &app.post_form(&delete, &[]).await,
+        "Kelas ini masih dipakai jenis tagihan Daftar, Makan, Seragam.",
+    );
+    for stored in all_fees(&app).await {
+        assert_eq!(stored.class_ids, [class], "{}", stored.name);
+    }
+
+    // Only the inactive one left.
+    for stored in all_fees(&app).await {
+        if stored.name != "SPP" {
+            let path = format!("{LIST}/{}", stored.id);
+            let fields = fee(&stored.name, "1000", "bulanan", "");
+            assert_redirects(&app.post_form(&path, &fields).await, LIST);
+        }
+    }
+    assert_refused(
+        &app.post_form(&delete, &[]).await,
+        "Kelas ini masih dipakai jenis tagihan SPP.",
+    );
+
+    let res = app
+        .post_form(&format!("{LIST}/{spp}"), &fee("SPP", "1000", "bulanan", ""))
+        .await;
+    assert_redirects(&res, LIST);
+    assert_redirects(&app.post_form(&delete, &[]).await, "/kelas");
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM classes WHERE id = ?")
+        .bind(class)
+        .fetch_one(&app.state.pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+}

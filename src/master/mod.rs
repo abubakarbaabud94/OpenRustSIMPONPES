@@ -110,6 +110,8 @@ pub enum ChangeError {
     InvalidUstadz,
     /// The number of santri still placed in the row.
     InUse(i64),
+    /// Up to three of the fee types that are limited to the class.
+    UsedByFees(Vec<String>),
     Internal(anyhow::Error),
 }
 
@@ -258,7 +260,8 @@ pub async fn save(
     Ok(saved)
 }
 
-/// Deletes a row that no santri is placed in.
+/// Deletes a row that no santri is placed in. A class must not be in the scope of
+/// a fee type either.
 pub async fn delete(pool: &SqlitePool, actor: i64, kind: Kind, id: i64) -> Result<(), ChangeError> {
     // The write lock is held from the count to the delete.
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -277,6 +280,21 @@ pub async fn delete(pool: &SqlitePool, actor: i64, kind: Kind, id: i64) -> Resul
             .await?;
         if used > 0 {
             return Err(ChangeError::InUse(used));
+        }
+    }
+    // Deleting would drop the class from the scope, and a fee type without any
+    // class applies to all of them.
+    if kind == Kind::Placement(MasterKind::Class) {
+        let fees: Vec<String> = sqlx::query_scalar(
+            "SELECT f.name FROM fee_types f \
+             JOIN fee_type_classes c ON c.fee_type_id = f.id \
+             WHERE c.class_id = ? ORDER BY f.name LIMIT 3",
+        )
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await?;
+        if !fees.is_empty() {
+            return Err(ChangeError::UsedByFees(fees));
         }
     }
     let sql = format!("DELETE FROM {table} WHERE id = ?");

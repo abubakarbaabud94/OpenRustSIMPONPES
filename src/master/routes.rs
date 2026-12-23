@@ -231,6 +231,10 @@ fn message(error: ChangeError) -> Result<String, AppError> {
         ChangeError::InUse(santri) => {
             Ok(format!("Tidak bisa dihapus: masih dipakai {santri} santri"))
         }
+        ChangeError::UsedByFees(fees) => Ok(format!(
+            "Kelas ini masih dipakai jenis tagihan {}.",
+            fees.join(", ")
+        )),
         ChangeError::NotFound => Err(AppError::NotFound),
         ChangeError::Internal(error) => Err(error.into()),
     }
