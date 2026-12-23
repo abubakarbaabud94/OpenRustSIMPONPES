@@ -278,9 +278,16 @@ async fn generate_monthly(
     )
     .fetch_all(&mut *tx)
     .await?;
-    // Without a monthly fee the period does not count as generated: a fee added
-    // later is then picked up by the next run.
-    if fee_ids.is_empty() {
+    // Read in this transaction, so that the setting never moves backwards.
+    let last: Option<String> = sqlx::query_scalar("SELECT value FROM app_settings WHERE key = ?")
+        .bind(LAST_PERIOD)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let last = last.as_deref().and_then(month_index);
+    // Before the first generation a period without a monthly fee does not count,
+    // so that a fee added later that month is picked up by the next run. After
+    // it every period counts, so that no fee is ever billed for past months.
+    if last.is_none() && fee_ids.is_empty() {
         return Ok(GenerateReport::default());
     }
     let santri = targeted(&mut tx, &Target::AllActive).await?;
@@ -314,12 +321,7 @@ async fn generate_monthly(
         }
     }
 
-    // Read in this transaction, so that the setting never moves backwards.
-    let last: Option<String> = sqlx::query_scalar("SELECT value FROM app_settings WHERE key = ?")
-        .bind(LAST_PERIOD)
-        .fetch_optional(&mut *tx)
-        .await?;
-    if last.as_deref().and_then(month_index) < month_index(period) {
+    if last < month_index(period) {
         settings::set_in(&mut tx, LAST_PERIOD, period).await?;
     }
     let source = if actor.is_some() {

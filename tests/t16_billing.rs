@@ -467,3 +467,34 @@ async fn button_reports_used_up_codes() {
     assert_eq!(count(&app, "SELECT COUNT(*) FROM bills").await, 9999);
     assert_eq!(last(&app).await, None);
 }
+
+#[tokio::test]
+async fn months_without_monthly_fees_are_never_billed_later() {
+    let app = TestApp::new().await;
+    let spp = add_spp(&app).await;
+    app.create_santri("001", "Aisyah", "P", None).await;
+    run(&app, date(2027, 1, 10)).await;
+
+    exec(&app, "UPDATE fee_types SET active = 0 WHERE id = ?", spp).await;
+    for month in [2, 3] {
+        let result = run(&app, date(2027, month, 10)).await;
+        assert_eq!(result[0].1, GenerateReport::default());
+    }
+    assert_eq!(last(&app).await.as_deref(), Some("2027-03"));
+    let details: Vec<String> =
+        sqlx::query_scalar("SELECT detail FROM audit_log WHERE action = 'generate' ORDER BY id")
+            .fetch_all(&app.state.pool)
+            .await
+            .unwrap();
+    assert_eq!(details.len(), 3);
+    for detail in &details[1..] {
+        let detail: serde_json::Value = serde_json::from_str(detail).unwrap();
+        for key in ["created", "existing", "exempt", "skipped_scope"] {
+            assert_eq!(detail[key], 0, "{detail}");
+        }
+    }
+
+    exec(&app, "UPDATE fee_types SET active = 1 WHERE id = ?", spp).await;
+    run(&app, date(2027, 4, 10)).await;
+    assert_eq!(periods(&app).await, ["2027-01", "2027-04"]);
+}
