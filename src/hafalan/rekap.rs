@@ -3,7 +3,7 @@
 //!
 //! A stored row whose ayat are not a valid Quran range is logged and skipped.
 
-use sqlx::{QueryBuilder, SqlitePool};
+use sqlx::{QueryBuilder, SqliteConnection, SqlitePool};
 use time::format_description::well_known::Iso8601;
 use time::{Date, Duration};
 
@@ -81,6 +81,10 @@ struct Counted {
 /// The ayat of the santri's valid setoran whose type adds to the hafalan and
 /// whose grade counts.
 pub async fn total(pool: &SqlitePool, santri_id: i64) -> anyhow::Result<Total> {
+    total_in(&mut *pool.acquire().await?, santri_id).await
+}
+
+async fn total_in(conn: &mut SqliteConnection, santri_id: i64) -> anyhow::Result<Total> {
     let rows: Vec<Counted> = sqlx::query_as(
         "SELECT s.id, s.start_surah, s.start_ayah, s.end_surah, s.end_ayah \
          FROM setoran s \
@@ -89,7 +93,7 @@ pub async fn total(pool: &SqlitePool, santri_id: i64) -> anyhow::Result<Total> {
          WHERE s.santri_id = ? AND s.status = 'sah' AND t.adds = 1 AND g.counts = 1",
     )
     .bind(santri_id)
-    .fetch_all(pool)
+    .fetch_all(conn)
     .await?;
     let mut coverage = Coverage::new();
     for range in rows.iter().filter_map(|row| row.span.range(row.id)) {
@@ -115,7 +119,7 @@ struct Recorded {
 /// The date of each of the santri's valid setoran from `from` (to `to`, if
 /// given), with the ayat it adds to the hafalan: 0 if it does not count.
 async fn recorded(
-    pool: &SqlitePool,
+    conn: &mut SqliteConnection,
     santri_id: i64,
     from: Date,
     to: Option<Date>,
@@ -131,7 +135,7 @@ async fn recorded(
     .bind(santri_id)
     .bind(from.to_string())
     .bind(to.map_or_else(|| "9999-12-31".to_owned(), |to| to.to_string()))
-    .fetch_all(pool)
+    .fetch_all(conn)
     .await?;
     Ok(rows
         .into_iter()
@@ -163,7 +167,8 @@ pub async fn weekly(
         return Ok(found);
     };
     let sunday = this_monday + Duration::days(6);
-    for (date, ayat) in recorded(pool, santri_id, first, Some(sunday)).await? {
+    let conn = &mut *pool.acquire().await?;
+    for (date, ayat) in recorded(conn, santri_id, first, Some(sunday)).await? {
         let index = (date - first).whole_days() / 7;
         if let Some(week) = usize::try_from(index).ok().and_then(|i| found.get_mut(i)) {
             week.setoran += 1;
@@ -179,16 +184,25 @@ pub async fn summary_since(
     santri_id: i64,
     from: Date,
 ) -> anyhow::Result<Summary> {
-    let period = recorded(pool, santri_id, from, None).await?;
+    summary_since_in(&mut *pool.acquire().await?, santri_id, from).await
+}
+
+/// [`summary_since`] inside a transaction.
+pub async fn summary_since_in(
+    conn: &mut SqliteConnection,
+    santri_id: i64,
+    from: Date,
+) -> anyhow::Result<Summary> {
+    let period = recorded(conn, santri_id, from, None).await?;
     let last: Option<String> = sqlx::query_scalar(
         "SELECT recorded_on FROM setoran WHERE santri_id = ? AND status = 'sah' \
          ORDER BY recorded_on DESC LIMIT 1",
     )
     .bind(santri_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *conn)
     .await?;
     Ok(Summary {
-        total: total(pool, santri_id).await?,
+        total: total_in(conn, santri_id).await?,
         setoran: period.len().try_into()?,
         new_ayat: period.iter().map(|(_, ayat)| ayat).sum(),
         last: last.as_deref().and_then(parse_date),

@@ -1561,6 +1561,7 @@ dependencies = [
  "csv",
  "encoding_rs",
  "futures-util",
+ "hmac",
  "local-ip-address",
  "qrcode",
  "rand",

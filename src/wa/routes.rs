@@ -1,8 +1,8 @@
 //! The pages under `/wa`, for admins, except that the treasurer may send the
-//! messages about money by hand.
+//! messages about money by hand; and the webhook, which is for Meta.
 
 use askama::Template;
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Form, Router};
@@ -10,11 +10,13 @@ use serde::Deserialize;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
+use super::inbox::{self, InboxError};
 use super::notify::{self, Reminder};
 use super::outbox::{self, MsgKind, Row, Status};
 use super::require_wa_admin;
 use super::settings::{self, Mode, RekapFrequency, SettingsError, SettingsForm};
 use super::template::Kind;
+use super::webhook;
 use crate::app::AppState;
 use crate::auth::CurrentUser;
 use crate::error::AppError;
@@ -23,6 +25,7 @@ use crate::santri::{self, PAGE_SIZE};
 
 const SETTINGS_PATH: &str = "/wa/pengaturan";
 const SEND_PATH: &str = "/wa/kirim";
+const INBOX_PATH: &str = "/wa/masuk";
 /// The most characters of a message shown in a list.
 const SNIPPET_CHARS: usize = 120;
 
@@ -34,6 +37,15 @@ pub fn router() -> Router<AppState> {
         .route("/wa/kirim/{id}/sudah", post(mark_sent))
         .route("/wa/kirim/{id}/ulang", post(try_again))
         .route("/wa/antrean", get(queue_page))
+        .route(INBOX_PATH, get(inbox_page))
+        .route("/wa/masuk/{id}/balas", post(answer))
+        .route("/wa/masuk/{id}/selesai", post(close))
+        .route(
+            "/wa/webhook",
+            get(webhook::verify)
+                .post(webhook::receive)
+                .layer(DefaultBodyLimit::max(webhook::MAX_BODY_BYTES)),
+        )
         .route("/keuangan/santri/{id}/kirim-tagihan", post(remind))
 }
 
@@ -72,6 +84,8 @@ struct SettingsPage<'a> {
     retype_secrets: bool,
     /// Why the worker stopped sending, if it did.
     account_error: Option<String>,
+    /// How many incoming messages are open.
+    inbox: u64,
 }
 
 async fn page(
@@ -102,6 +116,7 @@ async fn page(
             .iter()
             .any(|secret| !secret.trim().is_empty()),
         account_error: settings::account_error(&state.pool).await?,
+        inbox: inbox::open_count(&state.pool).await?,
     }
     .render()
     .map_err(anyhow::Error::from)?;
@@ -155,11 +170,16 @@ fn percent_encode(text: &str) -> String {
     out
 }
 
-fn line(row: Row, zone: clock::Zone) -> Line {
-    let date = OffsetDateTime::parse(&row.created_at, &Rfc3339).map_or_else(
-        |_| row.created_at.clone(),
+/// The date on which a stored time falls in the pondok's zone.
+fn local_date_label(stored: &str, zone: clock::Zone) -> String {
+    OffsetDateTime::parse(stored, &Rfc3339).map_or_else(
+        |_| stored.to_owned(),
         |time| date_label(&clock::local_date_of(time, zone).to_string()),
-    );
+    )
+}
+
+fn line(row: Row, zone: clock::Zone) -> Line {
+    let date = local_date_label(&row.created_at, zone);
     let mut snippet: String = row.body.chars().take(SNIPPET_CHARS).collect();
     if snippet.len() < row.body.len() {
         snippet.push('…');
@@ -221,6 +241,8 @@ struct SendPage<'a> {
     more: bool,
     retried: Option<usize>,
     account_error: Option<String>,
+    /// How many incoming messages are open; only shown to admins.
+    inbox: u64,
 }
 
 async fn send_page(
@@ -252,6 +274,7 @@ async fn send_page(
         more: u64::from(page) < pages(total),
         retried: query.ulang.parse().ok(),
         account_error: settings::account_error(&state.pool).await?,
+        inbox: inbox::open_count(&state.pool).await?,
     })
 }
 
@@ -269,6 +292,7 @@ struct QueuePage<'a> {
     /// Whether there is a next page.
     more: bool,
     account_error: Option<String>,
+    inbox: u64,
 }
 
 async fn queue_page(
@@ -291,7 +315,121 @@ async fn queue_page(
         pages: pages(total),
         more: u64::from(page) < pages(total),
         account_error: settings::account_error(&state.pool).await?,
+        inbox: inbox::open_count(&state.pool).await?,
     })
+}
+
+/// An incoming message as the inbox shows it.
+struct Incoming {
+    row: inbox::Row,
+    name: String,
+    date: String,
+    /// What was typed into its answer box, when the answer was refused.
+    typed: String,
+}
+
+#[derive(Template)]
+#[template(path = "wa/masuk.html")]
+struct InboxPage<'a> {
+    user: Option<&'a CurrentUser>,
+    rows: &'a [Incoming],
+    total: u64,
+    page: u32,
+    pages: u64,
+    /// Whether there is a next page.
+    more: bool,
+    error: Option<&'a str>,
+}
+
+/// The inbox; `refused` is an answer that was not accepted: the message, what
+/// was typed and why.
+async fn inbox_view(
+    state: &AppState,
+    user: &CurrentUser,
+    page: u32,
+    refused: Option<(i64, &str, &str)>,
+) -> Result<Response, AppError> {
+    let mut page = page;
+    let (mut rows, total) = inbox::needs_admin(&state.pool, page).await?;
+    if u64::from(page) > pages(total) {
+        page = u32::try_from(pages(total)).map_err(anyhow::Error::from)?;
+        rows = inbox::needs_admin(&state.pool, page).await?.0;
+    }
+    let zone = finance_settings::zone(&state.pool).await?;
+    let rows: Vec<Incoming> = rows
+        .into_iter()
+        .map(|row| Incoming {
+            name: row
+                .guardian_name
+                .clone()
+                .unwrap_or_else(|| "Tanpa nama".to_owned()),
+            date: local_date_label(&row.received_at, zone),
+            typed: refused
+                .filter(|(id, ..)| *id == row.id)
+                .map_or_else(String::new, |(_, typed, _)| typed.to_owned()),
+            row,
+        })
+        .collect();
+    render(InboxPage {
+        user: Some(user),
+        rows: &rows,
+        total,
+        page,
+        pages: pages(total),
+        more: u64::from(page) < pages(total),
+        error: refused.map(|(.., error)| error),
+    })
+}
+
+async fn inbox_page(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Query(query): Query<ListQuery>,
+) -> Result<Response, AppError> {
+    require_wa_admin(&user)?;
+    inbox_view(&state, &user, page_number(&query.page), None).await
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Answer {
+    text: String,
+}
+
+fn back_to_inbox(query: &ListQuery) -> Response {
+    let page = page_number(&query.page);
+    Redirect::to(&format!("{INBOX_PATH}?page={page}")).into_response()
+}
+
+async fn answer(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<i64>,
+    Query(query): Query<ListQuery>,
+    Form(form): Form<Answer>,
+) -> Result<Response, AppError> {
+    require_wa_admin(&user)?;
+    match inbox::reply(&state.pool, user.id, id, &form.text).await {
+        // Handled already: most likely the button was pressed twice.
+        Ok(()) | Err(InboxError::Handled) => Ok(back_to_inbox(&query)),
+        Err(InboxError::Internal(error)) => Err(error.into()),
+        Err(error) => {
+            let message = error.message().ok_or(AppError::NotFound)?;
+            let refused = Some((id, form.text.as_str(), message));
+            inbox_view(&state, &user, page_number(&query.page), refused).await
+        }
+    }
+}
+
+async fn close(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<i64>,
+    Query(query): Query<ListQuery>,
+) -> Result<Response, AppError> {
+    require_wa_admin(&user)?;
+    inbox::mark_handled(&state.pool, user.id, id).await?;
+    Ok(back_to_inbox(&query))
 }
 
 fn render(page: impl Template) -> Result<Response, AppError> {

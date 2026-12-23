@@ -1,0 +1,36 @@
+{% extends "layout.html" %}
+{% block title %}Kotak masuk - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Kotak masuk</h1>
+<p><a href="/wa/kirim">Kirim pesan</a> · <a href="/wa/antrean">Semua pesan</a> · <a href="/wa/pengaturan">Pengaturan WhatsApp</a></p>
+{% if let Some(error) = error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+<p class="muted">{{ total }} pesan, halaman {{ page }} dari {{ pages }}</p>
+<ul class="items">
+  {% for one in rows %}
+  <li>
+    <strong>{{ one.name }}</strong> · {{ one.row.from_number }}
+    <div class="muted">{{ one.date }}</div>
+    {% if one.row.kind == "gambar" %}
+    <div class="error">Foto belum tersimpan. Minta wali mengirim ulang.</div>
+    {% elif one.row.kind == "lain" %}
+    <div class="muted">Pesan bukan teks. Buka WhatsApp untuk melihatnya.</div>
+    {% endif %}
+    {% if let Some(body) = &one.row.body %}<div>{{ body }}</div>{% endif %}
+    <form method="post" action="/wa/masuk/{{ one.row.id }}/balas?page={{ page }}" class="stack">
+      <label for="balas-{{ one.row.id }}">Balasan</label>
+      <textarea id="balas-{{ one.row.id }}" name="text" rows="3" maxlength="1000" required>{{ one.typed }}</textarea>
+      <button type="submit">Kirim balasan</button>
+    </form>
+    <form method="post" action="/wa/masuk/{{ one.row.id }}/selesai?page={{ page }}" class="stack">
+      <button type="submit" class="choice">Tandai selesai tanpa balasan</button>
+    </form>
+  </li>
+  {% else %}
+  <li class="muted">Kotak masuk kosong.</li>
+  {% endfor %}
+</ul>
+<p class="pager">
+  {% if page > 1 %}<a href="/wa/masuk?page={{ page - 1 }}">Sebelumnya</a>{% endif %}
+  {% if more %}<a href="/wa/masuk?page={{ page + 1 }}">Berikutnya</a>{% endif %}
+</p>
+{% endblock %}
