@@ -12,6 +12,7 @@ use crate::assets;
 use crate::auth::routes as auth_routes;
 use crate::config::DataDir;
 use crate::error::AppError;
+use crate::setup::code::SetupCode;
 use crate::setup::routes as setup_routes;
 
 #[derive(Clone)]
@@ -20,8 +21,8 @@ pub struct AppState {
     pub data_dir: Arc<DataDir>,
     /// The port the server listens on, for the address shown to users.
     pub port: u16,
-    /// Asked from other devices by the setup wizard. `None` once set up.
-    pub setup_code: Option<Arc<str>>,
+    /// Asked from other devices by the setup wizard.
+    pub setup_code: Arc<SetupCode>,
 }
 
 pub fn build_router(state: AppState) -> Router {

@@ -6,7 +6,7 @@ use askama::Template;
 use axum::Extension;
 use axum::extract::multipart::{Multipart, MultipartError};
 use axum::extract::{ConnectInfo, Request, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Redirect, Response};
 use time::OffsetDateTime;
@@ -17,6 +17,7 @@ use crate::auth::{CurrentUser, Role, password, rate_limit};
 use crate::db;
 use crate::error::AppError;
 use crate::setup;
+use crate::setup::code::Verdict;
 
 const MIN_PASSWORD_CHARS: usize = 8;
 const MAX_LOGO_BYTES: usize = 1024 * 1024;
@@ -25,6 +26,8 @@ const MAX_LOGO_BYTES: usize = 1024 * 1024;
 pub const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 
 const WRONG_CODE: &str = "Kode pengaturan awal salah";
+const CODE_LOCKED: &str = "Terlalu banyak kode salah. Kode baru ditampilkan di PC server, \
+                           coba lagi dalam 1 menit.";
 const LOGO_TOO_BIG: &str = "Ukuran logo maksimal 1 MB";
 const LOGO_WRONG_TYPE: &str = "Logo harus berupa gambar PNG atau JPG";
 
@@ -104,39 +107,35 @@ pub async fn require_setup(
 
 type Peer = Option<Extension<ConnectInfo<SocketAddr>>>;
 
-/// Only the browser on the server PC may set up without the code.
-fn needs_code(peer: Peer) -> bool {
-    !rate_limit::is_loopback_peer(peer.map(|Extension(ConnectInfo(addr))| addr))
+/// Only the browser on the server PC may set up without the code. A tunnel also
+/// connects from this machine, but names its visitor in `CF-Connecting-IP`; the
+/// header can only make the check stricter.
+fn needs_code(peer: Peer, headers: &HeaderMap) -> bool {
+    let peer = peer.map(|Extension(ConnectInfo(addr))| addr);
+    !rate_limit::is_loopback_peer(peer) || headers.contains_key("CF-Connecting-IP")
 }
 
-/// Compares in time that depends only on the length, which is not a secret.
-fn code_matches(expected: Option<&str>, given: &str) -> bool {
-    let Some(expected) = expected else {
-        return false;
-    };
-    let difference = expected
-        .bytes()
-        .zip(given.bytes())
-        .fold(0, |acc, (a, b)| acc | (a ^ b));
-    expected.len() == given.len() && std::hint::black_box(difference) == 0
-}
-
-pub async fn setup_page(State(state): State<AppState>, peer: Peer) -> Result<Response, AppError> {
+pub async fn setup_page(
+    State(state): State<AppState>,
+    peer: Peer,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
     if setup::is_done(&state.pool).await? {
         return Ok(Redirect::to("/").into_response());
     }
-    show(&SetupForm::default(), needs_code(peer), None)
+    show(&SetupForm::default(), needs_code(peer, &headers), None)
 }
 
 pub async fn submit(
     State(state): State<AppState>,
     peer: Peer,
+    headers: HeaderMap,
     multipart: Multipart,
 ) -> Result<Response, AppError> {
     if setup::is_done(&state.pool).await? {
         return Err(AppError::Forbidden);
     }
-    let needs_code = needs_code(peer);
+    let needs_code = needs_code(peer, &headers);
     let mut form = SetupForm::default();
     if let Err(error) = read_form(multipart, &mut form).await {
         // Only the logo, the last field, can be large enough for this.
@@ -145,8 +144,19 @@ pub async fn submit(
         }
         return Err(AppError::BadRequest("Formulir tidak bisa dibaca.".into()));
     }
-    if needs_code && !code_matches(state.setup_code.as_deref(), &form.setup_code) {
-        return show(&form, needs_code, Some(WRONG_CODE));
+    if needs_code {
+        let refused = match state.setup_code.verify(&form.setup_code) {
+            Verdict::Accepted => None,
+            Verdict::Wrong => Some(WRONG_CODE),
+            Verdict::Rotated(code) => {
+                println!("Kode pengaturan awal baru: {code}");
+                Some(CODE_LOCKED)
+            }
+            Verdict::Locked => Some(CODE_LOCKED),
+        };
+        if let Some(message) = refused {
+            return show(&form, needs_code, Some(message));
+        }
     }
     let logo_extension = match validate(&form) {
         Ok(extension) => extension,

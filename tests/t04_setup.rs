@@ -8,6 +8,8 @@ use common::{TestApp, TestResponse};
 use openrustsimponpes::setup;
 
 const WRONG_CODE: &str = "Kode pengaturan awal salah";
+const LOCKED: &str = "Terlalu banyak kode salah. Kode baru ditampilkan di PC server, \
+                      coba lagi dalam 1 menit.";
 const CODE_FIELD: &str = r#"name="setup_code""#;
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nisi gambar";
 const JPG: &[u8] = b"\xFF\xD8\xFF\xE0isi gambar";
@@ -37,6 +39,13 @@ async fn fresh_on_server_pc() -> TestApp {
     let mut app = TestApp::new_fresh().await;
     app.ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
     app
+}
+
+fn current_code(app: &TestApp) -> String {
+    app.state
+        .setup_code
+        .current()
+        .expect("code on a fresh install")
 }
 
 /// The valid form plus the setup code field.
@@ -291,24 +300,20 @@ async fn home_shows_lan_address_and_qr() {
 #[tokio::test]
 async fn setup_from_lan_requires_code() {
     let app = TestApp::new_fresh().await;
-    let code = app
-        .state
-        .setup_code
-        .clone()
-        .expect("code on a fresh install");
+    let code = current_code(&app);
     assert_eq!(code.len(), 6);
     assert!(code.bytes().all(|b| b.is_ascii_digit()));
 
     let page = app.get("/setup").await;
     assert!(page.body.contains(CODE_FIELD));
     assert!(page.body.contains("Lihat di layar/konsol PC server"));
-    assert!(!page.body.contains(&*code));
+    assert!(!page.body.contains(&code));
 
     // Differs from the real code in the last digit only.
     let last = if code.ends_with('0') { "1" } else { "0" };
     let near = format!("{}{last}", &code[..5]);
     let long = format!("{code}0");
-    for wrong in [near.as_str(), &code[..5], long.as_str(), ""] {
+    for wrong in [near.as_str(), &code[..5], long.as_str()] {
         let res = submit_with_code(&app, wrong).await;
         assert_eq!(res.status, StatusCode::OK, "{wrong:?}");
         assert!(res.body.contains(WRONG_CODE), "{wrong:?}");
@@ -355,4 +360,74 @@ async fn forwarded_header_does_not_waive_the_code() {
         .body(Body::from("--x--\r\n"))
         .unwrap();
     assert!(app.send(post).await.body.contains(WRONG_CODE));
+}
+
+#[tokio::test]
+async fn tunnel_request_requires_code() {
+    // cloudflared connects from this machine and names the visitor in a header.
+    let app = fresh_on_server_pc().await;
+    let get = Request::get("/setup")
+        .header("CF-Connecting-IP", "203.0.113.9")
+        .body(Body::empty())
+        .unwrap();
+    assert!(app.send(get).await.body.contains(CODE_FIELD));
+
+    let post = |code: &str| {
+        let mut body = String::new();
+        for (name, value) in FIELDS.iter().copied().chain([("setup_code", code)]) {
+            body.push_str(&format!(
+                "--x\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+            ));
+        }
+        body.push_str("--x--\r\n");
+        Request::post("/setup")
+            .header("CF-Connecting-IP", "203.0.113.9")
+            .header(header::CONTENT_TYPE, "multipart/form-data; boundary=x")
+            .body(Body::from(body))
+            .unwrap()
+    };
+    let res = app.send(post("")).await;
+    assert!(res.body.contains(WRONG_CODE));
+    assert_nothing_created(&app).await;
+    assert_redirects(&app.send(post(&current_code(&app))).await, "/");
+}
+
+#[tokio::test]
+async fn five_wrong_codes_rotate_code() {
+    let mut app = TestApp::new_fresh().await;
+    let old = current_code(&app);
+    let wrong = if old == "000000" { "111111" } else { "000000" };
+    for _ in 0..4 {
+        let res = submit_with_code(&app, wrong).await;
+        assert!(res.body.contains(WRONG_CODE));
+    }
+    assert_eq!(current_code(&app), old);
+
+    // The fifth, from another address: the count is for all sources together.
+    app.ip = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 2));
+    let res = submit_with_code(&app, wrong).await;
+    assert!(res.body.contains(LOCKED), "fifth wrong code");
+    let new = current_code(&app);
+    assert_ne!(new, old);
+
+    // Nothing is accepted during the lock, not even the new code.
+    let res = submit_with_code(&app, &new).await;
+    assert!(res.body.contains(LOCKED));
+    assert_nothing_created(&app).await;
+
+    app.state.setup_code.end_lock();
+    let res = submit_with_code(&app, &old).await;
+    assert!(res.body.contains(WRONG_CODE), "old code after rotation");
+    assert_nothing_created(&app).await;
+    assert_redirects(&submit_with_code(&app, &new).await, "/");
+}
+
+#[tokio::test]
+async fn server_pc_is_not_affected_by_the_lock() {
+    let mut app = TestApp::new_fresh().await;
+    for _ in 0..5 {
+        submit_with_code(&app, "salah").await;
+    }
+    app.ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    assert_redirects(&submit(&app).await, "/");
 }

@@ -12,7 +12,8 @@ use axum::http::{HeaderMap, Request, StatusCode, header};
 use openrustsimponpes::app::{AppState, build_router};
 use openrustsimponpes::auth::password;
 use openrustsimponpes::config::{self, DataDir};
-use openrustsimponpes::{db, setup};
+use openrustsimponpes::db;
+use openrustsimponpes::setup::code::SetupCode;
 use tempfile::TempDir;
 use tower::ServiceExt;
 
@@ -35,7 +36,7 @@ pub struct TestApp {
 impl TestApp {
     /// An installation on which the setup wizard has been completed.
     pub async fn new() -> Self {
-        let app = Self::build(None).await;
+        let app = Self::build(SetupCode::none()).await;
         sqlx::query(
             "INSERT INTO pondok_profile(id, name, created_at) \
              VALUES (1, 'Pondok Uji', strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))",
@@ -48,10 +49,10 @@ impl TestApp {
 
     /// An installation that has not been set up yet.
     pub async fn new_fresh() -> Self {
-        Self::build(Some(setup::new_code())).await
+        Self::build(SetupCode::generate()).await
     }
 
-    async fn build(setup_code: Option<Arc<str>>) -> Self {
+    async fn build(setup_code: SetupCode) -> Self {
         let tmp = tempfile::tempdir().expect("temp dir");
         let data_dir = DataDir::new(tmp.path().join("data"));
         data_dir.ensure().expect("data dir");
@@ -61,7 +62,7 @@ impl TestApp {
             pool,
             data_dir: Arc::new(data_dir),
             port: config::DEFAULT_PORT,
-            setup_code,
+            setup_code: Arc::new(setup_code),
         };
         Self {
             router: build_router(state.clone()),
