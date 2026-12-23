@@ -576,6 +576,44 @@ async fn cancel_bill() {
 }
 
 #[tokio::test]
+async fn cancelled_bill_can_be_issued_again() {
+    let (app, user) = bendahara().await;
+    let spp = add_spp(&app).await;
+    let santri = app.create_santri("001", "Aisyah", "P", None).await;
+    let other = app.create_santri("002", "Budi", "L", None).await;
+    let spp_text = spp.to_string();
+    let wrong = [("santri", "001"), ("amount", "30.000")];
+    let res = app.post_form(NEW, &form(&spp_text, "santri", &wrong)).await;
+    created(&app, &res).await;
+    let first = all_bills(&app).await[0].id;
+    bills::cancel(&app.state.pool, user, first, "Salah nominal")
+        .await
+        .unwrap();
+    // Another open bill takes the freed code.
+    new_bill(&app, other, spp, JAN).await;
+
+    let right = [("santri", "001")];
+    let res = app.post_form(NEW, &form(&spp_text, "santri", &right)).await;
+    let list = created(&app, &res).await;
+    assert!(list.contains("1 tagihan dibuat"), "{list}");
+    let stored = all_bills(&app).await;
+    assert_eq!(stored.len(), 3);
+    assert_eq!(stored[0].status, BillStatus::Batal);
+    assert_eq!(stored[2].santri_id, santri);
+    assert_eq!(stored[2].period, JAN);
+    assert_eq!(stored[2].amount, 300_000);
+    assert_eq!(stored[2].status, BillStatus::Belum);
+    assert_eq!(stored[2].unique_code, 2);
+
+    // The new one counts again, and is the one the message names.
+    let titled = [("santri", "001"), ("title", "Lain")];
+    let res = app
+        .post_form(NEW, &form(&spp_text, "santri", &titled))
+        .await;
+    assert_refused(&res, "Sudah ada tagihan SPP Januari 2027 untuk santri ini");
+}
+
+#[tokio::test]
 async fn bill_list_filters() {
     let app = TestApp::new().await;
     app.create_user("ustadz", "rahasia123", &["ustadz"]).await;

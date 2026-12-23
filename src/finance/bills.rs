@@ -145,8 +145,8 @@ pub struct NewBill {
 #[derive(Debug, PartialEq, Eq)]
 pub enum CreateOutcome {
     Created(i64),
-    /// The santri already has a bill, even a cancelled one, for this fee type
-    /// and period.
+    /// The santri already has a bill for this fee type and period that is not
+    /// cancelled.
     AlreadyExists,
     /// The discount covers everything, so there is nothing to bill.
     Exempt,
@@ -197,7 +197,7 @@ pub async fn create_in(
 ) -> anyhow::Result<CreateOutcome> {
     let exists: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM bills \
-         WHERE santri_id = ? AND fee_type_id = ? AND period = ?)",
+         WHERE santri_id = ? AND fee_type_id = ? AND period = ? AND status <> 'batal')",
     )
     .bind(new.santri_id)
     .bind(new.fee_type_id)
@@ -528,7 +528,8 @@ pub async fn open_for_santri(pool: &SqlitePool, santri_id: i64) -> anyhow::Resul
     rows.into_iter().map(Bill::try_from).collect()
 }
 
-/// The title of the santri's bill for a fee type and period, if there is one.
+/// The title of the santri's bill for a fee type and period that is not
+/// cancelled, if there is one.
 pub async fn title_of(
     pool: &SqlitePool,
     santri_id: i64,
@@ -536,7 +537,8 @@ pub async fn title_of(
     period: &str,
 ) -> anyhow::Result<Option<String>> {
     Ok(sqlx::query_scalar(
-        "SELECT title FROM bills WHERE santri_id = ? AND fee_type_id = ? AND period = ?",
+        "SELECT title FROM bills \
+         WHERE santri_id = ? AND fee_type_id = ? AND period = ? AND status <> 'batal'",
     )
     .bind(santri_id)
     .bind(fee_type_id)

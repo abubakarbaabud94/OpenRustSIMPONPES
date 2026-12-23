@@ -208,6 +208,15 @@ async fn migration_creates_finance_tables() {
     .await
     .expect("open_bill_code");
     assert_eq!((unique, partial), (1, 1));
+    // One bill per santri, fee type and period, not counting cancelled ones.
+    let (unique, partial): (i64, i64) = sqlx::query_as(
+        "SELECT \"unique\", partial FROM pragma_index_list('bills') \
+         WHERE name = 'one_bill_per_period'",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("one_bill_per_period");
+    assert_eq!((unique, partial), (1, 1));
 
     let santri = app.create_santri("001", "Ahmad", "L", None).await;
     sqlx::query(

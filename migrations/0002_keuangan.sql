@@ -60,9 +60,12 @@ CREATE TABLE bills (
     source          TEXT NOT NULL CHECK (source IN ('otomatis','manual')),
     cancel_reason   TEXT,
     created_by      INTEGER REFERENCES users(id),
-    created_at      TEXT NOT NULL,
-    UNIQUE (santri_id, fee_type_id, period)
+    created_at      TEXT NOT NULL
 );
+
+-- A cancelled bill does not count, so that it can be issued again.
+CREATE UNIQUE INDEX one_bill_per_period ON bills(santri_id, fee_type_id, period)
+    WHERE status <> 'batal';
 
 CREATE UNIQUE INDEX open_bill_code ON bills(unique_code) WHERE status IN ('belum','sebagian');
 CREATE INDEX bills_open ON bills(status, period);
