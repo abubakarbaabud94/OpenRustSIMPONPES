@@ -163,6 +163,15 @@ pub struct Recipient {
     pub wa_number: String,
 }
 
+/// A santri and who gets the messages about them.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct SantriRecipient {
+    pub santri_id: i64,
+    pub santri_name: String,
+    #[sqlx(flatten)]
+    pub to: Recipient,
+}
+
 /// The primary contact, if they are registered and have a number.
 pub async fn recipient_for_santri_in(
     conn: &mut SqliteConnection,
@@ -176,6 +185,23 @@ pub async fn recipient_for_santri_in(
     )
     .bind(santri_id)
     .fetch_optional(conn)
+    .await?)
+}
+
+/// Every active santri with a primary contact to write to, as
+/// [`recipient_for_santri_in`] picks it, in santri order.
+pub async fn active_recipients_in(
+    conn: &mut SqliteConnection,
+) -> anyhow::Result<Vec<SantriRecipient>> {
+    Ok(sqlx::query_as(
+        "SELECT s.id AS santri_id, s.full_name AS santri_name, g.id AS guardian_id, \
+         g.full_name AS name, g.wa_number FROM santri s \
+         JOIN santri_guardians sg ON sg.santri_id = s.id AND sg.is_primary = 1 \
+         JOIN guardians g ON g.id = sg.guardian_id \
+         WHERE s.status = 'aktif' AND g.wa_status = 'terdaftar' AND g.wa_number <> '' \
+         ORDER BY s.id",
+    )
+    .fetch_all(conn)
     .await?)
 }
 

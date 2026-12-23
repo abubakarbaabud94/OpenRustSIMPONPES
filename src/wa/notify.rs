@@ -1,4 +1,5 @@
-//! The messages that events in finance cause.
+//! The messages that events in finance cause, and the scheduled recap of
+//! hafalan.
 //!
 //! The `*_in` functions run inside the transaction of the event, and read
 //! everything through its connection: a second connection from the pool could
@@ -6,17 +7,21 @@
 //! guardian, text or account) never makes the event fail; there is then no
 //! message, or a built-in wording.
 
+use std::collections::HashMap;
+
 use serde_json::json;
 use sqlx::{SqliteConnection, SqlitePool};
-use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
+use time::{Date, Duration, OffsetDateTime};
 
 use super::outbox::{self, MsgKind, NewMessage, Recipient};
+use super::settings::{self as wa_settings, RekapFrequency};
 use super::template::{self, Kind};
 use crate::audit;
 use crate::error::AppError;
 use crate::finance::bills::{self, Bill};
-use crate::finance::{clock, date_label, money, settings};
+use crate::finance::{billing, clock, date_label, money, settings};
+use crate::hafalan::rekap;
 
 const NO_ACCOUNT: &str = "rekening pondok (hubungi bendahara)";
 
@@ -276,4 +281,141 @@ pub async fn bills_reminder(
     audit::log(&mut *tx, Some(actor), "create", "wa_outbox", id, detail).await?;
     tx.commit().await?;
     Ok(Reminder::Queued)
+}
+
+/// A recap is still made this many days after its day, if the program did not
+/// run then or the recap was switched on late.
+const CATCH_UP_DAYS: u8 = 6;
+/// The setting with the date of the latest recap run.
+const LAST_REKAP_RUN: &str = "wa_last_hafalan_run";
+
+/// The week or month that a recap is about, both ends included.
+struct Period {
+    from: Date,
+    to: Date,
+    /// `{periode}` in the message.
+    label: String,
+    /// The setting that holds `from` of the latest period of this kind that was
+    /// done: each kind has its own, so that changing the frequency neither skips
+    /// nor repeats one.
+    done_key: &'static str,
+    /// Ends the dedupe keys. A week and a month can begin on the same day.
+    key_suffix: &'static str,
+}
+
+/// The period whose recap is to be made on `today`, if any: the week before
+/// the latest Monday, or the month before, up to the 7th.
+fn period_due(frequency: RekapFrequency, today: Date) -> Option<Period> {
+    if !billing::YEARS.contains(&today.year()) {
+        return None;
+    }
+    match frequency {
+        RekapFrequency::Mati => None,
+        RekapFrequency::Mingguan => {
+            // Never more than `CATCH_UP_DAYS` ago.
+            let since_monday = today.weekday().number_days_from_monday();
+            let monday = today - Duration::days(since_monday.into());
+            let from = monday - Duration::days(7);
+            let to = monday - Duration::days(1);
+            let first = date_label(&from.to_string());
+            let without_year = first.rsplit_once(' ').map_or(first.as_str(), |(d, _)| d);
+            Some(Period {
+                from,
+                to,
+                label: format!("minggu {without_year} – {}", date_label(&to.to_string())),
+                done_key: "wa_last_hafalan_mingguan",
+                key_suffix: "",
+            })
+        }
+        RekapFrequency::Bulanan => {
+            if today.day() > 1 + CATCH_UP_DAYS {
+                return None;
+            }
+            let to = today.replace_day(1).ok()?.previous_day()?;
+            let from = to.replace_day(1).ok()?;
+            Some(Period {
+                from,
+                to,
+                label: format!("bulan {}", clock::period_label(&clock::period_of(from))),
+                done_key: "wa_last_hafalan_bulanan",
+                key_suffix: ":bulanan",
+            })
+        }
+    }
+}
+
+/// The period to make now: due, and not done before.
+async fn period_to_do_in(
+    conn: &mut SqliteConnection,
+    today: Date,
+) -> anyhow::Result<Option<Period>> {
+    let frequency = wa_settings::rekap_frequency_in(conn).await?;
+    let Some(period) = period_due(frequency, today) else {
+        return Ok(None);
+    };
+    let done = settings::get_in(conn, period.done_key).await?;
+    Ok((done != Some(period.from.to_string())).then_some(period))
+}
+
+/// Queues the recap of hafalan if one is due on `today`, the pondok's local
+/// date: one message for every active santri with a recipient, once per week or
+/// month. Returns how many messages were queued.
+pub async fn hafalan_due(pool: &SqlitePool, today: Date) -> anyhow::Result<u32> {
+    // All that takes long is read before the write lock is taken.
+    let (period, recipients) = {
+        let conn = &mut *pool.acquire().await?;
+        let Some(period) = period_to_do_in(conn, today).await? else {
+            return Ok(0);
+        };
+        (period, outbox::active_recipients_in(conn).await?)
+    };
+    let mut summaries = HashMap::with_capacity(recipients.len());
+    for one in &recipients {
+        let summary = rekap::summary_between(pool, one.santri_id, period.from, period.to).await?;
+        summaries.insert(one.santri_id, summary);
+    }
+
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    // Another run, or a change of the frequency, may have come in between.
+    let Some(period) = period_to_do_in(&mut tx, today)
+        .await?
+        .filter(|now| (now.done_key, now.from) == (period.done_key, period.from))
+    else {
+        return Ok(0);
+    };
+    let text = template::text_in(&mut tx, Kind::Hafalan).await?;
+    let mut queued = 0;
+    // Read again: a guardian may have stopped meanwhile.
+    for one in outbox::active_recipients_in(&mut tx).await? {
+        let Some(summary) = summaries.get(&one.santri_id) else {
+            continue;
+        };
+        let values = vec![
+            one.to.name.clone(),
+            one.santri_name,
+            period.label.clone(),
+            summary.setoran.to_string(),
+            money::format_number(summary.new_ayat.into()),
+            summary.total.label(),
+        ];
+        let key = format!(
+            "hafalan:{}:{}{}",
+            one.santri_id, period.from, period.key_suffix
+        );
+        let id = queue(
+            &mut tx,
+            Kind::Hafalan,
+            &text,
+            one.to,
+            values,
+            Some(key),
+            None,
+        )
+        .await?;
+        queued += u32::from(id.is_some());
+    }
+    settings::set_in(&mut tx, period.done_key, &period.from.to_string()).await?;
+    settings::set_in(&mut tx, LAST_REKAP_RUN, &today.to_string()).await?;
+    tx.commit().await?;
+    Ok(queued)
 }

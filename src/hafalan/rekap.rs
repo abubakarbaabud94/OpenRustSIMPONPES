@@ -116,13 +116,12 @@ struct Recorded {
     counted: bool,
 }
 
-/// The date of each of the santri's valid setoran from `from` (to `to`, if
-/// given), with the ayat it adds to the hafalan: 0 if it does not count.
+/// The date of each of the santri's valid setoran from `from` to `to`, with the ayat it adds to the hafalan: 0 if it does not count.
 async fn recorded(
     conn: &mut SqliteConnection,
     santri_id: i64,
     from: Date,
-    to: Option<Date>,
+    to: Date,
 ) -> anyhow::Result<Vec<(Date, u32)>> {
     let rows: Vec<Recorded> = sqlx::query_as(
         "SELECT s.id, s.recorded_on, s.start_surah, s.start_ayah, s.end_surah, s.end_ayah, \
@@ -134,7 +133,7 @@ async fn recorded(
     )
     .bind(santri_id)
     .bind(from.to_string())
-    .bind(to.map_or_else(|| "9999-12-31".to_owned(), |to| to.to_string()))
+    .bind(to.to_string())
     .fetch_all(conn)
     .await?;
     Ok(rows
@@ -168,7 +167,7 @@ pub async fn weekly(
     };
     let sunday = this_monday + Duration::days(6);
     let conn = &mut *pool.acquire().await?;
-    for (date, ayat) in recorded(conn, santri_id, first, Some(sunday)).await? {
+    for (date, ayat) in recorded(conn, santri_id, first, sunday).await? {
         let index = (date - first).whole_days() / 7;
         if let Some(week) = usize::try_from(index).ok().and_then(|i| found.get_mut(i)) {
             week.setoran += 1;
@@ -184,7 +183,18 @@ pub async fn summary_since(
     santri_id: i64,
     from: Date,
 ) -> anyhow::Result<Summary> {
-    summary_since_in(&mut *pool.acquire().await?, santri_id, from).await
+    summary_between(pool, santri_id, from, Date::MAX).await
+}
+
+/// [`summary_since`] with a period that ends with `to`, that day included. The
+/// total and the latest date stay those of all time.
+pub async fn summary_between(
+    pool: &SqlitePool,
+    santri_id: i64,
+    from: Date,
+    to: Date,
+) -> anyhow::Result<Summary> {
+    summary_between_in(&mut *pool.acquire().await?, santri_id, from, to).await
 }
 
 /// [`summary_since`] inside a transaction.
@@ -193,7 +203,16 @@ pub async fn summary_since_in(
     santri_id: i64,
     from: Date,
 ) -> anyhow::Result<Summary> {
-    let period = recorded(conn, santri_id, from, None).await?;
+    summary_between_in(conn, santri_id, from, Date::MAX).await
+}
+
+async fn summary_between_in(
+    conn: &mut SqliteConnection,
+    santri_id: i64,
+    from: Date,
+    to: Date,
+) -> anyhow::Result<Summary> {
+    let period = recorded(conn, santri_id, from, to).await?;
     let last: Option<String> = sqlx::query_scalar(
         "SELECT recorded_on FROM setoran WHERE santri_id = ? AND status = 'sah' \
          ORDER BY recorded_on DESC LIMIT 1",

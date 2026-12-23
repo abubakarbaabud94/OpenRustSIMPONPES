@@ -1,16 +1,19 @@
-//! The background task that makes the monthly bills. Only the server starts it.
+//! The background task that makes the monthly bills and the recaps of hafalan.
+//! Only the server starts it.
 
 use std::time::Duration;
 
 use sqlx::SqlitePool;
+use time::Date;
 use tokio::time::MissedTickBehavior;
 
 use super::{billing, clock, settings};
+use crate::wa::notify;
 
 const EVERY: Duration = Duration::from_secs(60 * 60);
 
-/// Makes the due bills now and every 60 minutes after. A failed run is logged
-/// and tried again at the next one. Must be called within a tokio runtime.
+/// Does the due work now and every 60 minutes after. Must be called within a
+/// tokio runtime.
 pub fn spawn(pool: SqlitePool) {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(EVERY);
@@ -19,16 +22,23 @@ pub fn spawn(pool: SqlitePool) {
         loop {
             // The first tick is immediate.
             interval.tick().await;
-            if let Err(error) = run(&pool).await {
-                eprintln!("failed to create monthly bills: {error:?}");
+            // Read on every run, as the setting can be changed while the server
+            // runs.
+            match settings::zone(&pool).await {
+                Ok(zone) => run_once(&pool, clock::local_today(zone)).await,
+                Err(error) => eprintln!("failed to read the time zone: {error:?}"),
             }
         }
     });
 }
 
-async fn run(pool: &SqlitePool) -> anyhow::Result<()> {
-    // Read on every run, as the setting can be changed while the server runs.
-    let zone = settings::zone(pool).await?;
-    billing::generate_due(pool, clock::local_today(zone)).await?;
-    Ok(())
+/// Makes what is due on `today`. A failure is logged, does not stop the other
+/// work, and is tried again at the next run.
+pub async fn run_once(pool: &SqlitePool, today: Date) {
+    if let Err(error) = billing::generate_due(pool, today).await {
+        eprintln!("failed to create monthly bills: {error:?}");
+    }
+    if let Err(error) = notify::hafalan_due(pool, today).await {
+        eprintln!("failed to queue the hafalan recaps: {error:?}");
+    }
 }

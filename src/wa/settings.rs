@@ -345,7 +345,11 @@ pub async fn daily_limit(pool: &SqlitePool) -> anyhow::Result<u32> {
 
 /// `Mati` when not set or invalid.
 pub async fn rekap_frequency(pool: &SqlitePool) -> anyhow::Result<RekapFrequency> {
-    let value = value_in(&mut *pool.acquire().await?, REKAP_KEY).await?;
+    rekap_frequency_in(&mut *pool.acquire().await?).await
+}
+
+pub async fn rekap_frequency_in(conn: &mut SqliteConnection) -> anyhow::Result<RekapFrequency> {
+    let value = value_in(conn, REKAP_KEY).await?;
     Ok(RekapFrequency::parse(&value).unwrap_or(RekapFrequency::Mati))
 }
 

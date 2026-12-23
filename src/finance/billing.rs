@@ -18,7 +18,7 @@ const MAX_TITLE_CHARS: usize = 100;
 /// not run.
 const MAX_CATCH_UP: i32 = 12;
 /// Dates outside these years mean a broken PC clock or a damaged setting.
-const YEARS: std::ops::RangeInclusive<i32> = 2000..=2100;
+pub(crate) const YEARS: std::ops::RangeInclusive<i32> = 2000..=2100;
 /// The setting with the latest period that monthly bills were made for.
 const LAST_PERIOD: &str = "last_generated_period";
 /// The pause between two periods of a catch-up, so that waiting writers get the
