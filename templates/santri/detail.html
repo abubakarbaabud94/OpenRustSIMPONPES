@@ -1,0 +1,25 @@
+{% extends "layout.html" %}
+{% block title %}{{ santri.full_name }} - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>{{ santri.full_name }}</h1>
+<p><a href="/santri">Kembali ke daftar santri</a></p>
+{% if can_edit %}
+<p><a href="/santri/{{ santri.id }}/ubah">Ubah data santri</a></p>
+{% endif %}
+<dl>
+  <dt>NIS</dt><dd>{{ santri.nis }}</dd>
+  <dt>Jenis kelamin</dt><dd>{% if santri.gender == "L" %}Laki-laki{% else %}Perempuan{% endif %}</dd>
+  <dt>Tanggal lahir</dt><dd>{{ santri.birth_date.as_deref().unwrap_or("-") }}</dd>
+  <dt>Alamat</dt><dd>{{ santri.address.as_deref().unwrap_or("-") }}</dd>
+  <dt>Kelas</dt><dd>{{ santri.class_name.as_deref().unwrap_or("-") }}</dd>
+  <dt>Kamar</dt><dd>{{ santri.room_name.as_deref().unwrap_or("-") }}</dd>
+  <dt>Halaqah</dt><dd>{{ santri.halaqah_name.as_deref().unwrap_or("-") }}</dd>
+  <dt>Status</dt><dd>{{ santri.status }}</dd>
+  <dt>Tanggal masuk</dt><dd>{{ santri.entry_date.as_deref().unwrap_or("-") }}</dd>
+</dl>
+{# Task 8: the guardians (wali) of this santri are listed and managed here. #}
+<section id="wali">
+  <h2>Wali</h2>
+  <p class="muted">Belum ada data wali.</p>
+</section>
+{% endblock %}

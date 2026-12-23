@@ -40,3 +40,7 @@ fieldset label { display: block; padding: 0.3rem 0; }
 .muted { color: #666; }
 details > summary { cursor: pointer; padding: 0.4rem 0; }
 .danger { background: #a11212; }
+input.pick { width: auto; margin-right: 0.5rem; }
+dt { color: #666; }
+dd { margin: 0 0 0.5rem; white-space: pre-line; }
+.pager { display: flex; gap: 1.5rem; }

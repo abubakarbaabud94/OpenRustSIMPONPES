@@ -1,0 +1,91 @@
+{% extends "layout.html" %}
+{% block title %}Santri - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Santri</h1>
+{% if can_edit %}
+<p><a href="/santri/baru">Tambah santri</a></p>
+{% endif %}
+{% if let Some(error) = error %}
+<p class="error" role="alert">{{ error }}</p>
+{% endif %}
+<form method="get" action="/santri" class="stack" hx-get="/santri" hx-trigger="change, submit" hx-target="#results" hx-swap="outerHTML" hx-replace-url="true">
+  <label>Cari nama atau NIS
+    <input type="search" name="q" value="{{ filter.q.as_deref().unwrap_or_default() }}" autocomplete="off"
+      hx-get="/santri" hx-trigger="keyup changed delay:300ms, search" hx-include="closest form">
+  </label>
+  <label>Kelas
+    <select name="class_id">
+      <option value="">Semua kelas</option>
+      {% for (id, name) in choices.classes %}
+      <option value="{{ id }}"{% if filter.class_id.unwrap_or(0) == *id %} selected{% endif %}>{{ name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Kamar
+    <select name="room_id">
+      <option value="">Semua kamar</option>
+      {% for (id, name) in choices.rooms %}
+      <option value="{{ id }}"{% if filter.room_id.unwrap_or(0) == *id %} selected{% endif %}>{{ name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Halaqah
+    <select name="halaqah_id">
+      <option value="">Semua halaqah</option>
+      {% for (id, name) in choices.halaqahs %}
+      <option value="{{ id }}"{% if filter.halaqah_id.unwrap_or(0) == *id %} selected{% endif %}>{{ name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Status
+    <select name="status">
+      <option value="">Semua status</option>
+      {% for status in statuses %}
+      <option value="{{ status }}"{% if filter.status.as_deref() == Some(*status) %} selected{% endif %}>{{ status }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <button type="submit">Cari</button>
+</form>
+{% block results %}
+<div id="results">
+  <p class="muted" aria-live="polite">{{ total }} santri, halaman {{ page }} dari {{ pages }}</p>
+  {% if can_edit %}
+  <form method="post" action="/santri/pindah-kelas">
+  {% endif %}
+  <ul class="items">
+    {% for row in rows %}
+    <li>
+      {% if can_edit %}
+      <input type="checkbox" class="pick" name="ids[]" value="{{ row.id }}" aria-label="Pilih {{ row.full_name }}">
+      {% endif %}
+      <a href="/santri/{{ row.id }}">{{ row.full_name }}</a>
+      {% if row.status != "aktif" %}<span class="muted">({{ row.status }})</span>{% endif %}
+      <div class="muted">NIS {{ row.nis }} · Kelas {{ row.class_name.as_deref().unwrap_or("-") }} · Kamar {{ row.room_name.as_deref().unwrap_or("-") }} · Halaqah {{ row.halaqah_name.as_deref().unwrap_or("-") }}</div>
+    </li>
+    {% else %}
+    <li class="muted">Tidak ada santri yang cocok.</li>
+    {% endfor %}
+  </ul>
+  {% if can_edit %}
+    <fieldset class="stack">
+      <legend>Pindah kelas</legend>
+      <label>Kelas tujuan
+        <select name="class_id" required>
+          <option value="">Pilih kelas tujuan</option>
+          {% for (id, name) in choices.classes %}
+          <option value="{{ id }}">{{ name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <button type="submit">Pindahkan yang dicentang</button>
+    </fieldset>
+  </form>
+  {% endif %}
+  <p class="pager">
+    {% if let Some(query) = previous %}<a href="/santri?{{ query }}">Sebelumnya</a>{% endif %}
+    {% if let Some(query) = next %}<a href="/santri?{{ query }}">Berikutnya</a>{% endif %}
+  </p>
+</div>
+{% endblock %}
+{% endblock %}

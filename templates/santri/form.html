@@ -1,0 +1,65 @@
+{% extends "layout.html" %}
+{% block title %}{% if id.is_some() %}Ubah{% else %}Tambah{% endif %} santri - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>{% if id.is_some() %}Ubah{% else %}Tambah{% endif %} santri</h1>
+<p>{% if let Some(id) = id %}<a href="/santri/{{ id }}">Kembali ke data santri</a>{% else %}<a href="/santri">Kembali ke daftar santri</a>{% endif %}</p>
+{% if let Some(error) = error %}
+<p class="error" role="alert">{{ error }}</p>
+{% endif %}
+<form method="post" action="{% if let Some(id) = id %}/santri/{{ id }}/ubah{% else %}/santri/baru{% endif %}" class="stack">
+  <label>NIS
+    <input type="text" name="nis" value="{{ fields.nis }}" autocomplete="off" required>
+  </label>
+  <label>Nama lengkap
+    <input type="text" name="full_name" value="{{ fields.full_name }}" autocomplete="off" required>
+  </label>
+  <label>Jenis kelamin
+    <select name="gender" required>
+      <option value="">Pilih</option>
+      <option value="L"{% if fields.gender == "L" %} selected{% endif %}>Laki-laki</option>
+      <option value="P"{% if fields.gender == "P" %} selected{% endif %}>Perempuan</option>
+    </select>
+  </label>
+  <label>Tanggal lahir
+    <input type="date" name="birth_date" value="{{ fields.birth_date }}">
+  </label>
+  <label>Alamat
+    <textarea name="address" rows="3">{{ fields.address }}</textarea>
+  </label>
+  <label>Kelas
+    <select name="class_id">
+      <option value="">Belum ditentukan</option>
+      {% for (option, name) in choices.classes %}
+      <option value="{{ option }}"{% if option.to_string() == fields.class_id %} selected{% endif %}>{{ name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Kamar
+    <select name="room_id">
+      <option value="">Belum ditentukan</option>
+      {% for (option, name) in choices.rooms %}
+      <option value="{{ option }}"{% if option.to_string() == fields.room_id %} selected{% endif %}>{{ name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Halaqah
+    <select name="halaqah_id">
+      <option value="">Belum ditentukan</option>
+      {% for (option, name) in choices.halaqahs %}
+      <option value="{{ option }}"{% if option.to_string() == fields.halaqah_id %} selected{% endif %}>{{ name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Status
+    <select name="status">
+      {% for status in statuses %}
+      <option value="{{ status }}"{% if fields.status == *status %} selected{% endif %}>{{ status }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Tanggal masuk
+    <input type="date" name="entry_date" value="{{ fields.entry_date }}">
+  </label>
+  <button type="submit">Simpan</button>
+</form>
+{% endblock %}

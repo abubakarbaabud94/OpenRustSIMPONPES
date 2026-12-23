@@ -7,14 +7,12 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Form, Router};
 use serde::Deserialize;
-use time::Date;
-use time::format_description::well_known::Iso8601;
 
 use super::{ChangeError, Input, Kind, MasterKind, Record};
 use crate::app::AppState;
 use crate::auth::{self, CurrentUser, Role};
 use crate::error::AppError;
-use crate::{master, users};
+use crate::{db, master, users};
 
 const NAME_REQUIRED: &str = "Nama wajib diisi";
 const NAME_TAKEN: &str = "Nama sudah ada";
@@ -148,14 +146,11 @@ impl Fields {
             return Err(NAME_REQUIRED);
         }
         if section.is_year() {
-            // Only exactly YYYY-MM-DD: the parser also knows other forms.
-            let date = |value: &str| {
-                Date::parse(value, &Iso8601::DATE)
-                    .ok()
-                    .filter(|date| date.to_string() == value)
-                    .ok_or(DATES_REQUIRED)
-            };
-            if date(&self.end_date)? <= date(&self.start_date)? {
+            if !db::valid_date(&self.start_date) || !db::valid_date(&self.end_date) {
+                return Err(DATES_REQUIRED);
+            }
+            // YYYY-MM-DD text sorts in date order.
+            if self.end_date <= self.start_date {
                 return Err(BAD_DATES);
             }
             input.start_date = self.start_date.clone();

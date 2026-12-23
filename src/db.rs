@@ -6,8 +6,8 @@ use std::time::Duration;
 use anyhow::Context;
 use sqlx::SqlitePool;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
-use time::format_description::well_known::Rfc3339;
-use time::{OffsetDateTime, UtcOffset};
+use time::format_description::well_known::{Iso8601, Rfc3339};
+use time::{Date, OffsetDateTime, UtcOffset};
 
 /// Opens (or creates) the database and applies pending migrations.
 pub async fn connect(path: &Path) -> anyhow::Result<SqlitePool> {
@@ -34,4 +34,10 @@ pub fn timestamp(time: OffsetDateTime) -> anyhow::Result<String> {
         .replace_nanosecond(0)?
         .format(&Rfc3339)
         .context("gagal memformat waktu")
+}
+
+/// Whether this is a real date written exactly as `YYYY-MM-DD`, which is how
+/// dates are stored. The parser alone also accepts other forms.
+pub fn valid_date(value: &str) -> bool {
+    Date::parse(value, &Iso8601::DATE).is_ok_and(|date| date.to_string() == value)
 }

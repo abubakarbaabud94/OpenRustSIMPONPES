@@ -17,6 +17,7 @@ rand = "0.10.5"
 rust-embed = { version = "8.14.0", features = ["debug-embed"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+serde_urlencoded = "0.7.1"
 sha2 = "0.11.3"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
 time = { version = "0.3.55", features = ["formatting", "parsing"] }
@@ -25,6 +26,5 @@ toml = "1.2.3"
 webbrowser = "1.2.8"
 
 [dev-dependencies]
-serde_urlencoded = "0.7.1"
 tempfile = "3.27.0"
 tower = { version = "0.5.3", features = ["util"] }
