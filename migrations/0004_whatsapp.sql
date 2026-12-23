@@ -23,7 +23,9 @@ CREATE TABLE wa_outbox (
     dedupe_key      TEXT UNIQUE,
     created_at      TEXT NOT NULL,
     sent_at         TEXT,
-    marked_by       INTEGER REFERENCES users(id)
+    marked_by       INTEGER REFERENCES users(id),
+    -- A reply to a number that was not connected, which is capped per day.
+    to_stranger     INTEGER NOT NULL DEFAULT 0 CHECK (to_stranger IN (0,1))
 );
 
 CREATE INDEX wa_outbox_queue ON wa_outbox(status, priority, id);

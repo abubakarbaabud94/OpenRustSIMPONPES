@@ -2,7 +2,7 @@
 {% block title %}Pengaturan WhatsApp - OpenRustSIMPONPES{% endblock %}
 {% block content %}
 <h1>Pengaturan WhatsApp</h1>
-<p><a href="/wa/kirim">Kirim pesan</a> · <a href="/wa/antrean">Semua pesan</a> · <a href="/wa/masuk">Kotak masuk ({{ inbox }})</a></p>
+<p><a href="/wa/kirim">Kirim pesan</a> · <a href="/wa/antrean">Semua pesan</a> · <a href="/wa/masuk">Kotak masuk ({{ inbox }})</a> · <a href="/wa/pendaftaran">Pendaftaran</a></p>
 {% include "wa/berhenti.html" %}
 {% if let Some(error) = error %}
 <p class="error" role="alert">{{ error }}</p>

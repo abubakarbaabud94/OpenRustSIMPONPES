@@ -2,7 +2,7 @@
 {% block title %}Semua pesan - OpenRustSIMPONPES{% endblock %}
 {% block content %}
 <h1>Semua pesan</h1>
-<p><a href="/wa/kirim">Kirim pesan</a> · <a href="/wa/pengaturan">Pengaturan WhatsApp</a> · <a href="/wa/masuk">Kotak masuk ({{ inbox }})</a></p>
+<p><a href="/wa/kirim">Kirim pesan</a> · <a href="/wa/pengaturan">Pengaturan WhatsApp</a> · <a href="/wa/masuk">Kotak masuk ({{ inbox }})</a> · <a href="/wa/pendaftaran">Pendaftaran</a></p>
 {% include "wa/berhenti.html" %}
 <nav class="tabs" aria-label="Status pesan">
   <a href="/wa/antrean"{% if status.is_none() %} aria-current="page"{% endif %}>Semua</a>

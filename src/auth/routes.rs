@@ -18,6 +18,7 @@ use super::{CurrentUser, SESSION_COOKIE, password, rate_limit, session, session_
 use crate::app::AppState;
 use crate::error::AppError;
 use crate::finance::settings;
+use crate::wa::registration;
 
 const WRONG_CREDENTIALS: &str = "Username atau password salah";
 const TOO_MANY_ATTEMPTS: &str = "Terlalu banyak percobaan. Coba lagi dalam 15 menit.";
@@ -47,6 +48,8 @@ struct HomePage<'a> {
     qr_svg: &'a str,
     /// Set for finance users while there is no active bank account.
     missing_account: bool,
+    /// How many WhatsApp registrations wait for the admin; 0 for others.
+    registrations: i64,
 }
 
 #[derive(Deserialize)]
@@ -166,12 +169,18 @@ pub async fn home(State(state): State<AppState>, user: CurrentUser) -> Result<Re
     let qr_svg = qr_svg(&lan_url)?;
     let missing_account =
         user.is_finance() && settings::list_accounts(&state.pool, true).await?.is_empty();
+    let registrations = if user.is_admin() {
+        registration::pending_count(&state.pool).await?
+    } else {
+        0
+    };
     render(HomePage {
         user: Some(&user),
         full_name: &user.full_name,
         lan_url: &lan_url,
         qr_svg: &qr_svg,
         missing_account,
+        registrations,
     })
 }
 

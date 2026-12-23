@@ -1,0 +1,93 @@
+{% extends "layout.html" %}
+{% block title %}Pendaftaran WhatsApp - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Pendaftaran WhatsApp</h1>
+<p><a href="/wa/kirim">Kirim pesan</a> · <a href="/wa/antrean">Semua pesan</a> · <a href="/wa/pengaturan">Pengaturan WhatsApp</a> · <a href="/wa/masuk">Kotak masuk</a></p>
+{% if let Some(notice) = notice %}<p role="status"><strong>{{ notice }}</strong></p>{% endif %}
+{% if let Some(error) = error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+<p class="muted">Setujui hanya bila Anda yakin nomor pengirim milik wali santri. Tagihan dan rekap hanya dikirim ke kontak utama.</p>
+<ul class="items">
+  {% for request in requests %}
+  {% let row = &request.row %}
+  <li>
+    <strong>{{ row.from_number }}</strong> mendaftar untuk NIS {{ row.nis }}
+    <div class="muted">{{ request.date }}</div>
+    {% if let Some(santri) = &row.santri %}
+    <div><a href="/santri/{{ santri.id }}">{{ santri.full_name }}</a> · NIS {{ santri.nis }} · Kelas {{ santri.class_name.as_deref().unwrap_or("-") }} · Status {{ santri.status }}</div>
+    {% if let Some(owner) = &row.owner %}
+    <div>Nomor pengirim tercatat atas nama {{ owner.full_name }} ({{ owner.wa_status_label() }})</div>
+    {% endif %}
+    <h2>Wali tercatat</h2>
+    <ul class="items">
+      {% for contact in row.guardians %}
+      {% let guardian = &contact.guardian %}
+      <li>
+        <strong>{{ guardian.full_name }}</strong>
+        {% if guardian.is_primary %}<span class="muted">(Kontak utama)</span>{% endif %}
+        {% if contact.cocok %}<span class="badge">cocok</span>{% endif %}
+        <div class="muted">{{ guardian.relation }} · WA {{ guardian.wa_number.as_deref().unwrap_or("-") }} · {{ guardian.wa_status_label() }}</div>
+        {% if row.owner.is_none() || contact.cocok %}
+        <form method="post" action="/wa/pendaftaran/{{ row.id }}/setujui" class="stack">
+          <input type="hidden" name="guardian_id" value="{{ guardian.id }}">
+          {% if !contact.cocok %}
+          {% if let Some(old) = &guardian.wa_number %}
+          <p class="error">Nomor {{ guardian.full_name }} akan diganti dari {{ old }} menjadi {{ row.from_number }}</p>
+          {% else %}
+          <p>Nomor {{ guardian.full_name }} akan diisi {{ row.from_number }}</p>
+          {% endif %}
+          {% endif %}
+          {% if !guardian.is_primary %}
+          <label><input type="checkbox" name="is_primary" value="1">Jadikan kontak utama</label>
+          {% endif %}
+          <button type="submit">Setujui untuk {{ guardian.full_name }}</button>
+        </form>
+        {% endif %}
+      </li>
+      {% else %}
+      <li class="muted">Belum ada data wali.</li>
+      {% endfor %}
+    </ul>
+    {% if let Some(owner) = row.outside_owner() %}
+    <form method="post" action="/wa/pendaftaran/{{ row.id }}/setujui" class="stack">
+      <input type="hidden" name="guardian_id" value="{{ owner.id }}">
+      <label>Hubungan
+        <select name="relation" required>
+          <option value="">Pilih</option>
+          {% for relation in relations %}<option value="{{ relation }}">{{ relation }}</option>{% endfor %}
+        </select>
+      </label>
+      <label><input type="checkbox" name="is_primary" value="1">Jadikan kontak utama</label>
+      <button type="submit">Hubungkan {{ owner.full_name }}</button>
+    </form>
+    {% endif %}
+    {% if row.owner.is_none() %}
+    <details>
+      <summary>Wali baru</summary>
+      <form method="post" action="/wa/pendaftaran/{{ row.id }}/setujui" class="stack">
+        <input type="hidden" name="baru" value="1">
+        <label>Nama wali
+          <input type="text" name="full_name" autocomplete="off" required>
+        </label>
+        <label>Hubungan
+          <select name="relation" required>
+            <option value="">Pilih</option>
+            {% for relation in relations %}<option value="{{ relation }}">{{ relation }}</option>{% endfor %}
+          </select>
+        </label>
+        <label><input type="checkbox" name="is_primary" value="1">Jadikan kontak utama</label>
+        <button type="submit">Setujui sebagai wali baru</button>
+      </form>
+    </details>
+    {% endif %}
+    {% else %}
+    <div class="error">Santri untuk permintaan ini sudah tidak ada</div>
+    {% endif %}
+    <form method="post" action="/wa/pendaftaran/{{ row.id }}/tolak" class="stack">
+      <button type="submit" class="danger">Tolak</button>
+    </form>
+  </li>
+  {% else %}
+  <li class="muted">Tidak ada permintaan yang menunggu.</li>
+  {% endfor %}
+</ul>
+{% endblock %}

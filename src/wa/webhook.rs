@@ -86,7 +86,11 @@ pub async fn ingest(state: &AppState, payload: &Value, now: OffsetDateTime) -> I
         .map(|change| &change["value"])
         .filter(|value| {
             let theirs = value["metadata"]["phone_number_id"].as_str();
-            ours.is_empty() || theirs.is_none_or(|theirs| theirs == ours)
+            let wanted = ours.is_empty() || theirs.is_none_or(|theirs| theirs == ours);
+            if !wanted {
+                eprintln!("skipped a WhatsApp change for another phone number id");
+            }
+            wanted
         });
     for value in values {
         for message in list(&value["messages"]).filter_map(|m| Incoming::read(m, now)) {
@@ -204,12 +208,14 @@ impl Command {
     }
 }
 
-/// Queues an answer to whoever wrote.
+/// Queues an answer to whoever wrote; `stranger` if the number was not that of a
+/// registered guardian.
 async fn reply(
     conn: &mut SqliteConnection,
     guardian_id: Option<i64>,
     to: &str,
     body: &str,
+    stranger: bool,
 ) -> anyhow::Result<()> {
     let new = NewMessage {
         kind: MsgKind::Balasan,
@@ -220,7 +226,13 @@ async fn reply(
         dedupe_key: None,
         bill_ids: None,
     };
-    outbox::enqueue_in(conn, new).await?;
+    let id = outbox::enqueue_in(&mut *conn, new).await?;
+    if stranger {
+        sqlx::query("UPDATE wa_outbox SET to_stranger = 1 WHERE id = ?")
+            .bind(id)
+            .execute(conn)
+            .await?;
+    }
     Ok(())
 }
 
@@ -243,7 +255,7 @@ async fn children(
 }
 
 /// Whether a number that is not a registered guardian's has had all the replies
-/// it gets for now.
+/// it gets for now. Only replies made while it was not one count.
 async fn answered_enough(
     conn: &mut SqliteConnection,
     number: &str,
@@ -251,7 +263,7 @@ async fn answered_enough(
 ) -> anyhow::Result<bool> {
     let count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM wa_outbox \
-         WHERE kind = 'balasan' AND to_number = ? AND created_at > ?",
+         WHERE to_stranger = 1 AND to_number = ? AND created_at > ?",
     )
     .bind(number)
     .bind(db::timestamp(now - Duration::hours(24))?)
@@ -309,14 +321,19 @@ async fn store(
         return Ok(None);
     };
 
-    if registered.is_none() && answered_enough(&mut tx, number, now).await? {
-        tx.commit().await?;
-        return Ok(None);
-    }
     let mut command = match &message.content {
         Content::Text(text) => Command::parse(text),
         _ => Command::Other,
     };
+    // Someone who only asked to register takes that back. It is done even when
+    // the number gets no more replies.
+    let withdrawn = registered.is_none()
+        && matches!(command, Command::Berhenti)
+        && registration::withdraw_in(&mut tx, number, now).await?;
+    if registered.is_none() && answered_enough(&mut tx, number, now).await? {
+        tx.commit().await?;
+        return Ok(None);
+    }
     // A registered guardian who writes a sentence that happens to start with
     // "daftar" is asking something.
     if let Command::Daftar(nis) = &command
@@ -363,11 +380,13 @@ async fn store(
                 }
             }
         }
+    } else if withdrawn {
+        Some(registration::STOPPED.to_owned())
     } else {
         Some(UNREGISTERED.to_owned())
     };
     if let Some(answer) = answer {
-        reply(&mut tx, guardian_id, number, &answer).await?;
+        reply(&mut tx, guardian_id, number, &answer, registered.is_none()).await?;
     }
     tx.commit().await?;
     Ok(image)
@@ -536,7 +555,8 @@ async fn fetch_image(state: &AppState, image: PendingImage) -> anyhow::Result<()
         }
         None => PHOTO_REFUSED,
     };
-    reply(&mut tx, Some(image.guardian_id), &image.number, answer).await?;
+    let guardian_id = Some(image.guardian_id);
+    reply(&mut tx, guardian_id, &image.number, answer, false).await?;
     tx.commit().await?;
     Ok(())
 }

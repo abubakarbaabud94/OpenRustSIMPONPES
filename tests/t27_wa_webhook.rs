@@ -1233,3 +1233,63 @@ async fn spp_shows_what_is_left_of_a_partly_paid_bill() {
     let reply = last_reply(&f.app, ANI).await;
     assert!(reply.contains("transfer Rp 200.007 (kode 007)"), "{reply}");
 }
+
+#[tokio::test]
+async fn replies_to_a_connected_wali_do_not_count_against_the_cap() {
+    let f = fixture().await;
+    for i in 0..11 {
+        say(&f.app, &format!("s{i}"), ANI, "SPP").await;
+    }
+    say(&f.app, "b", ANI, "BERHENTI").await;
+    say(&f.app, "d", ANI, "DAFTAR 001").await;
+    assert_eq!(
+        last_reply(&f.app, ANI).await,
+        "Permintaan pendaftaran untuk NIS 001 sudah kami terima. Admin pondok akan memeriksanya."
+    );
+    // Now not connected: ten replies, of which one is made.
+    for i in 0..12 {
+        say(&f.app, &format!("h{i}"), ANI, "halo").await;
+    }
+    assert_eq!(replies(&f.app, ANI).await.len(), 11 + 1 + 10);
+}
+
+#[tokio::test]
+async fn berhenti_from_a_number_that_only_waits_closes_its_requests() {
+    let f = fixture().await;
+    say(&f.app, "b0", STRANGER, "BERHENTI").await;
+    assert_eq!(last_reply(&f.app, STRANGER).await, UNREGISTERED);
+    say(&f.app, "w1", STRANGER, "DAFTAR 001").await;
+    say(&f.app, "w2", STRANGER, "DAFTAR 003").await;
+    say(&f.app, "b1", STRANGER, "berhenti").await;
+    assert_eq!(last_reply(&f.app, STRANGER).await, STOPPED);
+    assert_eq!(
+        number(
+            &f.app,
+            "SELECT COUNT(*) FROM wa_registrations WHERE status = 'ditolak' \
+             AND decided_by IS NULL AND decided_at IS NOT NULL"
+        )
+        .await,
+        2
+    );
+    say(&f.app, "b2", STRANGER, "BERHENTI").await;
+    assert_eq!(last_reply(&f.app, STRANGER).await, UNREGISTERED);
+}
+
+#[tokio::test]
+async fn berhenti_past_the_cap_still_closes_the_requests() {
+    let f = fixture().await;
+    say(&f.app, "w0", STRANGER, "DAFTAR 001").await;
+    for i in 0..9 {
+        say(&f.app, &format!("h{i}"), STRANGER, "halo").await;
+    }
+    say(&f.app, "b", STRANGER, "BERHENTI").await;
+    assert_eq!(replies(&f.app, STRANGER).await.len(), 10);
+    assert_eq!(
+        number(
+            &f.app,
+            "SELECT COUNT(*) FROM wa_registrations WHERE status = 'menunggu'"
+        )
+        .await,
+        0
+    );
+}

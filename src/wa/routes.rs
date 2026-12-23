@@ -13,6 +13,7 @@ use time::{Duration, OffsetDateTime};
 use super::inbox::{self, InboxError};
 use super::notify::{self, Reminder};
 use super::outbox::{self, MsgKind, Row, Status};
+use super::registration::{self, ApproveChoice, PendingRow, RegError};
 use super::require_wa_admin;
 use super::settings::{self, Mode, RekapFrequency, SettingsError, SettingsForm};
 use super::template::Kind;
@@ -22,10 +23,12 @@ use crate::auth::CurrentUser;
 use crate::error::AppError;
 use crate::finance::{clock, date_label, require_finance, settings as finance_settings};
 use crate::santri::{self, PAGE_SIZE};
+use crate::wali::RELATIONS;
 
 const SETTINGS_PATH: &str = "/wa/pengaturan";
 const SEND_PATH: &str = "/wa/kirim";
 const INBOX_PATH: &str = "/wa/masuk";
+const REGISTRATIONS_PATH: &str = "/wa/pendaftaran";
 /// The most characters of a message shown in a list.
 const SNIPPET_CHARS: usize = 120;
 /// Until a photo is this old, it is not yet called lost.
@@ -42,6 +45,9 @@ pub fn router() -> Router<AppState> {
         .route(INBOX_PATH, get(inbox_page))
         .route("/wa/masuk/{id}/balas", post(answer))
         .route("/wa/masuk/{id}/selesai", post(close))
+        .route(REGISTRATIONS_PATH, get(registrations_page))
+        .route("/wa/pendaftaran/{id}/setujui", post(approve))
+        .route("/wa/pendaftaran/{id}/tolak", post(reject))
         .route(
             "/wa/webhook",
             get(webhook::verify)
@@ -439,6 +445,144 @@ async fn close(
     require_wa_admin(&user)?;
     inbox::mark_handled(&state.pool, user.id, id).await?;
     Ok(back_to_inbox(&query))
+}
+
+/// A waiting request and the date it came in.
+struct Request {
+    row: PendingRow,
+    date: String,
+}
+
+#[derive(Template)]
+#[template(path = "wa/pendaftaran.html")]
+struct RegistrationsPage<'a> {
+    user: Option<&'a CurrentUser>,
+    requests: &'a [Request],
+    relations: &'a [&'a str],
+    notice: Option<&'a str>,
+    error: Option<&'a str>,
+}
+
+async fn registrations_view(
+    state: &AppState,
+    user: &CurrentUser,
+    notice: Option<&str>,
+    error: Option<&str>,
+) -> Result<Response, AppError> {
+    let zone = finance_settings::zone(&state.pool).await?;
+    let requests: Vec<Request> = registration::pending(&state.pool)
+        .await?
+        .into_iter()
+        .map(|row| Request {
+            date: local_date_label(&row.created_at, zone),
+            row,
+        })
+        .collect();
+    render(RegistrationsPage {
+        user: Some(user),
+        requests: &requests,
+        relations: &RELATIONS,
+        notice,
+        error,
+    })
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Decided {
+    /// What was just done.
+    hasil: String,
+}
+
+async fn registrations_page(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Query(query): Query<Decided>,
+) -> Result<Response, AppError> {
+    require_wa_admin(&user)?;
+    let notice = match query.hasil.as_str() {
+        "disetujui" => Some("Pendaftaran disetujui"),
+        "ditolak" => Some("Pendaftaran ditolak"),
+        _ => None,
+    };
+    registrations_view(&state, &user, notice, None).await
+}
+
+/// The forms that approve a request.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Approval {
+    /// Set by the forms for a guardian who is recorded already.
+    guardian_id: String,
+    full_name: String,
+    relation: String,
+    /// The checkbox is only sent when ticked.
+    is_primary: Option<String>,
+}
+
+impl Approval {
+    fn choice(self) -> Result<ApproveChoice, RegError> {
+        let primary = self.is_primary.is_some();
+        if self.guardian_id.is_empty() {
+            return Ok(ApproveChoice::New {
+                full_name: self.full_name,
+                relation: self.relation,
+                primary,
+            });
+        }
+        Ok(ApproveChoice::Existing {
+            guardian_id: self
+                .guardian_id
+                .parse()
+                .map_err(|_| RegError::UnknownGuardian)?,
+            relation: Some(self.relation).filter(|relation| !relation.is_empty()),
+            primary,
+        })
+    }
+}
+
+/// Back to the list after a decision, or the list with why there was none.
+async fn decided(
+    state: &AppState,
+    user: &CurrentUser,
+    result: Result<(), RegError>,
+    done: &str,
+) -> Result<Response, AppError> {
+    match result {
+        Ok(()) => {
+            let url = format!("{REGISTRATIONS_PATH}?hasil={done}");
+            Ok(Redirect::to(&url).into_response())
+        }
+        Err(RegError::Internal(error)) => Err(error.into()),
+        Err(error) => {
+            let message = error.message().ok_or(AppError::NotFound)?;
+            registrations_view(state, user, None, Some(&message)).await
+        }
+    }
+}
+
+async fn approve(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<i64>,
+    Form(form): Form<Approval>,
+) -> Result<Response, AppError> {
+    require_wa_admin(&user)?;
+    let result = match form.choice() {
+        Ok(choice) => registration::approve(&state.pool, user.id, id, choice).await,
+        Err(error) => Err(error),
+    };
+    decided(&state, &user, result, "disetujui").await
+}
+
+async fn reject(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<i64>,
+) -> Result<Response, AppError> {
+    require_wa_admin(&user)?;
+    let result = registration::reject(&state.pool, user.id, id).await;
+    decided(&state, &user, result, "ditolak").await
 }
 
 fn render(page: impl Template) -> Result<Response, AppError> {

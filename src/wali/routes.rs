@@ -8,7 +8,7 @@ use axum::routing::{get, post};
 use axum::{Form, Router};
 use serde::Deserialize;
 
-use super::{ChangeError, Choice, Guardian, RELATIONS, phone};
+use super::{ChangeError, Choice, Consent, Guardian, RELATIONS, phone, wa_status_label};
 use crate::app::AppState;
 use crate::auth::{self, CurrentUser, Role};
 use crate::error::AppError;
@@ -20,6 +20,10 @@ const RELATION_REQUIRED: &str = "Hubungan wajib dipilih";
 const BAD_WA: &str = "Nomor WA tidak valid";
 const WA_TAKEN: &str = "Nomor WA sudah dipakai wali lain";
 const UNKNOWN_GUARDIAN: &str = "Wali tidak ditemukan";
+const NUMBER_NEEDED: &str = "Isi nomor WA dulu";
+const METHOD_NEEDED: &str = "Tulis cara persetujuan";
+const METHOD_TOO_LONG: &str = "Cara persetujuan paling banyak 100 karakter";
+const NEW_METHOD_NEEDED: &str = "Tulis cara persetujuan yang baru: wali sudah berhenti";
 
 /// Query values of the santri page that ask for a notice about a guardian.
 const NOTICE_KNOWN_NUMBER: &str = "nomor-terdaftar";
@@ -61,6 +65,14 @@ pub struct Fields {
     /// The checkbox is only sent when ticked.
     #[serde(default)]
     is_primary: Option<String>,
+    /// Sent by the forms that show the consent box: only for them does an
+    /// unticked box mean something.
+    #[serde(default)]
+    consent_shown: Option<String>,
+    #[serde(default)]
+    opt_in: Option<String>,
+    #[serde(default)]
+    opt_in_method: String,
 }
 
 impl Fields {
@@ -75,6 +87,14 @@ impl Fields {
             typed => Some(phone::normalize(typed).map_err(|_| BAD_WA)?),
         };
         Ok((full_name.to_owned(), wa_number))
+    }
+
+    fn consent(&self) -> Consent<'_> {
+        match (&self.consent_shown, &self.opt_in) {
+            (None, _) => Consent::Unchanged,
+            (Some(_), None) => Consent::Withdrawn,
+            (Some(_), Some(_)) => Consent::Given(&self.opt_in_method),
+        }
     }
 
     fn choice(&self) -> Result<Choice, &'static str> {
@@ -98,6 +118,8 @@ struct FormPage<'a> {
     santri: Option<&'a Santri>,
     /// The id of the edited guardian.
     id: Option<i64>,
+    /// The WhatsApp status of the edited guardian, in words.
+    status: Option<&'a str>,
     /// The santri to go back to after editing.
     back: Option<i64>,
     fields: &'a Fields,
@@ -131,6 +153,10 @@ struct EditQuery {
 fn message(error: ChangeError) -> Result<&'static str, AppError> {
     match error {
         ChangeError::WaTaken => Ok(WA_TAKEN),
+        ChangeError::NumberNeeded => Ok(NUMBER_NEEDED),
+        ChangeError::MethodNeeded => Ok(METHOD_NEEDED),
+        ChangeError::MethodTooLong => Ok(METHOD_TOO_LONG),
+        ChangeError::NewMethodNeeded => Ok(NEW_METHOD_NEEDED),
         ChangeError::UnknownGuardian => Ok(UNKNOWN_GUARDIAN),
         ChangeError::NotFound => Err(AppError::NotFound),
         ChangeError::Internal(error) => Err(error.into()),
@@ -165,6 +191,7 @@ async fn add_form(
         user: Some(user),
         santri: Some(santri),
         id: None,
+        status: None,
         back: None,
         fields,
         relations: &RELATIONS,
@@ -236,6 +263,7 @@ async fn create(
 fn edit_form(
     user: &CurrentUser,
     id: i64,
+    status: &str,
     back: Option<i64>,
     fields: &Fields,
     error: Option<&str>,
@@ -244,6 +272,7 @@ fn edit_form(
         user: Some(user),
         santri: None,
         id: Some(id),
+        status: Some(wa_status_label(status)),
         back,
         fields,
         relations: &RELATIONS,
@@ -264,12 +293,20 @@ async fn edit_page(
     let guardian = wali::find(&state.pool, id)
         .await?
         .ok_or(AppError::NotFound)?;
+    // A consent that has ended is not offered to be saved again.
+    let registered = guardian.wa_status == "terdaftar";
     let fields = Fields {
         full_name: guardian.full_name,
         wa_number: guardian.wa_number.unwrap_or_default(),
+        opt_in: registered.then(|| "1".to_owned()),
+        opt_in_method: guardian
+            .opt_in_method
+            .filter(|_| registered)
+            .unwrap_or_default(),
         ..Fields::default()
     };
-    edit_form(&user, id, query.santri.parse().ok(), &fields, None)
+    let back = query.santri.parse().ok();
+    edit_form(&user, id, &guardian.wa_status, back, &fields, None)
 }
 
 async fn update(
@@ -280,13 +317,21 @@ async fn update(
     Form(fields): Form<Fields>,
 ) -> Result<Response, AppError> {
     auth::require(&user, &[Role::Admin])?;
-    wali::find(&state.pool, id)
+    let guardian = wali::find(&state.pool, id)
         .await?
         .ok_or(AppError::NotFound)?;
     let back = query.santri.parse().ok();
     let error = match fields.person() {
         Ok((full_name, wa_number)) => {
-            match wali::update(&state.pool, user.id, id, &full_name, wa_number.as_deref()).await {
+            let saved = wali::update_with_consent(
+                &state.pool,
+                user.id,
+                id,
+                &full_name,
+                wa_number.as_deref(),
+                fields.consent(),
+            );
+            match saved.await {
                 Ok(()) => {
                     return Ok(match back {
                         Some(santri) => santri_page(santri),
@@ -298,7 +343,7 @@ async fn update(
         }
         Err(error) => error,
     };
-    edit_form(&user, id, back, &fields, Some(error))
+    edit_form(&user, id, &guardian.wa_status, back, &fields, Some(error))
 }
 
 async fn set_primary(

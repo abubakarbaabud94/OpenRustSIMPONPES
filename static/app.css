@@ -121,3 +121,4 @@ button.choice {
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .chart { display: block; width: 100%; max-width: 36rem; height: auto; font-size: 11px; text-anchor: middle; }
 .chart rect { fill: #14633a; }
+.items .stack + .stack, .items details + .stack { margin-top: 0.75rem; }

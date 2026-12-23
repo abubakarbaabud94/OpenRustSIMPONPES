@@ -66,6 +66,15 @@
   </label>
   <label><input type="checkbox" name="is_primary" value="1"{% if fields.is_primary.is_some() %} checked{% endif %}>Jadikan kontak utama</label>
   {% endif %}
+  {% if let Some(status) = status %}
+  <input type="hidden" name="consent_shown" value="1">
+  <p>Status WhatsApp: <strong>{{ status }}</strong></p>
+  <label><input type="checkbox" name="opt_in" value="1"{% if fields.opt_in.is_some() %} checked{% endif %}>Wali sudah setuju menerima pesan WhatsApp</label>
+  <label>Cara persetujuan
+    <input type="text" name="opt_in_method" value="{{ fields.opt_in_method }}" maxlength="100" autocomplete="off" placeholder="formulir kertas 2026-12-01">
+  </label>
+  <p class="muted">Mengubah nomor WA menghapus persetujuan. Untuk nomor baru, tulis cara persetujuan yang baru.</p>
+  {% endif %}
   <button type="submit">Simpan</button>
 </form>
 {% endblock %}

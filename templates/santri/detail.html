@@ -30,7 +30,7 @@
     <li>
       <strong>{{ guardian.full_name }}</strong>
       {% if guardian.is_primary %}<span class="muted">(Kontak utama)</span>{% endif %}
-      <div class="muted">{{ guardian.relation }} · WA {{ guardian.wa_number.as_deref().unwrap_or("-") }}</div>
+      <div class="muted">{{ guardian.relation }} · WA {{ guardian.wa_number.as_deref().unwrap_or("-") }} · {{ guardian.wa_status_label() }}</div>
       {% if can_edit %}
       <p><a href="/wali/{{ guardian.id }}/ubah?santri={{ santri.id }}">Ubah wali</a></p>
       {% if !guardian.is_primary %}

@@ -2,7 +2,7 @@
 {% block title %}Kirim pesan - OpenRustSIMPONPES{% endblock %}
 {% block content %}
 <h1>Kirim pesan</h1>
-<p><a href="/keuangan">Menu keuangan</a>{% if admin %} · <a href="/wa/antrean">Semua pesan</a> · <a href="/wa/pengaturan">Pengaturan WhatsApp</a> · <a href="/wa/masuk">Kotak masuk ({{ inbox }})</a>{% endif %}</p>
+<p><a href="/keuangan">Menu keuangan</a>{% if admin %} · <a href="/wa/antrean">Semua pesan</a> · <a href="/wa/pengaturan">Pengaturan WhatsApp</a> · <a href="/wa/masuk">Kotak masuk ({{ inbox }})</a> · <a href="/wa/pendaftaran">Pendaftaran</a>{% endif %}</p>
 {% include "wa/berhenti.html" %}
 {% if let Some(count) = retried %}<p role="status">{{ count }} pesan akan dicoba lagi</p>{% endif %}
 {% if api %}

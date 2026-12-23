@@ -26,6 +26,33 @@ const SEARCH_LIMIT: u32 = 20;
 const SELECT: &str = "SELECT g.id, g.full_name, g.wa_number, g.wa_status, g.opt_in_method, \
     g.opt_in_at, g.created_at FROM guardians g";
 
+/// The method stored for those who asked through WhatsApp.
+pub const METHOD_DAFTAR: &str = "WhatsApp: DAFTAR";
+/// The longest description of how a consent was given, in characters.
+const MAX_METHOD_CHARS: usize = 100;
+
+/// A `wa_status` in words.
+pub fn wa_status_label(status: &str) -> &str {
+    match status {
+        "belum" => "Belum terdaftar",
+        "menunggu" => "Menunggu",
+        "terdaftar" => "Terdaftar",
+        "berhenti" => "Berhenti",
+        other => other,
+    }
+}
+
+/// What the edit form says about the consent to receive WhatsApp messages.
+#[derive(Debug, Clone, Copy)]
+pub enum Consent<'a> {
+    /// The form did not ask.
+    Unchanged,
+    /// The box is not ticked.
+    Withdrawn,
+    /// The box is ticked, with how the guardian agreed.
+    Given(&'a str),
+}
+
 /// One row of `guardians`.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct Guardian {
@@ -45,8 +72,15 @@ pub struct Linked {
     pub id: i64,
     pub full_name: String,
     pub wa_number: Option<String>,
+    pub wa_status: String,
     pub relation: String,
     pub is_primary: bool,
+}
+
+impl Linked {
+    pub fn wa_status_label(&self) -> &str {
+        wa_status_label(&self.wa_status)
+    }
 }
 
 /// Which guardian to link to a santri.
@@ -79,6 +113,12 @@ pub enum ChangeError {
     NotFound,
     UnknownGuardian,
     WaTaken,
+    /// A consent without a number to send to.
+    NumberNeeded,
+    MethodNeeded,
+    MethodTooLong,
+    /// The stored consent ended, so it cannot simply be saved again.
+    NewMethodNeeded,
     Internal(anyhow::Error),
 }
 
@@ -154,7 +194,7 @@ pub async fn search(pool: &SqlitePool, q: &str) -> anyhow::Result<Vec<Guardian>>
 /// The guardians of a santri, the primary contact first, then as linked.
 pub async fn list_for(pool: &SqlitePool, santri_id: i64) -> anyhow::Result<Vec<Linked>> {
     Ok(sqlx::query_as(
-        "SELECT g.id, g.full_name, g.wa_number, sg.relation, sg.is_primary \
+        "SELECT g.id, g.full_name, g.wa_number, g.wa_status, sg.relation, sg.is_primary \
          FROM santri_guardians sg JOIN guardians g ON g.id = sg.guardian_id \
          WHERE sg.santri_id = ? ORDER BY sg.is_primary DESC, sg.rowid",
     )
@@ -339,12 +379,30 @@ pub async fn add(
             }
         }
     };
-    let before = primary_flag(&mut tx, santri_id, guardian_id).await?;
-    let linked = attach_in(&mut tx, santri_id, guardian_id, relation, is_primary).await?;
+    let linked = link_in(&mut tx, actor, santri_id, guardian_id, relation, is_primary).await?;
+    tx.commit().await?;
+    Ok(Added {
+        guardian_id,
+        linked,
+        known_number,
+    })
+}
+
+/// [`attach_in`], logged.
+pub async fn link_in(
+    conn: &mut SqliteConnection,
+    actor: i64,
+    santri_id: i64,
+    guardian_id: i64,
+    relation: &str,
+    is_primary: bool,
+) -> anyhow::Result<bool> {
+    let before = primary_flag(conn, santri_id, guardian_id).await?;
+    let linked = attach_in(conn, santri_id, guardian_id, relation, is_primary).await?;
     if before == Some(false) && is_primary {
         let detail = json!({ "santri_id": santri_id });
         audit::log(
-            &mut *tx,
+            &mut *conn,
             Some(actor),
             "set_primary",
             ENTITY,
@@ -355,14 +413,14 @@ pub async fn add(
     }
     if linked {
         // The first guardian is primary even if that was not asked for.
-        let is_primary = primary_flag(&mut tx, santri_id, guardian_id).await? == Some(true);
+        let is_primary = primary_flag(conn, santri_id, guardian_id).await? == Some(true);
         let detail = json!({
             "santri_id": santri_id,
             "relation": relation,
             "is_primary": is_primary,
         });
         audit::log(
-            &mut *tx,
+            conn,
             Some(actor),
             "attach",
             ENTITY,
@@ -371,12 +429,7 @@ pub async fn add(
         )
         .await?;
     }
-    tx.commit().await?;
-    Ok(Added {
-        guardian_id,
-        linked,
-        known_number,
-    })
+    Ok(linked)
 }
 
 /// Changes a guardian. `wa_number` must be normalized already. The opt-in
@@ -388,24 +441,98 @@ pub async fn update(
     full_name: &str,
     wa_number: Option<&str>,
 ) -> Result<(), ChangeError> {
+    let consent = Consent::Unchanged;
+    update_with_consent(pool, actor, id, full_name, wa_number, consent).await
+}
+
+/// The `wa_status`, `opt_in_method` and `opt_in_at` of a guardian.
+type OptIn = (String, Option<String>, Option<String>);
+
+/// The opt-in after a save. `stored` is what it was, `changed` whether the
+/// number is another one now.
+fn opt_in_after(
+    stored: OptIn,
+    changed: bool,
+    has_number: bool,
+    consent: Consent,
+) -> Result<OptIn, ChangeError> {
+    let was_stopped = stored.0 == "berhenti";
+    let stored_method = stored.1.clone();
+    let current: OptIn = if changed {
+        ("belum".to_owned(), None, None)
+    } else {
+        stored
+    };
+    match consent {
+        Consent::Unchanged => Ok(current),
+        Consent::Withdrawn if current.0 == "terdaftar" => Ok(("belum".to_owned(), None, None)),
+        Consent::Withdrawn => Ok(current),
+        Consent::Given(method) => {
+            let method = method.trim();
+            if !has_number {
+                return Err(ChangeError::NumberNeeded);
+            }
+            if method.is_empty() {
+                return Err(ChangeError::MethodNeeded);
+            }
+            if method.chars().count() > MAX_METHOD_CHARS {
+                return Err(ChangeError::MethodTooLong);
+            }
+            // The form carries the stored method, which is no new consent.
+            let anew = stored_method.as_deref() != Some(method);
+            if !anew && was_stopped {
+                return Err(ChangeError::NewMethodNeeded);
+            }
+            // Nor does it cover another number, and an opt-in that stays as it
+            // was keeps its time.
+            if !anew && (changed || current.0 == "terdaftar") {
+                return Ok(current);
+            }
+            let now = db::timestamp(OffsetDateTime::now_utc())?;
+            Ok(("terdaftar".to_owned(), Some(method.to_owned()), Some(now)))
+        }
+    }
+}
+
+/// [`update`], with the consent as the edit form gives it.
+pub async fn update_with_consent(
+    pool: &SqlitePool,
+    actor: i64,
+    id: i64,
+    full_name: &str,
+    wa_number: Option<&str>,
+    consent: Consent<'_>,
+) -> Result<(), ChangeError> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    // Every expression sees the row as it was, so `wa_number` is the old number.
-    let result = sqlx::query(
-        "UPDATE guardians SET full_name = ?1, wa_number = ?2, \
-         wa_status = CASE WHEN wa_number IS ?2 THEN wa_status ELSE 'belum' END, \
-         opt_in_method = CASE WHEN wa_number IS ?2 THEN opt_in_method END, \
-         opt_in_at = CASE WHEN wa_number IS ?2 THEN opt_in_at END \
-         WHERE id = ?3",
+    let (old_number, status, method, at): (Option<String>, String, Option<String>, Option<String>) =
+        sqlx::query_as(
+            "SELECT wa_number, wa_status, opt_in_method, opt_in_at FROM guardians WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(ChangeError::NotFound)?;
+    let changed = old_number.as_deref() != wa_number;
+    let before = status.clone();
+    let (status, method, at) =
+        opt_in_after((status, method, at), changed, wa_number.is_some(), consent)?;
+    sqlx::query(
+        "UPDATE guardians SET full_name = ?, wa_number = ?, wa_status = ?, opt_in_method = ?, \
+         opt_in_at = ? WHERE id = ?",
     )
     .bind(full_name)
     .bind(wa_number)
+    .bind(&status)
+    .bind(&method)
+    .bind(at)
     .bind(id)
     .execute(&mut *tx)
     .await?;
-    if result.rows_affected() == 0 {
-        return Err(ChangeError::NotFound);
+    let mut detail = json!({ "full_name": full_name, "wa_number": wa_number });
+    if before != status {
+        detail["wa_status"] = json!(status);
+        detail["opt_in_method"] = json!(method);
     }
-    let detail = json!({ "full_name": full_name, "wa_number": wa_number });
     audit::log(&mut *tx, Some(actor), "update", ENTITY, Some(id), detail).await?;
     tx.commit().await?;
     Ok(())
