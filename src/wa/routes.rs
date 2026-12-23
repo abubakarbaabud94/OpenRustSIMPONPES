@@ -10,10 +10,11 @@ use serde::Deserialize;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
+use super::notify::{self, Reminder};
 use super::outbox::{self, MsgKind, Row, Status};
+use super::require_wa_admin;
 use super::settings::{self, Mode, RekapFrequency, SettingsError, SettingsForm};
 use super::template::Kind;
-use super::{notify, require_wa_admin};
 use crate::app::AppState;
 use crate::auth::CurrentUser;
 use crate::error::AppError;
@@ -202,7 +203,8 @@ struct ListQuery {
 struct SendPage<'a> {
     user: Option<&'a CurrentUser>,
     admin: bool,
-    /// In API mode only failed messages are listed here.
+    /// In API mode only failed messages are listed here, and they can be tried
+    /// again.
     api: bool,
     rows: &'a [Line],
     total: u64,
@@ -218,15 +220,22 @@ async fn send_page(
     Query(query): Query<ListQuery>,
 ) -> Result<Response, AppError> {
     require_finance(&user)?;
-    let api = settings::mode(&state.pool).await? == Mode::Api;
-    let status = if api { Status::Gagal } else { Status::Menunggu };
-    let page = page_number(&query.page);
-    let (rows, total) = outbox::to_send(&state.pool, status, !user.is_admin(), page).await?;
+    let mode = settings::mode(&state.pool).await?;
+    let finance_only = !user.is_admin();
+    let mut page = page_number(&query.page);
+    let (mut rows, total) = outbox::to_send(&state.pool, mode, finance_only, page).await?;
+    // The last page may just have been emptied.
+    if u64::from(page) > pages(total) {
+        page = u32::try_from(pages(total)).map_err(anyhow::Error::from)?;
+        rows = outbox::to_send(&state.pool, mode, finance_only, page)
+            .await?
+            .0;
+    }
     let rows = lines(&state, rows).await?;
     render(SendPage {
         user: Some(&user),
         admin: user.is_admin(),
-        api,
+        api: mode == Mode::Api,
         rows: &rows,
         total,
         page,
@@ -327,10 +336,10 @@ async fn remind(
     santri::find(&state.pool, id)
         .await?
         .ok_or(AppError::NotFound)?;
-    let code = if notify::bills_reminder(&state.pool, user.id, id).await? {
-        "antre"
-    } else {
-        "tanpa-wali"
+    let code = match notify::bills_reminder(&state.pool, user.id, id).await? {
+        Reminder::Queued => "antre",
+        Reminder::NothingToPay => "tanpa-tagihan",
+        Reminder::NoRecipient => "tanpa-wali",
     };
     Ok(Redirect::to(&format!("/santri/{id}?tagihan={code}#keuangan")).into_response())
 }

@@ -136,6 +136,7 @@ struct Message {
     params: Option<String>,
     status: String,
     dedupe_key: Option<String>,
+    bill_ids: Option<String>,
 }
 
 impl Message {
@@ -146,8 +147,8 @@ impl Message {
 
 async fn messages(app: &TestApp) -> Vec<Message> {
     sqlx::query_as(
-        "SELECT id, kind, priority, guardian_id, to_number, body, params, status, dedupe_key \
-         FROM wa_outbox ORDER BY id",
+        "SELECT id, kind, priority, guardian_id, to_number, body, params, status, dedupe_key, \
+         bill_ids FROM wa_outbox ORDER BY id",
     )
     .fetch_all(&app.state.pool)
     .await
@@ -180,6 +181,7 @@ async fn enqueue(app: &TestApp, kind: MsgKind, guardian: Option<i64>, body: &str
             body: body.to_owned(),
             params: None,
             dedupe_key: None,
+            bill_ids: None,
         },
     )
     .await
@@ -239,6 +241,7 @@ async fn enqueue_skips_a_known_dedupe_key() {
         body: "a".to_owned(),
         params: None,
         dedupe_key: Some("x".to_owned()),
+        bill_ids: None,
     };
     assert!(
         outbox::enqueue_in(&mut conn, new())
@@ -577,21 +580,185 @@ async fn bendahara_sees_only_finance_messages() {
     assert!(waiting.contains("isi-hafalan") && !waiting.contains("isi-tagihan"));
 }
 
-#[tokio::test]
-async fn stopped_guardian() {
-    let f = fixture().await;
-    let id = enqueue(&f.app, MsgKind::Tagihan, Some(f.ani), "isi").await;
-    sqlx::query("UPDATE guardians SET wa_status = 'berhenti' WHERE id = ?")
-        .bind(f.ani)
-        .execute(&f.app.state.pool)
+async fn exec(app: &TestApp, sql: &'static str, id: i64) {
+    sqlx::query(sql)
+        .bind(id)
+        .execute(&app.state.pool)
         .await
         .unwrap();
+}
+
+async fn blocked(app: &TestApp, id: i64) -> Option<&'static str> {
+    let mut conn = app.state.pool.acquire().await.unwrap();
+    outbox::blocked_reason_in(&mut conn, id).await.unwrap()
+}
+
+/// The page and the queue of a message that must not go out any more.
+async fn assert_blocked(f: &Fixture, id: i64, reason: &str) {
+    assert_eq!(blocked(&f.app, id).await, Some(reason));
     let page = f.app.get("/wa/kirim").await.body;
-    assert!(page.contains(STOPPED), "{page}");
-    assert!(!page.contains("wa.me"));
-    assert!(page.contains("Sudah dikirim"));
+    assert!(page.contains(reason), "{reason}: {page}");
+    assert!(!page.contains("wa.me"), "{page}");
+    assert!(!page.contains("Coba lagi<") && !page.contains("Sudah dikirim<"));
+    assert!(page.contains("Keluarkan dari daftar"));
     location(&f.app.post_form(&format!("/wa/kirim/{id}/sudah"), &[]).await);
-    assert_eq!(status_of(&f.app, id).await, "manual");
+    let (status, error, sent): (String, Option<String>, Option<String>) =
+        sqlx::query_as("SELECT status, last_error, sent_at FROM wa_outbox WHERE id = ?")
+            .bind(id)
+            .fetch_one(&f.app.state.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        (status.as_str(), error.as_deref(), sent),
+        ("manual", Some(reason), None)
+    );
+}
+
+#[tokio::test]
+async fn blocked_by_the_guardian() {
+    let cases: [(&str, &str); 4] = [
+        (
+            "UPDATE guardians SET wa_status = 'berhenti', wa_number = '62899' WHERE id = ?",
+            STOPPED,
+        ),
+        (
+            "UPDATE guardians SET wa_status = 'menunggu' WHERE id = ?",
+            "Wali belum terdaftar WhatsApp",
+        ),
+        (
+            "DELETE FROM guardians WHERE id = ?",
+            "Wali belum terdaftar WhatsApp",
+        ),
+        (
+            "UPDATE guardians SET wa_number = '6289900000000' WHERE id = ?",
+            "Nomor wali sudah diganti",
+        ),
+    ];
+    for (change, reason) in cases {
+        let f = fixture().await;
+        let id = enqueue(&f.app, MsgKind::Hafalan, Some(f.ani), "isi").await;
+        let reply = enqueue(&f.app, MsgKind::Balasan, Some(f.ani), "balas").await;
+        assert_eq!(blocked(&f.app, id).await, None);
+        exec(&f.app, change, f.ani).await;
+        assert_eq!(blocked(&f.app, reply).await, None, "{change}");
+        exec(&f.app, "DELETE FROM wa_outbox WHERE id = ?", reply).await;
+        as_admin(&f.app).await;
+        assert_blocked(&f, id, reason).await;
+        let all = f.app.get("/wa/antrean").await.body;
+        assert!(all.contains(reason), "{all}");
+    }
+}
+
+#[tokio::test]
+async fn blocked_when_a_bill_is_closed() {
+    for status in ["lunas", "batal"] {
+        let f = fixture().await;
+        let first = new_bill(&f.app, f.ahmad, "SPP").await;
+        let second = new_bill(&f.app, f.ahmad, "Makan").await;
+        location(
+            &f.app
+                .post_form(&format!("/keuangan/santri/{}/kirim-tagihan", f.ahmad), &[])
+                .await,
+        );
+        let m = &messages(&f.app).await[0];
+        let ids: Vec<i64> = serde_json::from_str(m.bill_ids.as_deref().unwrap()).unwrap();
+        assert_eq!(ids, [first, second]);
+        assert_eq!(blocked(&f.app, m.id).await, None);
+        sqlx::query("UPDATE bills SET status = ? WHERE id = ?")
+            .bind(status)
+            .bind(second)
+            .execute(&f.app.state.pool)
+            .await
+            .unwrap();
+        assert_blocked(&f, m.id, "Tagihan sudah lunas atau dibatalkan").await;
+    }
+}
+
+/// The confirmation of a payment is about a bill that is paid.
+#[tokio::test]
+async fn confirmation_is_not_blocked_by_its_paid_bill() {
+    let f = fixture().await;
+    let bill = new_bill(&f.app, f.ahmad, "SPP").await;
+    location(&pay(&f.app, bill, "300000").await);
+    let m = &messages(&f.app).await[0];
+    assert_eq!(m.bill_ids, None);
+    assert_eq!(blocked(&f.app, m.id).await, None);
+}
+
+#[tokio::test]
+async fn manual_mode_lists_failed_messages_too() {
+    let f = fixture().await;
+    let failed = enqueue(&f.app, MsgKind::Tagihan, Some(f.ani), "isi-gagal").await;
+    exec(
+        &f.app,
+        "UPDATE wa_outbox SET status = 'gagal', last_error = 'nomor salah' WHERE id = ?",
+        failed,
+    )
+    .await;
+    enqueue(&f.app, MsgKind::Tagihan, Some(f.ani), "isi-menunggu").await;
+    let page = f.app.get("/wa/kirim").await.body;
+    assert!(page.contains("isi-gagal") && page.contains("isi-menunggu"));
+    assert!(page.contains("nomor salah") && !page.contains("Coba lagi"));
+}
+
+#[tokio::test]
+async fn a_long_list_of_bills_is_cut() {
+    let f = fixture().await;
+    let mut ids = Vec::new();
+    for n in 1..=20 {
+        ids.push(new_bill(&f.app, f.ahmad, &format!("Iuran kegiatan santri {n:02}")).await);
+    }
+    location(
+        &f.app
+            .post_form(&format!("/keuangan/santri/{}/kirim-tagihan", f.ahmad), &[])
+            .await,
+    );
+    let m = &messages(&f.app).await[0];
+    let daftar = &m.params()[2];
+    assert!(daftar.chars().count() <= 600, "{}", daftar.chars().count());
+    let listed = daftar.matches("(kode ").count();
+    assert!(listed > 1 && listed < 20);
+    assert!(
+        daftar.ends_with(&format!("; dan {} tagihan lain", 20 - listed)),
+        "{daftar}"
+    );
+    // As many as fit: one more line would have been too long.
+    assert!(daftar.chars().count() + daftar.find("; ").unwrap() + 2 > 600);
+    assert!(m.body.contains(daftar.as_str()));
+    // Bills that are not named still belong to the message.
+    let kept: Vec<i64> = serde_json::from_str(m.bill_ids.as_deref().unwrap()).unwrap();
+    assert_eq!(kept, ids);
+}
+
+#[tokio::test]
+async fn new_bills_after_a_message_are_told_again() {
+    let f = fixture().await;
+    let spp = add_fee(&f.app, "SPP", "bulanan").await;
+    let makan = add_fee(&f.app, "Makan", "bulanan").await;
+    let one = |fee| GroupSpec {
+        fee_type_id: fee,
+        target: Target::Santri(f.ahmad),
+        period: "2026-01".to_owned(),
+        gross_amount: None,
+        title: None,
+    };
+    billing::generate_for(&f.app.state.pool, f.user, one(spp))
+        .await
+        .unwrap();
+    let first: i64 = number(&f.app, "SELECT id FROM bills").await;
+    bills::cancel(&f.app.state.pool, f.user, first, "salah")
+        .await
+        .unwrap();
+    billing::generate_for(&f.app.state.pool, f.user, one(spp))
+        .await
+        .unwrap();
+    assert_eq!(messages(&f.app).await.len(), 2, "reissued");
+    billing::generate_for(&f.app.state.pool, f.user, one(makan))
+        .await
+        .unwrap();
+    let sent = messages(&f.app).await;
+    assert_eq!(sent.len(), 3, "second bill of the month");
+    assert!(sent[2].params()[2].starts_with("Makan "));
 }
 
 #[tokio::test]
@@ -669,6 +836,17 @@ async fn pages_of_fifty() {
         .await
         .unwrap();
     assert_eq!((rows.len(), total), (1, 51));
+    // Its only row cleared, the page before it is now the last.
+    let id: i64 = number(&f.app, "SELECT MAX(id) FROM wa_outbox").await;
+    assert_eq!(rows.len(), 1);
+    let res = f
+        .app
+        .post_form(&format!("/wa/kirim/{id}/sudah?page=2"), &[])
+        .await;
+    assert_eq!(location(&res), "/wa/kirim?page=2");
+    let after = f.app.get("/wa/kirim?page=2").await.body;
+    assert!(after.contains("halaman 1 dari 1"), "{after}");
+    assert!(after.contains("isi-"));
 }
 
 #[tokio::test]
@@ -704,6 +882,21 @@ async fn reminder_button() {
         page.contains("Wali kontak utama belum terdaftar WhatsApp"),
         "{page}"
     );
+    assert_eq!(messages(&f.app).await.len(), 2);
+
+    exec(
+        &f.app,
+        "UPDATE bills SET status = 'batal' WHERE santri_id = ?",
+        f.ahmad,
+    )
+    .await;
+    let res = f.app.post_form(&path, &[]).await;
+    let page = f.app.get(location(&res)).await.body;
+    assert!(
+        page.contains("Tidak ada tagihan yang belum lunas"),
+        "{page}"
+    );
+    assert!(!page.contains("belum terdaftar WhatsApp"));
     assert_eq!(messages(&f.app).await.len(), 2);
 
     let unknown = f

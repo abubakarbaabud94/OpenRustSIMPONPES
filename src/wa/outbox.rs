@@ -5,6 +5,7 @@ use serde_json::json;
 use sqlx::{AssertSqlSafe, SqliteConnection, SqlitePool};
 use time::OffsetDateTime;
 
+use super::settings::Mode;
 use crate::santri::PAGE_SIZE;
 use crate::{audit, db};
 
@@ -87,6 +88,8 @@ pub struct NewMessage {
     pub params: Option<Vec<String>>,
     /// A second message with the same key is not queued.
     pub dedupe_key: Option<String>,
+    /// The bills a message of kind tagihan asks to pay; `None` for the others.
+    pub bill_ids: Option<Vec<i64>>,
 }
 
 /// Queues a message and returns its id, or `None` if its `dedupe_key` was
@@ -100,10 +103,14 @@ pub async fn enqueue_in(
         .params
         .map(|params| serde_json::to_string(&params))
         .transpose()?;
+    let bill_ids = new
+        .bill_ids
+        .map(|ids| serde_json::to_string(&ids))
+        .transpose()?;
     let result = sqlx::query(
         "INSERT INTO wa_outbox(kind, priority, guardian_id, to_number, body, params, \
-         next_attempt_at, queued_at, dedupe_key, created_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?7) \
+         next_attempt_at, queued_at, dedupe_key, created_at, bill_ids) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?7, ?9) \
          ON CONFLICT(dedupe_key) DO NOTHING",
     )
     .bind(new.kind.as_str())
@@ -114,6 +121,7 @@ pub async fn enqueue_in(
     .bind(params)
     .bind(now)
     .bind(new.dedupe_key)
+    .bind(bill_ids)
     .execute(conn)
     .await?;
     Ok((result.rows_affected() == 1).then(|| result.last_insert_rowid()))
@@ -155,8 +163,20 @@ pub struct Row {
     /// RFC 3339 UTC.
     pub created_at: String,
     pub guardian_name: Option<String>,
+    /// `None` when the message has no guardian any more.
     pub wa_status: Option<String>,
+    /// The guardian's number now.
+    pub wa_number: Option<String>,
+    /// Whether one of its bills is paid in full or cancelled.
+    pub bill_closed: bool,
 }
+
+/// Every message with what [`Row::blocked_reason`] needs to know about it.
+const SELECT: &str = "SELECT o.id, o.kind, o.status, o.to_number, o.body, o.last_error, \
+    o.created_at, g.full_name AS guardian_name, g.wa_status, g.wa_number, \
+    EXISTS(SELECT 1 FROM json_each(o.bill_ids) j JOIN bills b ON b.id = j.value \
+        WHERE b.status IN ('lunas','batal')) AS bill_closed \
+    FROM wa_outbox o LEFT JOIN guardians g ON g.id = o.guardian_id";
 
 impl Row {
     pub fn kind_label(&self) -> &str {
@@ -167,11 +187,38 @@ impl Row {
         Status::parse(&self.status).map_or(self.status.as_str(), |status| status.label())
     }
 
-    /// A message the pondok starts whose guardian is no longer registered: it
-    /// must not be sent any more.
-    pub fn stopped(&self) -> bool {
-        self.kind != MsgKind::Balasan.as_str() && self.wa_status.as_deref() != Some("terdaftar")
+    /// Why this message must not go out any more, however it was to be sent.
+    /// Replies are never held back: they answer whoever wrote.
+    pub fn blocked_reason(&self) -> Option<&'static str> {
+        if self.kind == MsgKind::Balasan.as_str() {
+            return None;
+        }
+        match self.wa_status.as_deref() {
+            Some("berhenti") => Some("Wali sudah berhenti berlangganan"),
+            Some("terdaftar") if self.wa_number.as_deref() != Some(self.to_number.as_str()) => {
+                Some("Nomor wali sudah diganti")
+            }
+            Some("terdaftar") if self.kind == MsgKind::Tagihan.as_str() && self.bill_closed => {
+                Some("Tagihan sudah lunas atau dibatalkan")
+            }
+            Some("terdaftar") => None,
+            _ => Some("Wali belum terdaftar WhatsApp"),
+        }
     }
+}
+
+/// [`Row::blocked_reason`] of one message as things are now; `None` also when
+/// there is no such message.
+pub async fn blocked_reason_in(
+    conn: &mut SqliteConnection,
+    id: i64,
+) -> anyhow::Result<Option<&'static str>> {
+    let sql = format!("{SELECT} WHERE o.id = ?");
+    let row: Option<Row> = sqlx::query_as(AssertSqlSafe(sql))
+        .bind(id)
+        .fetch_optional(conn)
+        .await?;
+    Ok(row.and_then(|row| row.blocked_reason()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -229,12 +276,7 @@ async fn page_of(
         .bind(value)
         .fetch_one(pool)
         .await?;
-    let sql = format!(
-        "SELECT o.id, o.kind, o.status, o.to_number, o.body, o.last_error, o.created_at, \
-         g.full_name AS guardian_name, g.wa_status \
-         FROM wa_outbox o LEFT JOIN guardians g ON g.id = o.guardian_id \
-         WHERE {condition} ORDER BY {order} LIMIT ?2 OFFSET ?3"
-    );
+    let sql = format!("{SELECT} WHERE {condition} ORDER BY {order} LIMIT ?2 OFFSET ?3");
     let rows = sqlx::query_as(AssertSqlSafe(sql))
         .bind(value)
         .bind(PAGE_SIZE)
@@ -255,21 +297,25 @@ pub async fn list(
     page_of(pool, condition, status, "o.id DESC", page).await
 }
 
-/// One page of the messages with a status in the order they are to be sent;
-/// with `finance_only`, only those the treasurer may see.
+/// One page of the messages left to send by hand, in the order they are to be
+/// sent: the failed ones and, in manual mode, the waiting ones too. With
+/// `finance_only`, only those the treasurer may see.
 pub async fn to_send(
     pool: &SqlitePool,
-    status: Status,
+    mode: Mode,
     finance_only: bool,
     page: u32,
 ) -> anyhow::Result<(Vec<Row>, u64)> {
-    let condition = if finance_only {
-        "o.status = ?1 AND o.kind IN ('konfirmasi','ditolak','tagihan')"
-    } else {
-        "o.status = ?1"
+    let mut condition = "o.status IN ('gagal', ?1)".to_owned();
+    if finance_only {
+        condition.push_str(" AND o.kind IN ('konfirmasi','ditolak','tagihan')");
+    }
+    let also = match mode {
+        Mode::Manual => Status::Menunggu,
+        Mode::Api => Status::Gagal,
     };
     let order = "o.priority, o.id";
-    page_of(pool, condition, Some(status.as_str()), order, page).await
+    page_of(pool, &condition, Some(also.as_str()), order, page).await
 }
 
 /// The kind of a message, or `None` if there is no such message.
@@ -281,24 +327,28 @@ pub async fn kind_of(pool: &SqlitePool, id: i64) -> anyhow::Result<Option<MsgKin
     Ok(kind.as_deref().and_then(MsgKind::parse))
 }
 
-/// Notes that a waiting or failed message was sent by hand. Returns false, and
-/// changes nothing, for any other.
+/// Takes a waiting or failed message off the list: noted as sent by hand or,
+/// if it is blocked, as not sent, with the reason. Returns false, and changes
+/// nothing, for any other.
 pub async fn mark_manual(pool: &SqlitePool, actor: i64, id: i64) -> anyhow::Result<bool> {
     let now = db::timestamp(OffsetDateTime::now_utc())?;
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let blocked = blocked_reason_in(&mut tx, id).await?;
     let changed = sqlx::query(
-        "UPDATE wa_outbox SET status = 'manual', sent_at = ?, marked_by = ? \
-         WHERE id = ? AND status IN ('menunggu','gagal')",
+        "UPDATE wa_outbox SET status = 'manual', marked_by = ?1, \
+         sent_at = CASE WHEN ?2 IS NULL THEN ?3 END, last_error = COALESCE(?2, last_error) \
+         WHERE id = ?4 AND status IN ('menunggu','gagal')",
     )
-    .bind(now)
     .bind(actor)
+    .bind(blocked)
+    .bind(now)
     .bind(id)
     .execute(&mut *tx)
     .await?
     .rows_affected()
         == 1;
     if changed {
-        let detail = json!({ "status": "manual" });
+        let detail = json!({ "status": "manual", "blocked": blocked });
         audit::log(&mut *tx, Some(actor), "update", ENTITY, Some(id), detail).await?;
         tx.commit().await?;
     }

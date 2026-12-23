@@ -20,6 +20,31 @@ use crate::finance::{clock, date_label, money, settings};
 
 const NO_ACCOUNT: &str = "rekening pondok (hubungi bendahara)";
 
+/// The longest list of bills in a message, in characters.
+const MAX_LIST_CHARS: usize = 600;
+
+/// The lines of `{daftar}`, joined. When they do not all fit, as many as do and
+/// how many are left out.
+fn join_bills(lines: &[String]) -> String {
+    let all = lines.join("; ");
+    if all.chars().count() <= MAX_LIST_CHARS {
+        return all;
+    }
+    let cut = |shown: usize| {
+        format!(
+            "{}; dan {} tagihan lain",
+            lines[..shown].join("; "),
+            lines.len() - shown
+        )
+    };
+    // A line is far shorter than the limit, so one always fits.
+    let shown = (2..lines.len())
+        .rev()
+        .find(|&shown| cut(shown).chars().count() <= MAX_LIST_CHARS)
+        .unwrap_or(1);
+    cut(shown)
+}
+
 /// Queues a message written from a template; `values` are in the order of the
 /// placeholders of `kind`.
 async fn queue(
@@ -29,6 +54,7 @@ async fn queue(
     to: Recipient,
     values: Vec<String>,
     dedupe_key: Option<String>,
+    bill_ids: Option<Vec<i64>>,
 ) -> anyhow::Result<Option<i64>> {
     let named: Vec<(&str, String)> = kind
         .placeholders()
@@ -48,6 +74,7 @@ async fn queue(
         body: template::render(text, &named),
         params: Some(values.iter().map(|value| template::param(value)).collect()),
         dedupe_key,
+        bill_ids,
     };
     outbox::enqueue_in(conn, new).await
 }
@@ -97,10 +124,20 @@ impl BillText {
         let values = vec![
             to.name.clone(),
             bills[0].santri_name.clone(),
-            lines.join("; "),
+            join_bills(&lines),
             self.account.clone(),
         ];
-        queue(conn, Kind::Tagihan, &self.text, to, values, dedupe_key).await
+        let ids = bills.iter().map(|bill| bill.id).collect();
+        queue(
+            conn,
+            Kind::Tagihan,
+            &self.text,
+            to,
+            values,
+            dedupe_key,
+            Some(ids),
+        )
+        .await
     }
 }
 
@@ -163,7 +200,7 @@ pub async fn payment_recorded_in(
         receipt,
     ];
     let key = format!("konfirmasi:{payment_id}");
-    queue(conn, Kind::Konfirmasi, &text, to, values, Some(key)).await?;
+    queue(conn, Kind::Konfirmasi, &text, to, values, Some(key), None).await?;
     Ok(())
 }
 
@@ -204,39 +241,39 @@ pub async fn proof_rejected_in(conn: &mut SqliteConnection, proof_id: i64) -> an
     let sent_on = clock::local_date_of(OffsetDateTime::parse(&created_at, &Rfc3339)?, zone);
     let values = vec![to.name.clone(), date_label(&sent_on.to_string()), reason];
     let key = format!("ditolak:{proof_id}");
-    queue(conn, Kind::Ditolak, &text, to, values, Some(key)).await?;
+    queue(conn, Kind::Ditolak, &text, to, values, Some(key), None).await?;
     Ok(())
 }
 
+/// What became of a reminder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reminder {
+    Queued,
+    NothingToPay,
+    /// The primary contact is missing or not registered.
+    NoRecipient,
+}
+
 /// Queues a reminder of everything a santri still has to pay, as often as
-/// asked. False if there is nobody to tell or nothing to pay.
+/// asked.
 pub async fn bills_reminder(
     pool: &SqlitePool,
     actor: i64,
     santri_id: i64,
-) -> Result<bool, AppError> {
+) -> Result<Reminder, AppError> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let Some(to) = outbox::recipient_for_santri_in(&mut tx, santri_id).await? else {
-        return Ok(false);
-    };
     let open = bills::open_for_santri_in(&mut tx, santri_id).await?;
     if open.is_empty() {
-        return Ok(false);
+        return Ok(Reminder::NothingToPay);
     }
-    let text = BillText::read(&mut tx).await?;
-    let Some(id) = text.queue(&mut tx, to, &open, None).await? else {
-        return Ok(false);
+    let Some(to) = outbox::recipient_for_santri_in(&mut tx, santri_id).await? else {
+        return Ok(Reminder::NoRecipient);
     };
+    let text = BillText::read(&mut tx).await?;
+    // Without a dedupe key it is always queued.
+    let id = text.queue(&mut tx, to, &open, None).await?;
     let detail = json!({ "santri_id": santri_id, "kind": "tagihan" });
-    audit::log(
-        &mut *tx,
-        Some(actor),
-        "create",
-        "wa_outbox",
-        Some(id),
-        detail,
-    )
-    .await?;
+    audit::log(&mut *tx, Some(actor), "create", "wa_outbox", id, detail).await?;
     tx.commit().await?;
-    Ok(true)
+    Ok(Reminder::Queued)
 }

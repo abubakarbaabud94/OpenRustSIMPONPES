@@ -11,6 +11,7 @@ CREATE TABLE wa_outbox (
     to_number       TEXT NOT NULL,
     body            TEXT NOT NULL,
     params          TEXT, -- JSON array of strings, for templates
+    bill_ids        TEXT, -- JSON array: the bills a tagihan message asks to pay
     status          TEXT NOT NULL DEFAULT 'menunggu'
                     CHECK (status IN ('menunggu','terkirim','gagal','manual')),
     attempts        INTEGER NOT NULL DEFAULT 0,

@@ -387,6 +387,7 @@ async fn detail(
         hafalan,
         reminder: match query.tagihan.as_str() {
             "antre" => Some("Pesan tagihan masuk antrean"),
+            "tanpa-tagihan" => Some("Tidak ada tagihan yang belum lunas"),
             "tanpa-wali" => Some("Wali kontak utama belum terdaftar WhatsApp"),
             _ => None,
         },
