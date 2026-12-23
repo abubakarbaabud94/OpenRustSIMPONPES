@@ -1,0 +1,48 @@
+{% extends "layout.html" %}
+{% block title %}{% if id.is_some() %}Ubah{% else %}Tambah{% endif %} jenis tagihan - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>{% if id.is_some() %}Ubah{% else %}Tambah{% endif %} jenis tagihan</h1>
+<p><a href="/keuangan/jenis">Kembali ke daftar jenis tagihan</a></p>
+{% if let Some(error) = error %}
+<p class="error" role="alert">{{ error }}</p>
+{% endif %}
+<form method="post" action="/keuangan/jenis/{% if let Some(id) = id %}{{ id }}{% else %}baru{% endif %}" class="stack">
+  <label>Nama
+    <input type="text" name="name" value="{{ fields.name }}" maxlength="100" autocomplete="off" required>
+  </label>
+  <label>Nominal (Rp)
+    <input type="text" name="default_amount" value="{{ fields.default_amount }}" inputmode="numeric" autocomplete="off" required>
+  </label>
+  <label>Pengulangan
+    <select name="recurrence">
+      <option value="bulanan"{% if fields.recurrence == "bulanan" %} selected{% endif %}>Bulanan</option>
+      <option value="sekali"{% if fields.recurrence == "sekali" %} selected{% endif %}>Sekali</option>
+    </select>
+  </label>
+  <label>Berlaku untuk
+    <select name="gender">
+      <option value="">Semua</option>
+      <option value="L"{% if fields.gender == "L" %} selected{% endif %}>Putra (L)</option>
+      <option value="P"{% if fields.gender == "P" %} selected{% endif %}>Putri (P)</option>
+    </select>
+  </label>
+  {% if !classes.is_empty() %}
+  <fieldset>
+    <legend>Kelas (kosongkan untuk semua kelas)</legend>
+    {% for class in classes %}
+    <label>
+      <input type="checkbox" name="class_id" value="{{ class.id }}"{% if class.checked %} checked{% endif %}>
+      {{ class.name }}
+    </label>
+    {% endfor %}
+  </fieldset>
+  {% endif %}
+  {% if id.is_some() %}
+  <label>
+    <input type="checkbox" name="active"{% if fields.active %} checked{% endif %}>
+    Aktif (dipakai untuk tagihan baru)
+  </label>
+  {% endif %}
+  <button type="submit">Simpan</button>
+</form>
+{% endblock %}

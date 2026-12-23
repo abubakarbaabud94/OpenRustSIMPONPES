@@ -1,0 +1,35 @@
+{% extends "layout.html" %}
+{% block title %}Tambah potongan - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Tambah potongan</h1>
+<p><a href="/santri/{{ santri.id }}">Kembali ke {{ santri.full_name }}</a></p>
+{% if let Some(error) = error %}
+<p class="error" role="alert">{{ error }}</p>
+{% endif %}
+{% if fees.is_empty() %}
+<p class="muted">Belum ada jenis tagihan aktif. <a href="/keuangan/jenis/baru">Tambah jenis tagihan</a></p>
+{% endif %}
+<form method="post" action="/santri/{{ santri.id }}/potongan/baru" class="stack">
+  <label>Jenis tagihan
+    <select name="fee_type_id" required>
+      <option value="">Pilih jenis tagihan</option>
+      {% for fee in fees %}
+      <option value="{{ fee.id }}"{% if fee.id.to_string() == fields.fee_type_id %} selected{% endif %}>{{ fee.name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Bentuk potongan
+    <select name="kind">
+      <option value="nominal"{% if fields.kind == "nominal" %} selected{% endif %}>Nominal (Rp)</option>
+      <option value="persen"{% if fields.kind == "persen" %} selected{% endif %}>Persen (%)</option>
+    </select>
+  </label>
+  <label>Besar potongan
+    <input type="text" name="value" value="{{ fields.value }}" inputmode="numeric" autocomplete="off" required>
+  </label>
+  <label>Alasan
+    <input type="text" name="reason" value="{{ fields.reason }}" maxlength="200" autocomplete="off" required>
+  </label>
+  <button type="submit">Simpan</button>
+</form>
+{% endblock %}

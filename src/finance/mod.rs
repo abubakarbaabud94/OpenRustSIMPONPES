@@ -1,6 +1,7 @@
 //! Finance: fees, bills, payments and reports.
 
 pub mod clock;
+pub mod fees;
 pub mod money;
 pub mod routes;
 pub mod settings;

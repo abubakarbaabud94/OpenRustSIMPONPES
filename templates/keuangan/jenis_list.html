@@ -1,0 +1,18 @@
+{% extends "layout.html" %}
+{% block title %}Jenis tagihan - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Jenis tagihan</h1>
+<p><a href="/keuangan">Kembali ke menu keuangan</a></p>
+<p><a href="/keuangan/jenis/baru">Tambah jenis tagihan</a></p>
+<ul class="items">
+  {% for fee in fees %}
+  <li>
+    <a href="/keuangan/jenis/{{ fee.id }}">{{ fee.name }}</a>
+    {% if !fee.active %}<span class="muted">(Nonaktif)</span>{% endif %}
+    <div class="muted">{{ fee.summary }}</div>
+  </li>
+  {% else %}
+  <li class="muted">Belum ada jenis tagihan.</li>
+  {% endfor %}
+</ul>
+{% endblock %}
