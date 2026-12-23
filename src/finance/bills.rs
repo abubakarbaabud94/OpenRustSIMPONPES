@@ -583,6 +583,24 @@ pub async fn open_for_santri(pool: &SqlitePool, santri_id: i64) -> anyhow::Resul
     rows.into_iter().map(Bill::try_from).collect()
 }
 
+/// The open bills that a transfer of `received` pays exactly, see
+/// [`Bill::transfer_amount`].
+pub async fn open_by_transfer_amount(
+    pool: &SqlitePool,
+    received: i64,
+) -> anyhow::Result<Vec<Bill>> {
+    let sql = format!(
+        "{SELECT} WHERE b.status IN ('belum','sebagian') \
+         AND b.amount - b.paid_amount + b.unique_code = ? \
+         ORDER BY s.full_name COLLATE NOCASE, b.period, b.id"
+    );
+    let rows: Vec<BillRow> = sqlx::query_as(AssertSqlSafe(sql))
+        .bind(received)
+        .fetch_all(pool)
+        .await?;
+    rows.into_iter().map(Bill::try_from).collect()
+}
+
 /// The title of the santri's bill for a fee type and period that is not
 /// cancelled, if there is one.
 pub async fn title_of(

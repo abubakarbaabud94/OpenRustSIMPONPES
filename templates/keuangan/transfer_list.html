@@ -1,0 +1,29 @@
+{% extends "layout.html" %}
+{% block title %}Verifikasi transfer - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Verifikasi transfer</h1>
+<p><a href="/keuangan">Kembali ke menu keuangan</a></p>
+<p><a href="/keuangan/transfer/unggah">Unggah bukti transfer</a></p>
+<nav class="tabs" aria-label="Status bukti">
+  {% for one in statuses %}
+  <a href="/keuangan/transfer?status={{ one.as_str() }}"{% if *one == status %} aria-current="page"{% endif %}>{{ one.label() }}</a>
+  {% endfor %}
+</nav>
+<p class="muted">{{ total }} bukti, halaman {{ page }} dari {{ pages }}</p>
+<ul class="items">
+  {% for row in rows %}
+  <li class="proof-row">
+    <a href="/keuangan/transfer/{{ row.proof.id }}">{% if let Some(name) = &row.proof.santri_name %}{{ name }}{% else %}Santri belum dipilih{% endif %}</a>
+    {% if let Some(amount) = &row.amount %}· {{ amount }}{% endif %}
+    <div class="muted">Diunggah {{ row.day }}{% if row.proof.source == "wa" %} lewat WhatsApp{% endif %}{% if let Some(nis) = &row.proof.nis %} · NIS {{ nis }}{% endif %}</div>
+    {% if let Some(reason) = &row.proof.reject_reason %}<div>Alasan: {{ reason }}</div>{% endif %}
+  </li>
+  {% else %}
+  <li class="muted">Tidak ada bukti transfer.</li>
+  {% endfor %}
+</ul>
+<p class="pager">
+  {% if let Some(page) = previous %}<a href="/keuangan/transfer?status={{ status.as_str() }}&page={{ page }}">Sebelumnya</a>{% endif %}
+  {% if let Some(page) = next %}<a href="/keuangan/transfer?status={{ status.as_str() }}&page={{ page }}">Berikutnya</a>{% endif %}
+</p>
+{% endblock %}

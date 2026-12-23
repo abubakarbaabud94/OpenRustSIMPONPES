@@ -1,0 +1,50 @@
+{% extends "layout.html" %}
+{% block title %}Bukti transfer - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Bukti transfer</h1>
+<p><a href="/keuangan/transfer">Kembali ke antrean verifikasi</a></p>
+{% if let Some(error) = error %}
+<p class="error" role="alert">{{ error }}</p>
+{% endif %}
+<dl>
+  <dt>Status</dt><dd>{{ status }}</dd>
+  <dt>Diunggah</dt><dd>{{ day }}{% if proof.source == "wa" %} lewat WhatsApp{% endif %}</dd>
+  <dt>Santri</dt><dd>{% if let Some(name) = &proof.santri_name %}{{ name }}{% if let Some(nis) = &proof.nis %} (NIS {{ nis }}){% endif %}{% else %}Belum dipilih{% endif %}</dd>
+  {% if let Some(received) = &decision.received %}<dt>Nominal diterima</dt><dd>{{ received }}</dd>{% endif %}
+  {% if let Some(reason) = &proof.reject_reason %}<dt>Alasan penolakan</dt><dd>{{ reason }}</dd>{% endif %}
+</dl>
+<img class="proof" src="/bukti/{{ proof.id }}/foto" alt="Foto bukti transfer">
+{% if waiting %}
+<h2>Terima</h2>
+{# The first button only looks, so that pressing Enter never records money. #}
+<form method="post" action="/keuangan/transfer/{{ proof.id }}/terima" class="stack">
+  <input type="hidden" name="pilih" value="{{ pilih }}">
+  <label>Nominal diterima
+    <input type="text" name="nominal" value="{{ nominal }}" inputmode="numeric" autocomplete="off"
+      hx-get="/keuangan/transfer/{{ proof.id }}/cocokkan" hx-trigger="input changed delay:400ms" hx-include="[name='pilih'], [name='q']" hx-target="#cocok" hx-swap="outerHTML">
+  </label>
+  <label>Cari santri lain (boleh kosong)
+    <input type="search" name="q" value="{{ q }}" placeholder="Nama atau NIS" autocomplete="off"
+      hx-get="/keuangan/transfer/{{ proof.id }}/cocokkan" hx-trigger="keyup changed delay:300ms, search" hx-include="[name='pilih'], [name='nominal']" hx-target="#cocok" hx-swap="outerHTML">
+  </label>
+  <button type="submit" formmethod="get" formaction="/keuangan/transfer/{{ proof.id }}">Cocokkan</button>
+  {% include "keuangan/transfer_cocok.html" %}
+</form>
+<h2>Tolak</h2>
+<form method="post" action="/keuangan/transfer/{{ proof.id }}/tolak" class="stack">
+  <label>Alasan penolakan
+    <input type="text" name="reason" value="{{ reason }}" maxlength="200" autocomplete="off" required>
+  </label>
+  <button type="submit" class="danger">Tolak bukti</button>
+</form>
+{% else %}
+{% if !decision.payments.is_empty() %}
+<h2>Pembayaran</h2>
+{% let payments = &decision.payments %}
+{% include "keuangan/daftar_pembayaran.html" %}
+{% endif %}
+{% for refund in &decision.refunds %}
+<p>Kelebihan bayar <a href="/keuangan/kelebihan">{{ refund }}</a></p>
+{% endfor %}
+{% endif %}
+{% endblock %}

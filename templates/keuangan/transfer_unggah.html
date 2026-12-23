@@ -1,0 +1,37 @@
+{% extends "layout.html" %}
+{% block title %}Unggah bukti transfer - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Unggah bukti transfer</h1>
+<p><a href="/keuangan/transfer">Kembali ke antrean verifikasi</a></p>
+{% if let Some(error) = error %}
+<p class="error" role="alert">{{ error }}</p>
+{% endif %}
+<form method="post" action="/keuangan/transfer/unggah" enctype="multipart/form-data" class="stack">
+  <label>Cari santri (boleh kosong)
+    <input type="search" name="q" value="{{ q }}" placeholder="Nama atau NIS" autocomplete="off"
+      hx-get="/keuangan/transfer/unggah" hx-trigger="keyup changed delay:300ms, search" hx-target="#santri" hx-swap="outerHTML">
+  </label>
+  {% block santri %}
+  <div id="santri">
+    {% if !matches.is_empty() %}
+    <fieldset>
+      <legend>Santri</legend>
+      <label><input type="radio" name="santri_id" value=""{% if total != 1 %} checked{% endif %}>Belum tahu</label>
+      {% for santri in matches %}
+      <label><input type="radio" name="santri_id" value="{{ santri.id }}"{% if total == 1 %} checked{% endif %}>
+        {{ santri.full_name }} <span class="muted">NIS {{ santri.nis }} · Kelas {{ santri.class_name.as_deref().unwrap_or("-") }}</span>
+      </label>
+      {% endfor %}
+    </fieldset>
+    {% if total > matches.len() as u64 %}<p class="muted">Masih ada santri lain yang cocok, ketik lebih lengkap.</p>{% endif %}
+    {% elif !q.is_empty() %}
+    <p class="muted">Santri tidak ditemukan.</p>
+    {% endif %}
+  </div>
+  {% endblock %}
+  <label>Foto bukti transfer (JPG, PNG, atau WebP, maksimal 5 MB)
+    <input type="file" name="foto" accept="image/jpeg,image/png,image/webp" required>
+  </label>
+  <button type="submit">Unggah</button>
+</form>
+{% endblock %}

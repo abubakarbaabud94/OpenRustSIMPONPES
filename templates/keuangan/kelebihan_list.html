@@ -1,0 +1,35 @@
+{% extends "layout.html" %}
+{% block title %}Kelebihan bayar - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Kelebihan bayar</h1>
+<p><a href="/keuangan">Kembali ke menu keuangan</a></p>
+{% if let Some(error) = error %}
+<p class="error" role="alert">{{ error }}</p>
+{% endif %}
+<p class="muted">{{ total }} catatan, halaman {{ page }} dari {{ pages }}</p>
+<ul class="items">
+  {% for row in rows %}
+  <li>
+    {{ row.santri_name }} · <strong>{{ row.amount }}</strong>
+    <div class="muted">NIS {{ row.nis }}{% if let Some(proof) = row.proof_id %} · <a href="/keuangan/transfer/{{ proof }}">Lihat bukti transfer</a>{% endif %}</div>
+    {% if row.returned %}
+    <div>Sudah dikembalikan pada {{ row.returned_on }}</div>
+    {% else %}
+    <div><span class="badge">Harus dikembalikan</span></div>
+    <form method="post" action="/keuangan/kelebihan/{{ row.id }}/dikembalikan" class="stack">
+      <label>Tanggal dikembalikan
+        <input type="date" name="returned_on" value="{{ today }}" min="2000-01-01" max="{{ today }}" required>
+      </label>
+      <button type="submit">Tandai sudah dikembalikan</button>
+    </form>
+    {% endif %}
+  </li>
+  {% else %}
+  <li class="muted">Tidak ada kelebihan bayar.</li>
+  {% endfor %}
+</ul>
+<p class="pager">
+  {% if let Some(page) = previous %}<a href="/keuangan/kelebihan?page={{ page }}">Sebelumnya</a>{% endif %}
+  {% if let Some(page) = next %}<a href="/keuangan/kelebihan?page={{ page }}">Berikutnya</a>{% endif %}
+</p>
+{% endblock %}

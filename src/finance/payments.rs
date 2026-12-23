@@ -335,6 +335,11 @@ pub async fn for_bill(pool: &SqlitePool, bill_id: i64) -> anyhow::Result<Vec<Pay
     select(pool, "WHERE p.bill_id = ? ORDER BY p.id", bill_id).await
 }
 
+/// Every payment made with a transfer proof, cancelled ones too.
+pub async fn for_proof(pool: &SqlitePool, proof_id: i64) -> anyhow::Result<Vec<Payment>> {
+    select(pool, "WHERE p.proof_id = ? ORDER BY p.id", proof_id).await
+}
+
 /// Every payment of a santri, cancelled ones too, newest first.
 pub async fn for_santri(pool: &SqlitePool, santri_id: i64) -> anyhow::Result<Vec<Payment>> {
     select(

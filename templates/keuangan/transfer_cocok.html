@@ -1,0 +1,58 @@
+{# The part of the accept form that depends on the amount; htmx replaces it. #}
+<div id="cocok" class="stack" aria-live="polite">
+  {% if let Some(received) = &suggestion.received %}
+  {% match received %}
+  {% when Ok(amount) %}
+  <p>Nominal diterima: <strong>{{ amount }}</strong></p>
+  {% if suggestion.matches.is_empty() %}
+  <p class="muted">Tidak ada tagihan yang cocok dengan nominal ini.</p>
+  {% else %}
+  <p>Cocok dengan kode unik:</p>
+  <ul class="items">
+    {% for one in &suggestion.matches %}
+    <li><a href="/keuangan/transfer/{{ proof.id }}?nominal={{ nominal|urlencode }}&pilih={{ one.santri_id }}">{{ one.santri_name }}</a>
+      <div class="muted">NIS {{ one.nis }} · {{ one.title }}</div></li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% when Err(message) %}
+  <p class="error">{{ message }}</p>
+  {% endmatch %}
+  {% endif %}
+  {% if !suggestion.found.is_empty() %}
+  <p>Hasil pencarian santri:</p>
+  <ul class="items">
+    {% for santri in &suggestion.found %}
+    <li><a href="/keuangan/transfer/{{ proof.id }}?nominal={{ nominal|urlencode }}&pilih={{ santri.id }}">{{ santri.full_name }}</a>
+      <span class="muted">NIS {{ santri.nis }}</span></li>
+    {% endfor %}
+  </ul>
+  {% elif !q.is_empty() %}
+  <p class="muted">Santri tidak ditemukan.</p>
+  {% endif %}
+  {% if let Some(santri) = &suggestion.santri %}
+  <input type="hidden" name="santri_id" value="{{ santri.id }}">
+  <fieldset>
+    <legend>Alokasi untuk {{ santri.full_name }} (NIS {{ santri.nis }})</legend>
+    {% for row in &suggestion.rows %}
+    <label>{{ row.title }} <span class="muted">sisa {{ row.remaining }}</span>
+      <input type="text" name="alloc_{{ row.bill_id }}" value="{{ row.value }}" inputmode="numeric" autocomplete="off">
+    </label>
+    {% else %}
+    <p class="muted">Santri ini tidak punya tagihan yang belum lunas.</p>
+    {% endfor %}
+  </fieldset>
+  <fieldset>
+    <legend>Kalau nominal diterima lebih dari alokasi</legend>
+    {% if let Some(difference) = &suggestion.difference %}<p class="muted">Selisih {{ difference }} (kode unik)</p>{% endif %}
+    <label><input type="radio" name="leftover" value="pembulatan"{% if suggestion.leftover == "pembulatan" %} checked{% endif %}>Pembulatan (paling banyak Rp 9.999)</label>
+    <label><input type="radio" name="leftover" value="kelebihan"{% if suggestion.leftover == "kelebihan" %} checked{% endif %}>Kelebihan, harus dikembalikan</label>
+  </fieldset>
+  <label>Tanggal transfer
+    <input type="date" name="paid_on" value="{{ paid_on }}" min="2000-01-01" max="{{ today }}">
+  </label>
+  <button type="submit">Terima dan catat pembayaran</button>
+  {% else %}
+  <p class="muted">Isi nominal atau cari santri untuk mengalokasikan pembayaran.</p>
+  {% endif %}
+</div>

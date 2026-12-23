@@ -17,6 +17,7 @@ use time::{Date, Month};
 use super::bills::{self, Bill};
 use super::payments::{self, Method, NewPayment, Payment, PaymentError};
 use super::routes::render;
+use super::transfers::MAX_ROUNDING;
 use super::{clock, money, require_finance, settings};
 use crate::app::AppState;
 use crate::auth::CurrentUser;
@@ -26,8 +27,6 @@ use crate::santri::{self, Santri, SantriFilter};
 
 const SEARCH_PATH: &str = "/bayar";
 
-/// The most that a transfer's unique code can add.
-const MAX_ROUNDING: i64 = 9999;
 const MAX_NOTE_CHARS: usize = 200;
 
 const BAD_METHOD: &str = "Pilih metode pembayaran";
@@ -187,7 +186,7 @@ pub(super) fn payment_line(payment: Payment) -> PaymentLine {
 }
 
 /// `"2027-01-05"` -> `"5 Januari 2027"`. Text that is not a date is returned as is.
-fn date_label(date: &str) -> String {
+pub(super) fn date_label(date: &str) -> String {
     match date.rsplit_once('-') {
         Some((period, day)) if db::valid_date(date) => format!(
             "{} {}",

@@ -11,6 +11,8 @@ pub mod payments;
 pub mod routes;
 pub mod scheduler;
 pub mod settings;
+mod transfer_routes;
+pub mod transfers;
 
 use crate::auth::{self, CurrentUser, Role};
 use crate::error::AppError;
