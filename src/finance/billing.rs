@@ -278,6 +278,11 @@ async fn generate_monthly(
     )
     .fetch_all(&mut *tx)
     .await?;
+    // Without a monthly fee the period does not count as generated: a fee added
+    // later is then picked up by the next run.
+    if fee_ids.is_empty() {
+        return Ok(GenerateReport::default());
+    }
     let santri = targeted(&mut tx, &Target::AllActive).await?;
 
     let mut report = GenerateReport::default();

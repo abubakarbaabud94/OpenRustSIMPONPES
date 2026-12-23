@@ -28,6 +28,8 @@ const NO_SANTRI: &str = "Santri tidak ditemukan";
 const TOO_MANY_SANTRI: &str =
     "Terlalu banyak santri cocok, ketik nama lebih lengkap atau pakai NIS";
 const SEVERAL_SANTRI: &str = "Pilih salah satu santri di bawah, lalu simpan lagi";
+const CODES_USED_UP: &str = "Kode unik habis: lebih dari 9.999 tagihan belum lunas. \
+                             Lunasi atau batalkan sebagian tagihan dulu.";
 
 pub(super) fn router() -> Router<AppState> {
     Router::new()
@@ -102,6 +104,9 @@ pub struct ListQuery {
     bebas: String,
     #[serde(default)]
     lain: String,
+    /// `1` after a run that found no free unique code.
+    #[serde(default)]
+    habis: String,
 }
 
 impl ListQuery {
@@ -119,6 +124,9 @@ impl ListQuery {
     }
 
     fn notice(&self) -> Option<String> {
+        if self.habis == "1" {
+            return Some(CODES_USED_UP.to_owned());
+        }
         let created: u64 = self.dibuat.parse().ok()?;
         let mut notice = format!("{created} tagihan dibuat");
         for (count, what) in [
@@ -435,8 +443,14 @@ async fn create_current(
 ) -> Result<Response, AppError> {
     require_finance(&user)?;
     let zone = settings::zone(&state.pool).await?;
-    let report = billing::generate_current(&state.pool, user.id, clock::local_today(zone)).await?;
-    Ok(done(&report))
+    match billing::generate_current(&state.pool, user.id, clock::local_today(zone)).await {
+        Ok(report) => Ok(done(&report)),
+        // The only refusal of this run: there is no unique code left.
+        Err(error) if error.is::<Refused>() => {
+            Ok(Redirect::to(&format!("{LIST_PATH}?habis=1")).into_response())
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 #[derive(Template)]

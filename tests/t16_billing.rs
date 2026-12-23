@@ -416,3 +416,54 @@ async fn catch_up_of_a_large_pondok_is_fast() {
     let sql = "SELECT COUNT(DISTINCT unique_code) FROM bills";
     assert_eq!(count(&app, sql).await, 6000);
 }
+
+#[tokio::test]
+async fn a_period_without_monthly_fees_is_not_marked_as_generated() {
+    let app = TestApp::new().await;
+    app.login_as_bendahara().await;
+    app.create_santri("001", "Aisyah", "P", None).await;
+    add_fee(&app, "Pangkal", 500_000, "sekali").await;
+    let old = add_fee(&app, "Katering", 100_000, "bulanan").await;
+    exec(&app, "UPDATE fee_types SET active = 0 WHERE id = ?", old).await;
+    let (today, period) = this_period(&app).await;
+
+    run(&app, today).await;
+    press(&app).await;
+    assert_eq!(last(&app).await, None);
+    let sql = "SELECT COUNT(*) FROM audit_log WHERE action = 'generate'";
+    assert_eq!(count(&app, sql).await, 0);
+
+    // A fee added later that month is picked up by the next run.
+    add_spp(&app).await;
+    run(&app, today).await;
+    assert_eq!(periods(&app).await, [period.as_str()]);
+    assert_eq!(last(&app).await.as_deref(), Some(period.as_str()));
+}
+
+#[tokio::test]
+async fn button_reports_used_up_codes() {
+    const MESSAGE: &str = "Kode unik habis: lebih dari 9.999 tagihan belum lunas. \
+                           Lunasi atau batalkan sebagian tagihan dulu.";
+    let app = TestApp::new().await;
+    app.login_as_bendahara().await;
+    let spp = add_spp(&app).await;
+    let santri = app.create_santri("001", "Aisyah", "P", None).await;
+    // One open bill for every code, inserted by one statement.
+    sqlx::query(
+        "WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < 9999) \
+         INSERT INTO bills(santri_id, fee_type_id, period, title, gross_amount, amount, \
+         status, unique_code, source, created_at) \
+         SELECT ?, ?, 'L' || i, 'Lama', 1000, 1000, 'belum', i, 'manual', \
+         '2027-01-01T00:00:00Z' FROM n",
+    )
+    .bind(santri)
+    .bind(spp)
+    .execute(&app.state.pool)
+    .await
+    .unwrap();
+
+    let list = press(&app).await;
+    assert!(list.contains(MESSAGE), "{list}");
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM bills").await, 9999);
+    assert_eq!(last(&app).await, None);
+}
