@@ -100,3 +100,13 @@ input[type="radio"] { width: auto; margin-right: 0.5rem; }
   .bar, .site-footer, .no-print { display: none; }
   main { max-width: none; padding: 0; }
 }
+
+/* A choice inside a form that looks like a link but sends the form. */
+button.choice {
+  width: auto;
+  padding: 0;
+  color: #14633a;
+  background: none;
+  text-decoration: underline;
+  text-align: left;
+}

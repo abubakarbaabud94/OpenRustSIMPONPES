@@ -358,6 +358,17 @@ try {
   await expectText(`Selisih ${rupiah(code)} (kode unik)`);
   assert.ok(await page.getByLabel('Pembulatan (paling banyak Rp 9.999)').isChecked());
   await capture('transfer-cocok');
+  // A date typed after the list was drawn survives choosing a santri from it.
+  const transferDate = page.getByLabel('Tanggal transfer');
+  const shownDate = await transferDate.inputValue();
+  await page.getByLabel('Cari santri lain (boleh kosong)').fill('Siti');
+  const choice = page.locator('#cocok button.choice', { hasText: 'Siti Aminah' }).last();
+  await choice.waitFor();
+  await transferDate.fill('2026-01-05');
+  await Promise.all([page.waitForURL((url) => url.searchParams.has('ganti')), choice.click()]);
+  await page.getByText('Alokasi untuk Siti Aminah').waitFor();
+  assert.equal(await page.getByLabel('Tanggal transfer').inputValue(), '2026-01-05', 'the typed date was lost');
+  await page.getByLabel('Tanggal transfer').fill(shownDate);
   await follow(button('Terima dan catat pembayaran'), proofPath);
   await page.getByRole('heading', { name: 'Pembayaran' }).waitFor();
   assert.equal(await value('Status'), 'Diterima');

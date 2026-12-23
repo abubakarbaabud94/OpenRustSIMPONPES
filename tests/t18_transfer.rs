@@ -358,7 +358,12 @@ async fn exact_match_suggested() {
         ))
         .await;
     assert!(res.body.contains("Tidak ada tagihan yang cocok"));
-    assert!(res.body.contains(&format!("pilih={other}")), "{}", res.body);
+    assert!(
+        res.body
+            .contains(&format!(r#"name="ganti" value="{other}""#)),
+        "{}",
+        res.body
+    );
     let res = app
         .get(&format!(
             "{}/cocokkan?nominal=1.000&pilih={other}",
@@ -827,8 +832,21 @@ async fn typed_transfer_date_survives_rematching() {
         "{}",
         res.body
     );
-    // The links that choose a santri keep it too.
-    assert!(res.body.contains("paid_on=2026-01-05"), "{}", res.body);
+    // Choosing a santri submits the form, so the date as typed now is sent;
+    // no date is baked into a link at render time.
+    assert!(!res.body.contains("paid_on="), "{}", res.body);
+    assert!(
+        res.body
+            .contains(&format!(r#"name="ganti" value="{santri}""#)),
+        "{}",
+        res.body
+    );
+    assert!(
+        res.body
+            .contains(&format!(r#"formaction="{}""#, detail_path(proof))),
+        "{}",
+        res.body
+    );
 
     // While no santri is shown (a half-typed amount) the date is not lost.
     let other = self::proof(&app, None).await;
@@ -934,4 +952,33 @@ async fn ustadz_cannot_mark_a_refund_returned() {
     assert_eq!(res.status, StatusCode::FORBIDDEN);
     let waiting = "SELECT COUNT(*) FROM refunds WHERE status = 'harus_dikembalikan'";
     assert_eq!(number(&app, waiting).await, 1);
+}
+
+#[tokio::test]
+async fn choosing_a_santri_keeps_the_date_typed_last() {
+    let (app, _, first, _) = with_bill().await;
+    let second = santri(&app, "002", "Fatimah").await;
+    new_bill(&app, second, "SPP", 300_000, 8).await;
+    let proof = proof(&app, Some(first)).await;
+    // The page was drawn for the first santri; the bendahara then typed a
+    // new date and pressed the second santri's button.
+    let res = app
+        .get(&format!(
+            "{}?nominal=300.008&pilih={first}&ganti={second}&paid_on=2026-01-28",
+            detail_path(proof)
+        ))
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+    assert!(res.body.contains("Alokasi untuk Fatimah"), "{}", res.body);
+    assert!(
+        res.body.contains(r#"name="paid_on" value="2026-01-28""#),
+        "{}",
+        res.body
+    );
+    assert!(
+        res.body
+            .contains(&format!(r#"name="pilih" value="{second}""#)),
+        "{}",
+        res.body
+    );
 }

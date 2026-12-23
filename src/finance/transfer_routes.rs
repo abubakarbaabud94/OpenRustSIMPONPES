@@ -359,7 +359,7 @@ async fn suggest(
     let chosen = if typed {
         field(fields, "santri_id").parse().ok()
     } else {
-        field(fields, "pilih")
+        chosen_santri(fields)
             .parse()
             .ok()
             .or_else(|| only_santri(&matches))
@@ -442,7 +442,6 @@ struct DetailPage<'a> {
 #[template(path = "keuangan/transfer_cocok.html")]
 struct CheckFragment<'a> {
     proof: &'a Proof,
-    nominal: &'a str,
     q: &'a str,
     paid_on: &'a str,
     today: &'a str,
@@ -458,6 +457,15 @@ struct Shown<'a> {
     typed: bool,
     reason: &'a str,
     error: Option<&'a str>,
+}
+
+/// The santri chosen by hand: a choice button (`ganti`) pressed just now wins
+/// over the one the page was drawn for (`pilih`).
+fn chosen_santri(fields: &Fields) -> &str {
+    match field(fields, "ganti") {
+        "" => field(fields, "pilih"),
+        pressed => pressed,
+    }
 }
 
 async fn show_detail(
@@ -509,7 +517,6 @@ async fn show_detail(
     if shown.fragment {
         return render(CheckFragment {
             proof: &proof,
-            nominal: field(fields, "nominal"),
             q: field(fields, "q"),
             paid_on,
             today: &today,
@@ -525,7 +532,7 @@ async fn show_detail(
         decision,
         nominal: field(fields, "nominal"),
         q: field(fields, "q"),
-        pilih: field(fields, "pilih"),
+        pilih: chosen_santri(fields),
         paid_on,
         today: today.clone(),
         reason: shown.reason,
