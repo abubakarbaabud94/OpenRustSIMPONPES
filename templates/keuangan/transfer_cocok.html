@@ -12,7 +12,7 @@
   <p>Cocok dengan kode unik:</p>
   <ul class="items">
     {% for one in &suggestion.matches %}
-    <li><button type="submit" class="choice" name="ganti" value="{{ one.santri_id }}" formmethod="get" formaction="/keuangan/transfer/{{ proof.id }}" formnovalidate>{{ one.santri_name }}</button>
+    <li><button type="submit" class="choice" name="ganti" value="{{ one.santri_id }}" formmethod="get" formaction="/keuangan/transfer/{{ proof.id }}">{{ one.santri_name }}</button>
       <div class="muted">NIS {{ one.nis }} · {{ one.title }}</div></li>
     {% endfor %}
   </ul>
@@ -25,7 +25,7 @@
   <p>Hasil pencarian santri:</p>
   <ul class="items">
     {% for santri in &suggestion.found %}
-    <li><button type="submit" class="choice" name="ganti" value="{{ santri.id }}" formmethod="get" formaction="/keuangan/transfer/{{ proof.id }}" formnovalidate>{{ santri.full_name }}</button>
+    <li><button type="submit" class="choice" name="ganti" value="{{ santri.id }}" formmethod="get" formaction="/keuangan/transfer/{{ proof.id }}">{{ santri.full_name }}</button>
       <span class="muted">NIS {{ santri.nis }}</span></li>
     {% endfor %}
   </ul>
@@ -52,7 +52,7 @@
     <label><input type="radio" name="leftover" value="kelebihan"{% if suggestion.leftover == "kelebihan" %} checked{% endif %}>Kelebihan, harus dikembalikan</label>
   </fieldset>
   <label>Tanggal transfer
-    <input type="date" name="paid_on" value="{{ paid_on }}" min="2000-01-01" max="{{ today }}">
+    <input type="date" id="tanggal-transfer" name="paid_on" value="{{ paid_on }}" min="2000-01-01" max="{{ today }}" hx-preserve>
   </label>
   <button type="submit">Terima dan catat pembayaran</button>
   {% else %}
