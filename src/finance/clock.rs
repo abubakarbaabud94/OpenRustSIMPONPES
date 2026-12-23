@@ -85,6 +85,11 @@ fn parse_period(period: &str) -> Option<(u16, u8)> {
     Some((year.parse().ok()?, month))
 }
 
+/// Whether this is a period written as `YYYY-MM`.
+pub fn valid_period(period: &str) -> bool {
+    parse_period(period).is_some()
+}
+
 /// `"2027-01"` -> `"Januari 2027"`. Text that is not a period is returned as is.
 pub fn period_label(period: &str) -> String {
     match parse_period(period) {

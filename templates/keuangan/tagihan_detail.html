@@ -1,0 +1,44 @@
+{% extends "layout.html" %}
+{% block title %}{{ bill.title }} - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>{{ bill.title }}</h1>
+<p><a href="/keuangan/tagihan">Kembali ke daftar tagihan</a></p>
+{% if let Some(error) = error %}
+<p class="error" role="alert">{{ error }}</p>
+{% endif %}
+<dl>
+  <dt>Santri</dt><dd><a href="/santri/{{ bill.santri_id }}">{{ bill.santri_name }}</a> (NIS {{ bill.nis }})</dd>
+  <dt>Status</dt><dd>{{ bill.status.label() }}</dd>
+  <dt>Bulan tagihan</dt><dd>{{ period }}</dd>
+  <dt>Nominal</dt><dd>{{ gross }}</dd>
+  {% if bill.discount_amount > 0 %}
+  <dt>Potongan</dt><dd>{{ discount }} ({{ bill.discount_reason.as_deref().unwrap_or("-") }})</dd>
+  {% endif %}
+  <dt>Tagihan</dt><dd>{{ amount }}</dd>
+  <dt>Sudah dibayar</dt><dd>{{ paid }}</dd>
+  {% if bill.status.is_open() %}
+  <dt>Sisa</dt><dd>{{ remaining }}</dd>
+  <dt>Nominal transfer</dt><dd>{{ transfer }} (kode {{ bill.code_label() }})</dd>
+  {% endif %}
+  <dt>Dibuat</dt><dd>{{ bill.source.label() }}</dd>
+  {% if let Some(reason) = cancel_reason %}
+  <dt>Alasan pembatalan</dt><dd>{{ reason }}</dd>
+  {% endif %}
+</dl>
+{% if bill.status.is_open() %}
+{% if bill.paid_amount == 0 %}
+<details{% if error.is_some() %} open{% endif %}>
+  <summary>Batalkan tagihan</summary>
+  <form method="post" action="/keuangan/tagihan/{{ bill.id }}/batalkan" class="stack">
+    <label>Alasan pembatalan
+      <input type="text" name="reason" maxlength="200" autocomplete="off" required>
+    </label>
+    <p class="muted">Tagihan yang dibatalkan tidak bisa dibuat lagi untuk bulan yang sama.</p>
+    <button type="submit" class="danger">Ya, batalkan</button>
+  </form>
+</details>
+{% else %}
+<p class="muted">Untuk membatalkan tagihan ini, batalkan pembayarannya dulu.</p>
+{% endif %}
+{% endif %}
+{% endblock %}

@@ -56,6 +56,7 @@ pub fn router() -> Router<AppState> {
             get(new_discount_page).post(create_discount),
         )
         .route("/santri/{id}/potongan/{did}/hapus", post(remove_discount))
+        .merge(super::bill_routes::router())
 }
 
 #[derive(Template)]
@@ -132,7 +133,7 @@ impl AccountFields {
     }
 }
 
-fn render(page: impl Template) -> Result<Response, AppError> {
+pub(super) fn render(page: impl Template) -> Result<Response, AppError> {
     let html = page.render().map_err(anyhow::Error::from)?;
     Ok(Html(html).into_response())
 }

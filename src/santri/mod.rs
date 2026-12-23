@@ -121,7 +121,7 @@ fn push_access(query: &mut QueryBuilder<Sqlite>, user: &CurrentUser) {
 }
 
 /// A `LIKE` pattern (with `ESCAPE '\'`) for text containing `value` literally.
-fn contains_pattern(value: &str) -> String {
+pub(crate) fn contains_pattern(value: &str) -> String {
     let escaped = value
         .replace('\\', "\\\\")
         .replace('%', "\\%")

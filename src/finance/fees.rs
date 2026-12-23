@@ -165,12 +165,12 @@ struct FeeRow {
 const SELECT_FEE: &str =
     "SELECT id, name, default_amount, recurrence, gender, active FROM fee_types";
 
-async fn with_classes(pool: &SqlitePool, row: FeeRow) -> anyhow::Result<FeeType> {
+async fn with_classes(conn: &mut SqliteConnection, row: FeeRow) -> anyhow::Result<FeeType> {
     let class_ids = sqlx::query_scalar(
         "SELECT class_id FROM fee_type_classes WHERE fee_type_id = ? ORDER BY class_id",
     )
     .bind(row.id)
-    .fetch_all(pool)
+    .fetch_all(conn)
     .await?;
     let recurrence = row
         .recurrence
@@ -191,21 +191,28 @@ async fn with_classes(pool: &SqlitePool, row: FeeRow) -> anyhow::Result<FeeType>
 pub async fn list(pool: &SqlitePool) -> anyhow::Result<Vec<FeeType>> {
     let sql = format!("{SELECT_FEE} ORDER BY active DESC, name");
     let rows: Vec<FeeRow> = sqlx::query_as(AssertSqlSafe(sql)).fetch_all(pool).await?;
+    let mut conn = pool.acquire().await?;
     let mut fees = Vec::with_capacity(rows.len());
     for row in rows {
-        fees.push(with_classes(pool, row).await?);
+        fees.push(with_classes(&mut conn, row).await?);
     }
     Ok(fees)
 }
 
 pub async fn find(pool: &SqlitePool, id: i64) -> anyhow::Result<Option<FeeType>> {
+    let mut conn = pool.acquire().await?;
+    find_in(&mut conn, id).await
+}
+
+/// [`find`] on the caller's connection, to read inside a transaction.
+pub async fn find_in(conn: &mut SqliteConnection, id: i64) -> anyhow::Result<Option<FeeType>> {
     let sql = format!("{SELECT_FEE} WHERE id = ?");
     let row: Option<FeeRow> = sqlx::query_as(AssertSqlSafe(sql))
         .bind(id)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *conn)
         .await?;
     match row {
-        Some(row) => Ok(Some(with_classes(pool, row).await?)),
+        Some(row) => Ok(Some(with_classes(conn, row).await?)),
         None => Ok(None),
     }
 }
@@ -466,34 +473,52 @@ struct DiscountRow {
     fee_name: String,
 }
 
+const SELECT_DISCOUNT: &str = "SELECT d.id, d.santri_id, d.fee_type_id, d.kind, d.value, \
+    d.reason, f.name AS fee_name FROM discounts d JOIN fee_types f ON f.id = d.fee_type_id";
+
+impl TryFrom<DiscountRow> for Discount {
+    type Error = anyhow::Error;
+
+    fn try_from(row: DiscountRow) -> anyhow::Result<Self> {
+        let kind = row
+            .kind
+            .parse()
+            .map_err(|_| anyhow::anyhow!("unknown discount kind: {}", row.kind))?;
+        Ok(Discount {
+            id: row.id,
+            santri_id: row.santri_id,
+            fee_type_id: row.fee_type_id,
+            kind,
+            value: row.value,
+            reason: row.reason,
+            fee_name: row.fee_name,
+        })
+    }
+}
+
+/// The discount of one santri on one fee type, read on the caller's connection.
+pub async fn discount_for_in(
+    conn: &mut SqliteConnection,
+    santri_id: i64,
+    fee_type_id: i64,
+) -> anyhow::Result<Option<Discount>> {
+    let sql = format!("{SELECT_DISCOUNT} WHERE d.santri_id = ? AND d.fee_type_id = ?");
+    let row: Option<DiscountRow> = sqlx::query_as(AssertSqlSafe(sql))
+        .bind(santri_id)
+        .bind(fee_type_id)
+        .fetch_optional(conn)
+        .await?;
+    row.map(Discount::try_from).transpose()
+}
+
 /// The discounts of one santri, by fee type name.
 pub async fn discounts_for(pool: &SqlitePool, santri_id: i64) -> anyhow::Result<Vec<Discount>> {
-    let rows: Vec<DiscountRow> = sqlx::query_as(
-        "SELECT d.id, d.santri_id, d.fee_type_id, d.kind, d.value, d.reason, \
-         f.name AS fee_name \
-         FROM discounts d JOIN fee_types f ON f.id = d.fee_type_id \
-         WHERE d.santri_id = ? ORDER BY f.name",
-    )
-    .bind(santri_id)
-    .fetch_all(pool)
-    .await?;
-    rows.into_iter()
-        .map(|row| {
-            let kind = row
-                .kind
-                .parse()
-                .map_err(|_| anyhow::anyhow!("unknown discount kind: {}", row.kind))?;
-            Ok(Discount {
-                id: row.id,
-                santri_id: row.santri_id,
-                fee_type_id: row.fee_type_id,
-                kind,
-                value: row.value,
-                reason: row.reason,
-                fee_name: row.fee_name,
-            })
-        })
-        .collect()
+    let sql = format!("{SELECT_DISCOUNT} WHERE d.santri_id = ? ORDER BY f.name");
+    let rows: Vec<DiscountRow> = sqlx::query_as(AssertSqlSafe(sql))
+        .bind(santri_id)
+        .fetch_all(pool)
+        .await?;
+    rows.into_iter().map(Discount::try_from).collect()
 }
 
 /// Gives a santri a discount on an active fee type and returns its id.

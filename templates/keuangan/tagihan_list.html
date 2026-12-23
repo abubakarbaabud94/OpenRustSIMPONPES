@@ -1,0 +1,66 @@
+{% extends "layout.html" %}
+{% block title %}Tagihan - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Tagihan</h1>
+<p><a href="/keuangan">Kembali ke menu keuangan</a></p>
+<p><a href="/keuangan/tagihan/baru">Buat tagihan</a></p>
+{% if let Some(notice) = notice %}
+<p role="status"><strong>{{ notice }}</strong></p>
+{% endif %}
+{# Not the search box: its change event fires when it loses focus, and replacing
+   the results then would undo the click that took the focus. #}
+<form method="get" action="/keuangan/tagihan" class="stack" hx-get="/keuangan/tagihan" hx-trigger="change[target.tagName=='SELECT' || target.type=='month'], submit" hx-target="#results" hx-swap="outerHTML" hx-replace-url="true">
+  <label>Cari nama atau NIS
+    <input type="search" name="q" value="{{ filter.q.as_deref().unwrap_or_default() }}" autocomplete="off"
+      hx-get="/keuangan/tagihan" hx-trigger="keyup changed delay:300ms, search" hx-include="closest form">
+  </label>
+  <label>Kelas
+    <select name="class_id">
+      <option value="">Semua kelas</option>
+      {% for (id, name) in classes %}
+      <option value="{{ id }}"{% if filter.class_id.unwrap_or(0) == *id %} selected{% endif %}>{{ name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Jenis tagihan
+    <select name="fee_type_id">
+      <option value="">Semua jenis</option>
+      {% for fee in fees %}
+      <option value="{{ fee.id }}"{% if filter.fee_type_id.unwrap_or(0) == fee.id %} selected{% endif %}>{{ fee.name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Bulan tagihan
+    <input type="month" name="period" value="{{ filter.period.as_deref().unwrap_or_default() }}" placeholder="TTTT-BB">
+  </label>
+  <label>Status
+    <select name="status">
+      <option value="">Semua status</option>
+      {% for status in statuses %}
+      <option value="{{ status.as_str() }}"{% if filter.status.as_ref() == Some(status) %} selected{% endif %}>{{ status.label() }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <button type="submit">Cari</button>
+</form>
+{% block results %}
+<div id="results">
+  <p class="muted" aria-live="polite">{{ total }} tagihan, halaman {{ page }} dari {{ pages }}</p>
+  <ul class="items">
+    {% for row in rows %}
+    <li>
+      <a href="/keuangan/tagihan/{{ row.bill.id }}">{{ row.bill.santri_name }} - {{ row.bill.title }}</a>
+      <span class="muted">({{ row.bill.status.label() }})</span>
+      <div class="muted">NIS {{ row.bill.nis }} · {{ row.summary }}</div>
+    </li>
+    {% else %}
+    <li class="muted">Tidak ada tagihan yang cocok.</li>
+    {% endfor %}
+  </ul>
+  <p class="pager">
+    {% if let Some(query) = previous %}<a href="/keuangan/tagihan?{{ query }}">Sebelumnya</a>{% endif %}
+    {% if let Some(query) = next %}<a href="/keuangan/tagihan?{{ query }}">Berikutnya</a>{% endif %}
+  </p>
+</div>
+{% endblock %}
+{% endblock %}

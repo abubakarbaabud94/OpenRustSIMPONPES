@@ -1,0 +1,65 @@
+{% extends "layout.html" %}
+{% block title %}Buat tagihan - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Buat tagihan</h1>
+<p><a href="/keuangan/tagihan">Kembali ke daftar tagihan</a></p>
+{% if let Some(error) = error %}
+<p class="error" role="alert">{{ error }}</p>
+{% endif %}
+<form method="post" action="/keuangan/tagihan/baru" class="stack">
+  <label>Jenis tagihan
+    <select name="fee_type_id" required>
+      <option value="">Pilih jenis tagihan</option>
+      {% for (id, label) in fees %}
+      <option value="{{ id }}"{% if fields.fee_type_id == id.to_string() %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Ditagihkan kepada
+    <select name="target">
+      <option value="santri"{% if fields.target == "santri" %} selected{% endif %}>Satu santri</option>
+      <option value="kelas"{% if fields.target == "kelas" %} selected{% endif %}>Kelas</option>
+      <option value="putra"{% if fields.target == "putra" %} selected{% endif %}>Putra</option>
+      <option value="putri"{% if fields.target == "putri" %} selected{% endif %}>Putri</option>
+      <option value="semua"{% if fields.target == "semua" %} selected{% endif %}>Semua santri aktif</option>
+    </select>
+  </label>
+  <label>NIS atau nama santri (untuk satu santri)
+    <input type="text" name="santri" value="{{ fields.santri }}" autocomplete="off">
+  </label>
+  {% if !matches.is_empty() %}
+  <input type="hidden" name="santri_query" value="{{ fields.santri }}">
+  <fieldset>
+    <legend>Pilih santri</legend>
+    {% for santri in matches %}
+    <label>
+      <input type="radio" class="pick" name="santri_id" value="{{ santri.id }}">
+      {{ santri.full_name }} <span class="muted">NIS {{ santri.nis }} · Kelas {{ santri.class_name.as_deref().unwrap_or("-") }}</span>
+    </label>
+    {% endfor %}
+  </fieldset>
+  {% elif !fields.santri_id.is_empty() %}
+  <input type="hidden" name="santri_query" value="{{ fields.santri_query }}">
+  <input type="hidden" name="santri_id" value="{{ fields.santri_id }}">
+  {% endif %}
+  <label>Kelas (untuk tagihan per kelas)
+    <select name="class_id">
+      <option value="">Pilih kelas</option>
+      {% for (id, name) in classes %}
+      <option value="{{ id }}"{% if fields.class_id == id.to_string() %} selected{% endif %}>{{ name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Bulan tagihan
+    <input type="month" name="period" value="{{ fields.period }}" placeholder="TTTT-BB" required>
+  </label>
+  <p class="muted">Jenis tagihan "Sekali" selalu memakai bulan ini.</p>
+  <label>Nominal (Rp), kosongkan untuk nominal bawaan
+    <input type="text" name="amount" value="{{ fields.amount }}" inputmode="numeric" autocomplete="off">
+  </label>
+  <label>Judul (boleh kosong)
+    <input type="text" name="title" value="{{ fields.title }}" maxlength="100" autocomplete="off">
+  </label>
+  <button type="submit">Buat tagihan</button>
+</form>
+{% endblock %}

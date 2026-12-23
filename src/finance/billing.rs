@@ -1,0 +1,179 @@
+//! Creating bills for one santri or a group of them.
+
+use serde_json::json;
+use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
+
+use super::bills::{self, BillSource, CreateOutcome, NewBill, Refused};
+use super::fees::{self, FeeType, Recurrence, applies_to};
+use super::{clock, settings};
+use crate::audit;
+
+/// The longest typed bill title, in characters.
+const MAX_TITLE_CHARS: usize = 100;
+
+/// Who is billed. Only active santri are.
+#[derive(Debug, Clone)]
+pub enum Target {
+    /// One santri, who may be outside the fee type's scope.
+    Santri(i64),
+    Class(i64),
+    /// `L` or `P`.
+    Gender(String),
+    AllActive,
+}
+
+impl Target {
+    /// How the activity log records it.
+    fn detail(&self) -> serde_json::Value {
+        match self {
+            Target::Santri(id) => json!({ "santri": id }),
+            Target::Class(id) => json!({ "kelas": id }),
+            Target::Gender(gender) if gender == "L" => json!("putra"),
+            Target::Gender(_) => json!("putri"),
+            Target::AllActive => json!("semua"),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct GroupSpec {
+    pub fee_type_id: i64,
+    pub target: Target,
+    /// `YYYY-MM`. Ignored for a fee that is billed once: see [`period_for`].
+    pub period: String,
+    /// Before discounts; `None` for the fee type's default amount.
+    pub gross_amount: Option<i64>,
+    /// `None` or blank for the usual title.
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GenerateReport {
+    pub created: u64,
+    /// Santri who already had the bill.
+    pub existing: u64,
+    /// Santri whose discount covers the whole bill.
+    pub exempt: u64,
+    /// Targeted santri the fee type does not apply to.
+    pub skipped_scope: u64,
+}
+
+/// The period a bill of this fee gets: a fee that is billed once always gets the
+/// month the bill is made in.
+pub async fn period_for(pool: &SqlitePool, fee: &FeeType, chosen: &str) -> anyhow::Result<String> {
+    Ok(match fee.recurrence {
+        Recurrence::Bulanan => chosen.to_owned(),
+        Recurrence::Sekali => current_period(pool).await?,
+    })
+}
+
+async fn current_period(pool: &SqlitePool) -> anyhow::Result<String> {
+    let zone = settings::zone(pool).await?;
+    Ok(clock::period_of(clock::local_today(zone)))
+}
+
+/// The id, gender and class of the active santri in the target.
+async fn targeted(
+    conn: &mut SqliteConnection,
+    target: &Target,
+) -> anyhow::Result<Vec<(i64, String, Option<i64>)>> {
+    let mut query: QueryBuilder<Sqlite> =
+        QueryBuilder::new("SELECT id, gender, class_id FROM santri WHERE status = 'aktif'");
+    match target {
+        Target::Santri(id) => {
+            query.push(" AND id = ").push_bind(*id);
+        }
+        Target::Class(id) => {
+            let found: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM classes WHERE id = ?)")
+                    .bind(id)
+                    .fetch_one(&mut *conn)
+                    .await?;
+            if !found {
+                return Err(Refused("Kelas tidak ditemukan").into());
+            }
+            query.push(" AND class_id = ").push_bind(*id);
+        }
+        Target::Gender(gender) => {
+            query.push(" AND gender = ").push_bind(gender.clone());
+        }
+        Target::AllActive => {}
+    }
+    query.push(" ORDER BY full_name COLLATE NOCASE, id");
+    Ok(query.build_query_as().fetch_all(conn).await?)
+}
+
+/// Bills a fee to the target, all in one transaction. A [`Refused`] error holds a
+/// message for the user; nothing is stored then.
+pub async fn generate_for(
+    pool: &SqlitePool,
+    actor: i64,
+    spec: GroupSpec,
+) -> anyhow::Result<GenerateReport> {
+    if !clock::valid_period(&spec.period) {
+        return Err(Refused("Pilih bulan tagihan").into());
+    }
+    let title = spec.title.as_deref().map(str::trim).unwrap_or_default();
+    if title.chars().count() > MAX_TITLE_CHARS {
+        return Err(Refused("Judul tagihan maksimal 100 karakter").into());
+    }
+    // Read before the transaction, which then needs no other connection.
+    let today_period = current_period(pool).await?;
+
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let fee = fees::find_in(&mut tx, spec.fee_type_id)
+        .await?
+        .ok_or(Refused("Pilih jenis tagihan dari daftar"))?;
+    if !fee.active {
+        return Err(Refused("Jenis tagihan ini sedang nonaktif").into());
+    }
+    let period = match fee.recurrence {
+        Recurrence::Bulanan => spec.period,
+        Recurrence::Sekali => today_period,
+    };
+    let title = match (title, fee.recurrence) {
+        ("", Recurrence::Bulanan) => format!("{} {}", fee.name, clock::period_label(&period)),
+        ("", Recurrence::Sekali) => fee.name.clone(),
+        (typed, _) => typed.to_owned(),
+    };
+    let santri = targeted(&mut tx, &spec.target).await?;
+    let single = matches!(spec.target, Target::Santri(_));
+    if single && santri.is_empty() {
+        return Err(Refused("Santri tidak ditemukan atau sudah tidak aktif").into());
+    }
+
+    let mut report = GenerateReport::default();
+    for (santri_id, gender, class_id) in santri {
+        if !single && !applies_to(&fee, &gender, class_id) {
+            report.skipped_scope += 1;
+            continue;
+        }
+        let new = NewBill {
+            santri_id,
+            fee_type_id: fee.id,
+            period: period.clone(),
+            title: title.clone(),
+            gross_amount: spec.gross_amount.unwrap_or(fee.default_amount),
+            source: BillSource::Manual,
+        };
+        match bills::create_in(&mut tx, Some(actor), new).await? {
+            CreateOutcome::Created(_) => report.created += 1,
+            CreateOutcome::AlreadyExists => report.existing += 1,
+            CreateOutcome::Exempt => report.exempt += 1,
+        }
+    }
+    let detail = json!({
+        "fee_type_id": fee.id,
+        "period": period,
+        "target": spec.target.detail(),
+        "title": title,
+        "gross_amount": spec.gross_amount.unwrap_or(fee.default_amount),
+        "created": report.created,
+        "existing": report.existing,
+        "exempt": report.exempt,
+        "skipped_scope": report.skipped_scope,
+    });
+    audit::log(&mut *tx, Some(actor), "generate", "bill", None, detail).await?;
+    tx.commit().await?;
+    Ok(report)
+}
