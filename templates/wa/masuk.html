@@ -10,10 +10,15 @@
   <li>
     <strong>{{ one.name }}</strong> · {{ one.row.from_number }}
     <div class="muted">{{ one.date }}</div>
+    {% if one.stopped %}<div class="error">Wali sudah berhenti berlangganan</div>{% endif %}
     {% if one.row.kind == "gambar" %}
+    {% if one.downloading %}
+    <div class="muted">Foto sedang diunduh.</div>
+    {% else %}
     <div class="error">Foto belum tersimpan. Minta wali mengirim ulang.</div>
+    {% endif %}
     {% elif one.row.kind == "lain" %}
-    <div class="muted">Pesan bukan teks. Buka WhatsApp untuk melihatnya.</div>
+    <div class="muted">Pesan bukan teks. Minta wali menulis pesan teks atau mengirim foto.</div>
     {% endif %}
     {% if let Some(body) = &one.row.body %}<div>{{ body }}</div>{% endif %}
     <form method="post" action="/wa/masuk/{{ one.row.id }}/balas?page={{ page }}" class="stack">

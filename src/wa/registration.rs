@@ -26,6 +26,17 @@ pub fn welcome() -> String {
     format!("Pendaftaran disetujui. Perintah yang bisa dipakai:\n{COMMANDS}")
 }
 
+/// The santri with exactly this NIS.
+pub(super) async fn santri_in(
+    conn: &mut SqliteConnection,
+    nis: &str,
+) -> anyhow::Result<Option<i64>> {
+    Ok(sqlx::query_scalar("SELECT id FROM santri WHERE nis = ?")
+        .bind(nis)
+        .fetch_optional(conn)
+        .await?)
+}
+
 /// Handles `DAFTAR <NIS>` from `number` and returns the reply. `guardian_id` is
 /// the registered guardian with that number, if any: for their own child there
 /// is nothing left to approve.
@@ -39,10 +50,7 @@ pub(super) async fn request_in(
     if nis.is_empty() {
         return Ok(NO_NIS.to_owned());
     }
-    let santri_id: Option<i64> = sqlx::query_scalar("SELECT id FROM santri WHERE nis = ?")
-        .bind(nis)
-        .fetch_optional(&mut *conn)
-        .await?;
+    let santri_id = santri_in(conn, nis).await?;
     let Some(santri_id) = santri_id else {
         let nis: String = nis.chars().take(ECHOED_NIS_CHARS).collect();
         return Ok(format!(
@@ -75,11 +83,22 @@ pub(super) async fn request_in(
     ))
 }
 
-/// Handles `BERHENTI` from a registered guardian and returns the reply.
+/// Handles `BERHENTI` from a registered guardian and returns the reply. The
+/// waiting requests of their number are refused with it.
 pub(super) async fn stop_in(
     conn: &mut SqliteConnection,
     guardian_id: i64,
+    number: &str,
+    now: OffsetDateTime,
 ) -> anyhow::Result<String> {
+    sqlx::query(
+        "UPDATE wa_registrations SET status = 'ditolak', decided_at = ? \
+         WHERE from_number = ? AND status = 'menunggu'",
+    )
+    .bind(db::timestamp(now)?)
+    .bind(number)
+    .execute(&mut *conn)
+    .await?;
     sqlx::query("UPDATE guardians SET wa_status = 'berhenti' WHERE id = ?")
         .bind(guardian_id)
         .execute(&mut *conn)

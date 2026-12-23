@@ -14,7 +14,7 @@ use crate::finance::settings as app_settings;
 
 const MODE_KEY: &str = "wa_mode";
 pub(super) const TOKEN_KEY: &str = "wa_token";
-const PHONE_KEY: &str = "wa_phone_number_id";
+pub(super) const PHONE_KEY: &str = "wa_phone_number_id";
 const WABA_KEY: &str = "wa_waba_id";
 pub(super) const APP_SECRET_KEY: &str = "wa_app_secret";
 pub(super) const VERIFY_KEY: &str = "wa_verify_token";

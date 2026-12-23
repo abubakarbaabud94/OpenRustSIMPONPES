@@ -7,8 +7,8 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Form, Router};
 use serde::Deserialize;
-use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
+use time::{Duration, OffsetDateTime};
 
 use super::inbox::{self, InboxError};
 use super::notify::{self, Reminder};
@@ -28,6 +28,8 @@ const SEND_PATH: &str = "/wa/kirim";
 const INBOX_PATH: &str = "/wa/masuk";
 /// The most characters of a message shown in a list.
 const SNIPPET_CHARS: usize = 120;
+/// Until a photo is this old, it is not yet called lost.
+const DOWNLOAD_TIME: Duration = Duration::minutes(5);
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -324,6 +326,10 @@ struct Incoming {
     row: inbox::Row,
     name: String,
     date: String,
+    /// The guardian no longer wants messages from the pondok.
+    stopped: bool,
+    /// A photo so new that its download may still be running.
+    downloading: bool,
     /// What was typed into its answer box, when the answer was refused.
     typed: String,
 }
@@ -364,6 +370,9 @@ async fn inbox_view(
                 .clone()
                 .unwrap_or_else(|| "Tanpa nama".to_owned()),
             date: local_date_label(&row.received_at, zone),
+            stopped: row.wa_status.as_deref() == Some("berhenti"),
+            downloading: OffsetDateTime::parse(&row.received_at, &Rfc3339)
+                .is_ok_and(|at| OffsetDateTime::now_utc() - at < DOWNLOAD_TIME),
             typed: refused
                 .filter(|(id, ..)| *id == row.id)
                 .map_or_else(String::new, |(_, typed, _)| typed.to_owned()),

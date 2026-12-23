@@ -14,6 +14,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::SqliteConnection;
 use time::{Duration, OffsetDateTime};
+use tokio::sync::oneshot;
 
 use super::outbox::{self, MsgKind, NewMessage};
 use super::registration::{self, COMMANDS};
@@ -31,6 +32,9 @@ pub const MAX_BODY_BYTES: usize = 1024 * 1024;
 const MAX_TEXT_CHARS: usize = 4096;
 /// The longest error from Meta that is kept, in characters.
 const MAX_ERROR_CHARS: usize = 300;
+/// The most replies in 24 hours to a number that is not a registered
+/// guardian's, so that nobody can keep the pondok answering.
+const MAX_STRANGER_REPLIES: i64 = 10;
 /// `HAFALAN` looks this many days back, today included.
 const HAFALAN_DAYS: i64 = 28;
 
@@ -39,7 +43,7 @@ const UNREGISTERED: &str = "Nomor ini belum terdaftar. Kirim DAFTAR <NIS> (conto
 const FOREIGN: &str = "Nomor luar negeri belum didukung. Silakan hubungi admin pondok.";
 const FORWARDED: &str = "Pesan Anda sudah diteruskan ke admin pondok.";
 const NO_BILLS: &str = "Tidak ada tagihan yang belum lunas.";
-const NO_CHILDREN: &str = "Belum ada santri yang terhubung dengan nomor ini.";
+const NO_ACTIVE_CHILD: &str = "Tidak ada santri aktif yang terhubung ke nomor ini.";
 const NO_ACCOUNT: &str = "rekening pondok (hubungi bendahara)";
 const PHOTO_RECEIVED: &str = "Bukti diterima, menunggu verifikasi bendahara.";
 const PHOTO_REFUSED: &str = "Foto belum bisa kami terima. Coba kirim ulang.";
@@ -65,16 +69,27 @@ pub struct Ingested {
     pub failed: Option<anyhow::Error>,
 }
 
-/// Stores the messages of a payload, runs their commands, queues the replies
+/// Stores the messages of a payload that is for our number, runs their commands, queues the replies
 /// and notes the delivery reports. Each message is one transaction, and one
 /// already stored is skipped. Anything of an unknown shape is ignored.
 pub async fn ingest(state: &AppState, payload: &Value, now: OffsetDateTime) -> Ingested {
     let mut ingested = Ingested::default();
+    let ours = match app_settings::get(&state.pool, settings::PHONE_KEY).await {
+        Ok(ours) => ours.unwrap_or_default(),
+        Err(error) => {
+            ingested.failed = Some(error);
+            return ingested;
+        }
+    };
     let values = list(&payload["entry"])
         .flat_map(|entry| list(&entry["changes"]))
-        .map(|change| &change["value"]);
+        .map(|change| &change["value"])
+        .filter(|value| {
+            let theirs = value["metadata"]["phone_number_id"].as_str();
+            ours.is_empty() || theirs.is_none_or(|theirs| theirs == ours)
+        });
     for value in values {
-        for message in list(&value["messages"]).filter_map(Incoming::read) {
+        for message in list(&value["messages"]).filter_map(|m| Incoming::read(m, now)) {
             match store(state, message, now).await {
                 Ok(image) => ingested.images.extend(image),
                 Err(error) => {
@@ -117,6 +132,8 @@ struct Incoming {
     /// Digits only, with the country code.
     from: String,
     content: Content,
+    /// When it was sent, by Meta's clock, which opens the 24 hour window.
+    sent: OffsetDateTime,
 }
 
 fn cut(text: &str, chars: usize) -> String {
@@ -124,7 +141,9 @@ fn cut(text: &str, chars: usize) -> String {
 }
 
 impl Incoming {
-    fn read(message: &Value) -> Option<Incoming> {
+    /// `None` for what nobody has to see or answer: reactions, notes of the
+    /// system, and shapes that are not a message.
+    fn read(message: &Value, now: OffsetDateTime) -> Option<Incoming> {
         let field = |value: &Value| value.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
         let id = field(&message["id"])?;
         let from = field(&message["from"]).filter(|from| {
@@ -143,9 +162,22 @@ impl Incoming {
                     caption: cut(caption, MAX_TEXT_CHARS),
                 }
             }),
+            "reaction" | "system" => return None,
             _ => Content::Other,
         };
-        Some(Incoming { id, from, content })
+        // Never later than now; now if it is missing or nonsense.
+        let sent = message["timestamp"]
+            .as_str()
+            .and_then(|text| text.parse::<u64>().ok())
+            .and_then(|seconds| i64::try_from(seconds).ok())
+            .and_then(|seconds| OffsetDateTime::from_unix_timestamp(seconds).ok())
+            .map_or(now, |sent| sent.min(now));
+        Some(Incoming {
+            id,
+            from,
+            content,
+            sent,
+        })
     }
 }
 
@@ -192,18 +224,40 @@ async fn reply(
     Ok(())
 }
 
-/// The santri of a guardian, by name.
+/// The santri of a guardian, by name; with `active_only`, only those still at
+/// the pondok.
 async fn children(
     conn: &mut SqliteConnection,
     guardian_id: i64,
+    active_only: bool,
 ) -> anyhow::Result<Vec<(i64, String)>> {
     Ok(sqlx::query_as(
         "SELECT s.id, s.full_name FROM santri_guardians sg JOIN santri s ON s.id = sg.santri_id \
-         WHERE sg.guardian_id = ? ORDER BY s.full_name COLLATE NOCASE, s.id",
+         WHERE sg.guardian_id = ?1 AND (NOT ?2 OR s.status = 'aktif') \
+         ORDER BY s.full_name COLLATE NOCASE, s.id",
     )
     .bind(guardian_id)
+    .bind(active_only)
     .fetch_all(conn)
     .await?)
+}
+
+/// Whether a number that is not a registered guardian's has had all the replies
+/// it gets for now.
+async fn answered_enough(
+    conn: &mut SqliteConnection,
+    number: &str,
+    now: OffsetDateTime,
+) -> anyhow::Result<bool> {
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM wa_outbox \
+         WHERE kind = 'balasan' AND to_number = ? AND created_at > ?",
+    )
+    .bind(number)
+    .bind(db::timestamp(now - Duration::hours(24))?)
+    .fetch_one(conn)
+    .await?;
+    Ok(count >= MAX_STRANGER_REPLIES)
 }
 
 /// Stores one message and answers it, in one transaction. A message seen before
@@ -248,17 +302,30 @@ async fn store(
     .bind(kind)
     .bind(body)
     .bind(media_id)
-    .bind(db::timestamp(now)?)
+    .bind(db::timestamp(message.sent)?)
     .fetch_optional(&mut *tx)
     .await?;
     let Some(inbox_id) = inbox_id else {
         return Ok(None);
     };
 
-    let command = match &message.content {
+    if registered.is_none() && answered_enough(&mut tx, number, now).await? {
+        tx.commit().await?;
+        return Ok(None);
+    }
+    let mut command = match &message.content {
         Content::Text(text) => Command::parse(text),
         _ => Command::Other,
     };
+    // A registered guardian who writes a sentence that happens to start with
+    // "daftar" is asking something.
+    if let Command::Daftar(nis) = &command
+        && registered.is_some()
+        && nis.contains(' ')
+        && registration::santri_in(&mut tx, nis).await?.is_none()
+    {
+        command = Command::Other;
+    }
     let mut image = None;
     let answer = if indonesian.is_none() {
         Some(FOREIGN.to_owned())
@@ -266,7 +333,9 @@ async fn store(
         Some(registration::request_in(&mut tx, number, registered, nis, now).await?)
     } else if let Some(guardian_id) = registered {
         match command {
-            Command::Berhenti => Some(registration::stop_in(&mut tx, guardian_id).await?),
+            Command::Berhenti => {
+                Some(registration::stop_in(&mut tx, guardian_id, number, now).await?)
+            }
             Command::Spp => Some(spp(&mut tx, guardian_id).await?),
             Command::Hafalan => Some(hafalan(&mut tx, guardian_id, now).await?),
             _ => {
@@ -277,7 +346,7 @@ async fn store(
                     .execute(&mut *tx)
                     .await?;
                 if let Some(media_id) = media_id {
-                    let santri_id = match children(&mut tx, guardian_id).await?.as_slice() {
+                    let santri_id = match children(&mut tx, guardian_id, false).await?.as_slice() {
                         [(id, _)] => Some(*id),
                         _ => None,
                     };
@@ -308,7 +377,7 @@ async fn store(
 async fn spp(conn: &mut SqliteConnection, guardian_id: i64) -> anyhow::Result<String> {
     // For each bill, its line and the name of the child it is the first of.
     let mut lines: Vec<(Option<String>, String)> = Vec::new();
-    for (santri_id, name) in children(conn, guardian_id).await? {
+    for (santri_id, name) in children(conn, guardian_id, false).await? {
         let open = bills::open_for_santri_in(conn, santri_id).await?;
         for (index, bill) in open.iter().enumerate() {
             let line = format!(
@@ -370,7 +439,7 @@ async fn hafalan(
     let today = clock::local_date_of(now, app_settings::zone_in(conn).await?);
     let from = today - Duration::days(HAFALAN_DAYS - 1);
     let mut lines = Vec::new();
-    for (santri_id, name) in children(conn, guardian_id).await? {
+    for (santri_id, name) in children(conn, guardian_id, true).await? {
         let summary = rekap::summary_since_in(conn, santri_id, from).await?;
         lines.push(format!(
             "{name}: {} setoran, {} ayat disetor dalam 4 minggu terakhir. Total hafalan {}.",
@@ -380,7 +449,7 @@ async fn hafalan(
         ));
     }
     Ok(if lines.is_empty() {
-        NO_CHILDREN.to_owned()
+        NO_ACTIVE_CHILD.to_owned()
     } else {
         lines.join("\n")
     })
@@ -398,14 +467,18 @@ async fn note_status(state: &AppState, status: &Value) -> anyhow::Result<()> {
     let error = status["errors"][0]["title"]
         .as_str()
         .unwrap_or(FAILED_AT_META);
-    sqlx::query(
+    let found = sqlx::query(
         "UPDATE wa_outbox SET status = 'gagal', last_error = ? \
-         WHERE wa_message_id = ? AND status IN ('terkirim','menunggu')",
+         WHERE wa_message_id = ? AND status = 'terkirim'",
     )
     .bind(cut(error, MAX_ERROR_CHARS))
     .bind(id)
     .execute(&state.pool)
-    .await?;
+    .await?
+    .rows_affected();
+    if found == 0 {
+        eprintln!("a WhatsApp delivery failure matched no sent message");
+    }
     Ok(())
 }
 
@@ -421,9 +494,14 @@ pub async fn fetch_images(state: &AppState, images: Vec<PendingImage>) {
 
 /// Stores the photo as a transfer proof; `None` if it cannot be.
 async fn store_photo(state: &AppState, image: &PendingImage) -> Option<i64> {
-    let Ok(bytes) = state.wa.download_media(&image.media_id).await else {
-        eprintln!("failed to download a WhatsApp photo");
-        return None;
+    let bytes = match state.wa.download_media(&image.media_id).await {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            // Meta may name the file in its text; the token is gone already.
+            let error = format!("{error:?}").replace(&image.media_id, "••••");
+            eprintln!("failed to download a WhatsApp photo: {error}");
+            return None;
+        }
     };
     let stored = transfers::store_proof(
         state,
@@ -547,12 +625,16 @@ pub(super) async fn receive(
     let Ok(payload) = serde_json::from_slice::<Value>(&body) else {
         return Ok(StatusCode::OK);
     };
-    let ingested = ingest(&state, &payload, OffsetDateTime::now_utc()).await;
-    if !ingested.images.is_empty() {
-        let state = state.clone();
-        tokio::spawn(async move { fetch_images(&state, ingested.images).await });
-    }
-    match ingested.failed {
+    // A task of its own, so that a connection that drops cannot stop it
+    // between storing a photo's message and downloading the photo.
+    let (stored, result) = oneshot::channel();
+    tokio::spawn(async move {
+        let ingested = ingest(&state, &payload, OffsetDateTime::now_utc()).await;
+        // Nobody may be waiting any more.
+        let _ = stored.send(ingested.failed);
+        fetch_images(&state, ingested.images).await;
+    });
+    match result.await.map_err(anyhow::Error::from)? {
         Some(error) => Err(error.into()),
         None => Ok(StatusCode::OK),
     }

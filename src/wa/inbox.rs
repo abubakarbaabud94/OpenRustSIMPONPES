@@ -26,6 +26,7 @@ pub struct Row {
     /// RFC 3339 UTC.
     pub received_at: String,
     pub guardian_name: Option<String>,
+    pub wa_status: Option<String>,
 }
 
 /// One page of the messages still open, newest first, and how many there are.
@@ -33,7 +34,7 @@ pub struct Row {
 pub async fn needs_admin(pool: &SqlitePool, page: u32) -> anyhow::Result<(Vec<Row>, u64)> {
     let rows = sqlx::query_as(
         "SELECT i.id, i.from_number, i.kind, i.body, i.received_at, \
-         g.full_name AS guardian_name \
+         g.full_name AS guardian_name, g.wa_status \
          FROM wa_inbox i LEFT JOIN guardians g ON g.id = i.guardian_id \
          WHERE i.needs_admin = 1 AND i.handled_at IS NULL \
          ORDER BY i.received_at DESC, i.id DESC LIMIT ? OFFSET ?",

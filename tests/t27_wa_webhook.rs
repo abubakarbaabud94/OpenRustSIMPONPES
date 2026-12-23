@@ -7,8 +7,10 @@ use hmac::{Hmac, KeyInit, Mac};
 use openrustsimponpes::db;
 use openrustsimponpes::finance::{clock, settings as app_settings};
 use openrustsimponpes::hafalan::settings::{self as hafalan_settings, Preset};
+use openrustsimponpes::wa::outbox::{self, MsgKind, NewMessage};
 use openrustsimponpes::wa::settings::{self, SettingsForm};
 use openrustsimponpes::wa::webhook;
+use openrustsimponpes::wa::worker;
 use serde_json::{Value, json};
 use sha2::Sha256;
 use time::{Duration, OffsetDateTime};
@@ -30,6 +32,7 @@ const STOPPED: &str = "Anda tidak akan lagi menerima pesan dari pondok. \
      Kirim DAFTAR <NIS> untuk mendaftar lagi.";
 const PHOTO_OK: &str = "Bukti diterima, menunggu verifikasi bendahara.";
 const PHOTO_BAD: &str = "Foto belum bisa kami terima. Coba kirim ulang.";
+const NO_ACTIVE_CHILD: &str = "Tidak ada santri aktif yang terhubung ke nomor ini.";
 const FOREIGN: &str = "Nomor luar negeri belum didukung. Silakan hubungi admin pondok.";
 
 /// API mode. Ahmad (001) and Fatimah (002) are Ani's; Citra (003) is Cici's
@@ -106,7 +109,7 @@ fn wrap(value: Value) -> Value {
 }
 
 fn text(id: &str, from: &str, body: &str) -> Value {
-    json!({ "from": from, "id": id, "timestamp": "1", "type": "text", "text": { "body": body } })
+    json!({ "from": from, "id": id, "type": "text", "text": { "body": body } })
 }
 
 fn image(id: &str, from: &str) -> Value {
@@ -733,7 +736,8 @@ async fn a_photo_that_cannot_be_stored_goes_to_the_admin() {
 async fn a_photo_interrupted_before_the_download_stays_in_the_inbox() {
     let f = fixture().await;
     let payload = messages(vec![image("w1", CICI)]);
-    let ingested = webhook::ingest(&f.app.state, &payload, OffsetDateTime::now_utc()).await;
+    let earlier = OffsetDateTime::now_utc() - Duration::minutes(6);
+    let ingested = webhook::ingest(&f.app.state, &payload, earlier).await;
     assert!(ingested.failed.is_none());
     assert_eq!(ingested.images.len(), 1);
     drop(ingested);
@@ -776,7 +780,11 @@ async fn other_goes_to_inbox() {
     );
     assert!(!page.body.contains("<script>"));
     assert!(page.body.contains("Ani"));
-    assert!(page.body.contains("Pesan bukan teks"));
+    assert!(
+        page.body
+            .contains("Minta wali menulis pesan teks atau mengirim foto.")
+    );
+    assert!(!page.body.contains("Wali sudah berhenti berlangganan"));
 
     let first = number(&f.app, "SELECT MIN(id) FROM wa_inbox").await;
     let path = format!("/wa/masuk/{first}/balas");
@@ -884,8 +892,7 @@ async fn failed_status_marks_outbox() {
         rows[0],
         ("gagal".to_owned(), Some("Message undeliverable".to_owned()))
     );
-    assert_eq!(rows[1].0, "gagal");
-    assert!(rows[1].1.is_some());
+    assert_eq!(rows[1], ("menunggu".to_owned(), None));
     assert_eq!(rows[2], ("manual".to_owned(), None));
 }
 
@@ -901,4 +908,328 @@ async fn only_the_webhook_takes_requests_from_elsewhere() {
             .unwrap();
         assert_eq!(f.app.send(request).await.status, StatusCode::FORBIDDEN);
     }
+}
+
+#[tokio::test]
+async fn a_failed_message_tried_again_is_a_new_send() {
+    let f = fixture().await;
+    let mut form = settings::current(&f.app.state.pool).await.unwrap();
+    form.daily_limit = "1".to_owned();
+    form.meta_tagihan = "tagihan_pondok".to_owned();
+    settings::save(&f.app.state.pool, f.admin, form)
+        .await
+        .unwrap();
+    let ani = bill_message(&f, f.ani, ANI).await;
+    let now = OffsetDateTime::now_utc();
+    let tick = async |at| {
+        worker::tick(&f.app.state.pool, f.app.state.wa.as_ref(), at)
+            .await
+            .unwrap()
+    };
+    assert_eq!(tick(now - Duration::hours(2)).await.sent, 1);
+    let report = wrap(json!({ "statuses": [{ "id": "wamid.fake-1", "status": "failed" }] }));
+    handle_at(&f.app, &report, now).await;
+    assert!(
+        outbox::retry(&f.app.state.pool, f.admin, ani)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        number(
+            &f.app,
+            "SELECT COUNT(*) FROM wa_outbox WHERE sent_at IS NULL AND wa_message_id IS NULL",
+        )
+        .await,
+        1
+    );
+    // Meta reports the old failure once more.
+    handle_at(&f.app, &report, now).await;
+    assert_eq!(
+        string(&f.app, "SELECT status FROM wa_outbox").await,
+        "menunggu"
+    );
+    let at = OffsetDateTime::now_utc();
+    assert_eq!(tick(at).await.sent, 1);
+    assert_eq!(
+        string(&f.app, "SELECT sent_at FROM wa_outbox").await,
+        db::timestamp(at).unwrap()
+    );
+    bill_message(&f, f.cici, CICI).await;
+    assert_eq!(tick(at).await.held_by_limit, 1);
+}
+
+async fn bill_message(f: &Fixture, guardian_id: i64, to: &str) -> i64 {
+    let mut conn = f.app.state.pool.acquire().await.unwrap();
+    let new = NewMessage {
+        kind: MsgKind::Tagihan,
+        guardian_id: Some(guardian_id),
+        to_number: to.to_owned(),
+        body: "tagihan".to_owned(),
+        params: Some(vec!["a".to_owned()]),
+        dedupe_key: None,
+        bill_ids: None,
+    };
+    outbox::enqueue_in(&mut conn, new).await.unwrap().unwrap()
+}
+
+#[tokio::test]
+async fn a_stranger_gets_ten_replies_a_day() {
+    let f = fixture().await;
+    for i in 0..10 {
+        say(&f.app, &format!("w{i}"), STRANGER, "halo").await;
+    }
+    say(&f.app, "w10", STRANGER, "halo").await;
+    say(&f.app, "w11", STRANGER, "DAFTAR 001").await;
+    assert_eq!(replies(&f.app, STRANGER).await.len(), 10);
+    assert_eq!(number(&f.app, "SELECT COUNT(*) FROM wa_inbox").await, 12);
+    assert_eq!(
+        number(&f.app, "SELECT COUNT(*) FROM wa_registrations").await,
+        0
+    );
+    // The next day it is answered again.
+    let payload = messages(vec![text("w12", STRANGER, "DAFTAR 001")]);
+    let tomorrow = OffsetDateTime::now_utc() + Duration::hours(25);
+    handle_at(&f.app, &payload, tomorrow).await;
+    assert_eq!(replies(&f.app, STRANGER).await.len(), 11);
+    // A registered wali has no such limit.
+    for i in 0..12 {
+        say(&f.app, &format!("a{i}"), ANI, "SPP").await;
+    }
+    assert_eq!(replies(&f.app, ANI).await.len(), 12);
+}
+
+#[tokio::test]
+async fn the_time_of_a_message_is_metas() {
+    let f = fixture().await;
+    let now = OffsetDateTime::now_utc();
+    let sent = now - Duration::hours(30);
+    let cases = [
+        (Some(sent.unix_timestamp().to_string()), sent),
+        (Some((now.unix_timestamp() + 3600).to_string()), now),
+        (Some("kemarin".to_owned()), now),
+        (Some("-5".to_owned()), now),
+        (Some("99999999999999999".to_owned()), now),
+        (None, now),
+    ];
+    for (index, (timestamp, expected)) in cases.into_iter().enumerate() {
+        let mut message = text(&format!("w{index}"), ANI, "halo");
+        if let Some(timestamp) = timestamp {
+            message["timestamp"] = timestamp.into();
+        }
+        handle_at(&f.app, &messages(vec![message]), now).await;
+        let received: String =
+            sqlx::query_scalar("SELECT received_at FROM wa_inbox ORDER BY id DESC LIMIT 1")
+                .fetch_one(&f.app.state.pool)
+                .await
+                .unwrap();
+        assert_eq!(received, db::timestamp(expected).unwrap(), "{index}");
+    }
+}
+
+#[tokio::test]
+async fn reactions_and_system_messages_are_ignored() {
+    let f = fixture().await;
+    let payload = messages(vec![
+        json!({ "from": ANI, "id": "w1", "type": "reaction", "reaction": { "emoji": "x" } }),
+        json!({ "from": ANI, "id": "w2", "type": "system", "system": { "body": "x" } }),
+        json!({ "from": STRANGER, "id": "w3", "type": "reaction" }),
+    ]);
+    handle_at(&f.app, &payload, OffsetDateTime::now_utc()).await;
+    assert_eq!(number(&f.app, "SELECT COUNT(*) FROM wa_inbox").await, 0);
+    assert_eq!(number(&f.app, "SELECT COUNT(*) FROM wa_outbox").await, 0);
+}
+
+#[tokio::test]
+async fn berhenti_closes_the_waiting_requests_of_the_number() {
+    let f = fixture().await;
+    say(&f.app, "w1", ANI, "DAFTAR 003").await;
+    say(&f.app, "w2", STRANGER, "DAFTAR 003").await;
+    say(&f.app, "w3", ANI, "BERHENTI").await;
+    let rows: Vec<(String, String, Option<i64>, bool)> = sqlx::query_as(
+        "SELECT from_number, status, decided_by, decided_at IS NOT NULL \
+         FROM wa_registrations ORDER BY id",
+    )
+    .fetch_all(&f.app.state.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        [
+            (ANI.to_owned(), "ditolak".to_owned(), None, true),
+            (STRANGER.to_owned(), "menunggu".to_owned(), None, false),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn hafalan_lists_only_active_santri() {
+    let f = fixture().await;
+    let leave = async |id: i64| {
+        sqlx::query("UPDATE santri SET status = 'keluar' WHERE id = ?")
+            .bind(id)
+            .execute(&f.app.state.pool)
+            .await
+            .unwrap();
+    };
+    leave(f.fatimah).await;
+    say(&f.app, "w1", ANI, "HAFALAN").await;
+    let reply = last_reply(&f.app, ANI).await;
+    assert!(reply.starts_with("Ahmad:"), "{reply}");
+    assert!(!reply.contains("Fatimah"), "{reply}");
+    leave(f.ahmad).await;
+    say(&f.app, "w2", ANI, "HAFALAN").await;
+    assert_eq!(last_reply(&f.app, ANI).await, NO_ACTIVE_CHILD);
+}
+
+#[tokio::test]
+async fn daftar_in_a_sentence_from_a_registered_wali_is_free_text() {
+    let f = fixture().await;
+    say(&f.app, "w1", ANI, "daftar ulang kapan ya ustadz?").await;
+    assert!(
+        last_reply(&f.app, ANI)
+            .await
+            .starts_with("Pesan Anda sudah diteruskan")
+    );
+    assert_eq!(
+        number(
+            &f.app,
+            "SELECT COUNT(*) FROM wa_inbox WHERE needs_admin = 1"
+        )
+        .await,
+        1
+    );
+    // One word is a NIS; so is anything from a stranger.
+    say(&f.app, "w2", ANI, "DAFTAR 999").await;
+    assert!(
+        last_reply(&f.app, ANI)
+            .await
+            .starts_with("NIS 999 tidak ditemukan")
+    );
+    say(&f.app, "w3", STRANGER, "daftar ulang kapan").await;
+    assert!(
+        last_reply(&f.app, STRANGER)
+            .await
+            .starts_with("NIS ulang kapan tidak")
+    );
+}
+
+#[tokio::test]
+async fn a_dropped_connection_does_not_lose_the_photo() {
+    let f = fixture().await;
+    f.app.wa.media(PHOTO.to_vec());
+    let mut list = vec![image("w0", CICI)];
+    list.extend((1..100).map(|i| text(&format!("w{i}"), ANI, "halo")));
+    let payload = messages(list);
+    {
+        let mut sending = std::pin::pin!(post_signed(&f.app, &payload));
+        loop {
+            tokio::select! {
+                biased;
+                _ = &mut sending => panic!("answered before the connection was dropped"),
+                _ = tokio::time::sleep(std::time::Duration::from_millis(1)) => {}
+            }
+            if number(&f.app, "SELECT COUNT(*) FROM wa_inbox").await > 0 {
+                break;
+            }
+        }
+    }
+    for _ in 0..500 {
+        if !replies(&f.app, CICI).await.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(replies(&f.app, CICI).await, [PHOTO_OK]);
+    assert_eq!(number(&f.app, "SELECT COUNT(*) FROM wa_inbox").await, 100);
+}
+
+#[tokio::test]
+async fn messages_for_another_phone_number_are_ignored() {
+    let f = fixture().await;
+    let with = |id: &str, metadata: Value| {
+        wrap(json!({ "metadata": metadata, "messages": [text(id, ANI, "halo")] }))
+    };
+    let now = OffsetDateTime::now_utc();
+    handle_at(
+        &f.app,
+        &with("w1", json!({ "phone_number_id": "999" })),
+        now,
+    )
+    .await;
+    assert_eq!(number(&f.app, "SELECT COUNT(*) FROM wa_inbox").await, 0);
+    handle_at(
+        &f.app,
+        &with("w2", json!({ "phone_number_id": "1234567890" })),
+        now,
+    )
+    .await;
+    handle_at(&f.app, &with("w3", json!({})), now).await;
+    assert_eq!(number(&f.app, "SELECT COUNT(*) FROM wa_inbox").await, 2);
+}
+
+#[tokio::test]
+async fn the_inbox_tells_who_stopped_and_which_photo_is_coming() {
+    let f = fixture().await;
+    say(&f.app, "w1", ANI, "halo").await;
+    say(&f.app, "w2", ANI, "BERHENTI").await;
+    let payload = messages(vec![image("w3", CICI)]);
+    let ingested = webhook::ingest(&f.app.state, &payload, OffsetDateTime::now_utc()).await;
+    assert_eq!(ingested.images.len(), 1);
+    login_admin(&f.app).await;
+    let page = f.app.get("/wa/masuk").await;
+    assert!(page.body.contains("Wali sudah berhenti berlangganan"));
+    assert!(page.body.contains("Foto sedang diunduh."));
+    assert!(!page.body.contains("Foto belum tersimpan"));
+    assert!(page.body.contains("Kirim balasan"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_same_payload_at_the_same_moment_counts_once() {
+    let f = fixture().await;
+    let payload = messages(vec![text("w1", ANI, "SPP")]);
+    let tasks: Vec<_> = (0..8)
+        .map(|_| {
+            let (state, payload) = (f.app.state.clone(), payload.clone());
+            tokio::spawn(async move {
+                webhook::handle_payload(&state, &payload, OffsetDateTime::now_utc()).await
+            })
+        })
+        .collect();
+    for task in tasks {
+        task.await.unwrap().unwrap();
+    }
+    assert_eq!(number(&f.app, "SELECT COUNT(*) FROM wa_inbox").await, 1);
+    assert_eq!(replies(&f.app, ANI).await.len(), 1);
+}
+
+#[tokio::test]
+async fn an_empty_status_id_names_no_message() {
+    let f = fixture().await;
+    sqlx::query(
+        "INSERT INTO wa_outbox(kind, priority, to_number, body, status, next_attempt_at, \
+         queued_at, created_at, wa_message_id) VALUES ('balasan', 1, '62', 'isi', 'terkirim', \
+         '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '')",
+    )
+    .execute(&f.app.state.pool)
+    .await
+    .unwrap();
+    let report = wrap(json!({ "statuses": [{ "id": "", "status": "failed" }] }));
+    handle_at(&f.app, &report, OffsetDateTime::now_utc()).await;
+    assert_eq!(
+        string(&f.app, "SELECT status FROM wa_outbox").await,
+        "terkirim"
+    );
+}
+
+#[tokio::test]
+async fn spp_shows_what_is_left_of_a_partly_paid_bill() {
+    let f = fixture().await;
+    bills_for(&f, f.ahmad).await;
+    sqlx::query("UPDATE bills SET paid_amount = 100000, status = 'sebagian'")
+        .execute(&f.app.state.pool)
+        .await
+        .unwrap();
+    say(&f.app, "w1", ANI, "SPP").await;
+    let reply = last_reply(&f.app, ANI).await;
+    assert!(reply.contains("transfer Rp 200.007 (kode 007)"), "{reply}");
 }

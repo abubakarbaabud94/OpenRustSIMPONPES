@@ -375,10 +375,12 @@ pub async fn mark_manual(pool: &SqlitePool, actor: i64, id: i64) -> anyhow::Resu
     Ok(changed)
 }
 
-/// Sets a failed message back to how a new one waits.
+/// Sets a failed message back to how a new one waits. Nothing of an earlier
+/// send stays, so the next one counts towards the daily limit, and a report
+/// about the earlier one no longer finds it.
 const REQUEUE: &str = "UPDATE wa_outbox SET status = 'menunggu', attempts = 0, \
-    next_attempt_at = ?1, queued_at = ?1, first_attempt_at = NULL, last_error = NULL \
-    WHERE status = 'gagal'";
+    next_attempt_at = ?1, queued_at = ?1, first_attempt_at = NULL, last_error = NULL, \
+    sent_at = NULL, wa_message_id = NULL WHERE status = 'gagal'";
 
 /// Puts a failed message back in the queue as if it were new. Returns false,
 /// and changes nothing, for any other and for one that is blocked.
