@@ -194,10 +194,7 @@ fn prepare_data_folder(folder: &Path, account: &Account) -> anyhow::Result<()> {
         Ok(found) => check_owner(folder, &found, account),
         Err(error) if error.kind() == ErrorKind::NotFound => {
             let make = || {
-                if let Some(parent) = folder.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                fs::create_dir(folder)?;
+                config::create_root(folder)?;
                 std::os::unix::fs::lchown(folder, Some(account.uid), Some(account.gid))
             };
             make().with_context(|| format!("gagal membuat folder {}", folder.display()))
@@ -437,7 +434,7 @@ mod tests {
         let mut account = me(tmp.path());
         let folder = tmp.path().join("baru").join("data");
         prepare_data_folder(&folder, &account).unwrap();
-        assert!(folder.is_dir());
+        assert_eq!(fs::metadata(&folder).unwrap().mode() & 0o777, 0o700);
         fs::create_dir(folder.join("uploads")).unwrap();
         fs::write(folder.join("uploads/foto"), "x").unwrap();
         // A link back must not go round for ever.

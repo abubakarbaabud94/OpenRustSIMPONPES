@@ -1,7 +1,8 @@
 //! Data folder layout and the `config.toml` file inside it.
 
-use std::fs;
-use std::path::PathBuf;
+use std::fs::{self, DirBuilder};
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
@@ -37,9 +38,17 @@ impl DataDir {
 
     /// Creates the data folder and its subfolders.
     pub fn ensure(&self) -> anyhow::Result<()> {
-        for dir in [&self.root, &self.uploads, &self.backups, &self.tmp] {
-            fs::create_dir_all(dir)
-                .with_context(|| format!("gagal membuat folder {}", dir.display()))?;
+        let failed = |dir: &Path| format!("gagal membuat folder {}", dir.display());
+        // An existing one keeps the rights it has.
+        if !self.root.is_dir()
+            && let Err(error) = create_root(&self.root)
+            // Another program may have made it just now.
+            && !self.root.is_dir()
+        {
+            return Err(error).with_context(|| failed(&self.root));
+        }
+        for dir in [&self.uploads, &self.backups, &self.tmp] {
+            fs::create_dir_all(dir).with_context(|| failed(dir))?;
         }
         Ok(())
     }
@@ -48,7 +57,7 @@ impl DataDir {
     /// program that holds the lock on the data folder.
     pub fn clear_tmp(&self) -> anyhow::Result<()> {
         match fs::remove_dir_all(&self.tmp) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(error) if error.kind() != ErrorKind::NotFound => {
                 // Not worth refusing to start for.
                 eprintln!("failed to empty {}: {error}", self.tmp.display());
             }
@@ -56,6 +65,19 @@ impl DataDir {
         }
         self.ensure()
     }
+}
+
+/// Creates the data folder, which must not exist. It holds tokens and personal
+/// data, so on Unix only its owner may open it.
+pub(crate) fn create_root(root: &Path) -> io::Result<()> {
+    if let Some(parent) = root.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut builder = DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(root)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -90,4 +112,28 @@ pub fn load_or_create(data_dir: &DataDir) -> anyhow::Result<Config> {
     fs::write(path, toml::to_string(&config)?)
         .with_context(|| format!("gagal menulis {}", path.display()))?;
     Ok(config)
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    /// It holds tokens and personal data.
+    #[test]
+    fn a_new_data_folder_is_closed_to_other_accounts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let data_dir = DataDir::new(tmp.path().join("pondok/data"));
+        data_dir.ensure().unwrap();
+        assert_eq!(mode(&data_dir.root), 0o700);
+        assert!(data_dir.uploads.is_dir());
+
+        // Whoever opened it to others had a reason.
+        fs::set_permissions(&data_dir.root, fs::Permissions::from_mode(0o750)).unwrap();
+        data_dir.ensure().unwrap();
+        assert_eq!(mode(&data_dir.root), 0o750);
+    }
 }
