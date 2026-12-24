@@ -24,13 +24,15 @@ use windows_sys::Win32::System::Services::{ChangeServiceConfigW, SERVICE_NO_CHAN
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 
 use super::{
-    Rights, append_log, command_line, firewall_arguments, firewall_rule, grant_arguments,
-    is_drive_root, launch_arguments, local_path,
+    Rights, append_log, command_line, firewall_arguments, firewall_cleanup_arguments,
+    firewall_rule, grant_arguments, is_drive_root, is_system_folder, launch_arguments, local_path,
 };
 use crate::backup;
 use crate::config::DataDir;
 use crate::server::{self, ServeOptions};
-use crate::service::{NAME, Undo, check_program_folder, check_ready_to_serve, finish, real_path};
+use crate::service::{
+    NAME, Undo, check_outside_data, check_program_folder, check_ready_to_serve, finish, real_path,
+};
 
 const DISPLAY_NAME: &str = "OpenRustSIMPONPES";
 const DESCRIPTION: &str = "Sistem informasi pesantren";
@@ -45,13 +47,25 @@ const LOG_MAX: usize = 1_000_000;
 
 const ERROR_ACCESS_DENIED: i32 = 5;
 const ERROR_SERVICE_DOES_NOT_EXIST: i32 = 1060;
+const ERROR_SERVICE_MARKED_FOR_DELETE: i32 = 1072;
+
+const BEING_DELETED: &str = "Layanan yang lama masih dalam proses dihapus oleh Windows. Hidupkan \
+     ulang PC ini dulu, lalu coba lagi.";
 
 pub(in crate::service) fn install(exe: &Path, data_dir: &Path) -> anyhow::Result<()> {
     let manager = manager()?;
-    anyhow::ensure!(
-        open(&manager, ServiceAccess::QUERY_STATUS)?.is_none(),
-        "Layanan sudah terpasang. Jalankan uninstall-service dulu, lalu pasang lagi."
-    );
+    if let Some(service) = open(&manager, ServiceAccess::CHANGE_CONFIG)? {
+        // Changes nothing, but fails for one that is only waiting to be gone.
+        let changed = change_command(&service, None);
+        anyhow::ensure!(
+            changed.err().and_then(|error| error.raw_os_error())
+                != Some(ERROR_SERVICE_MARKED_FOR_DELETE),
+            BEING_DELETED
+        );
+        anyhow::bail!(
+            "Layanan sudah terpasang. Jalankan uninstall-service dulu, lalu pasang lagi."
+        );
+    }
     let exe = on_this_pc(exe)?;
     check_program_folder(Path::new(&exe), &real_path(&std::env::temp_dir())?)?;
     let program = Path::new(&exe)
@@ -67,6 +81,7 @@ pub(in crate::service) fn install(exe: &Path, data_dir: &Path) -> anyhow::Result
         );
     }
     let data_dir = DataDir::new(PathBuf::from(&data));
+    check_outside_data(Path::new(&exe), &data_dir.root)?;
     let port = check_ready_to_serve(&data_dir)?;
     data_dir.ensure()?;
 
@@ -80,6 +95,12 @@ pub(in crate::service) fn install(exe: &Path, data_dir: &Path) -> anyhow::Result
         "icacls.exe",
         &grant_arguments(&data_dir.root, Rights::ModifyAll),
     )?;
+
+    // Who can really change it takes a lot to find out on Windows.
+    println!(
+        "Saran: pastikan hanya administrator yang bisa mengubah isi folder program {program}, \
+         karena siapa pun yang bisa mengubah program ini bisa membuka data pondok."
+    );
 
     let mut undo = Undo::default();
     match add(&manager, &exe, &data_dir, port, &mut undo) {
@@ -115,14 +136,19 @@ fn add(
         | ServiceAccess::START;
     let service = manager
         .create_service(&info, access)
-        .context("Layanan tidak bisa dibuat")?;
+        .map_err(|error| explain(error, "Layanan tidak bisa dibuat"))?;
     undo.add("layanan", || remove_service(&self::manager()?).map(drop));
     configure(&service, exe, &data_dir.root).context("Layanan tidak bisa diatur")?;
 
     // One that was left behind may be for another port.
     remove_firewall_rule()?;
+    // Also fails if there is none; a real problem shows when ours is added.
+    let cleaned = tool("netsh.exe", &firewall_cleanup_arguments(Path::new(exe)))?;
+    if cleaned.status.success() {
+        println!("Aturan firewall lama untuk program ini dihapus dan diganti dengan yang baru.");
+    }
     undo.add("aturan firewall", || remove_firewall_rule().map(drop));
-    run_tool("netsh.exe", &firewall_arguments(port))
+    run_tool("netsh.exe", &firewall_arguments(port, Path::new(exe)))
         .context("Aturan firewall tidak bisa dibuat")?;
 
     let log = log_file(&data_dir.root);
@@ -144,7 +170,7 @@ fn configure(service: &Service, exe: &str, data_dir: &Path) -> anyhow::Result<()
         .to_str()
         .context("jalur folder data tidak dikenal")?;
     let command = command_line(exe, data_dir);
-    set_command(service, &command)?;
+    change_command(service, Some(&command))?;
     anyhow::ensure!(
         service.query_config()?.executable_path.as_os_str() == OsStr::new(&command),
         "perintah layanan tidak tersimpan dengan benar"
@@ -167,10 +193,11 @@ fn configure(service: &Service, exe: &str, data_dir: &Path) -> anyhow::Result<()
     Ok(())
 }
 
-/// Stores the command as it is; the library quotes paths only if they have
-/// spaces.
-fn set_command(service: &Service, command: &str) -> std::io::Result<()> {
-    let command: Vec<u16> = OsStr::new(command).encode_wide().chain([0]).collect();
+/// Stores the command as it is, or changes nothing without one. The library
+/// quotes paths only if they have spaces.
+fn change_command(service: &Service, command: Option<&str>) -> std::io::Result<()> {
+    let command: Option<Vec<u16>> =
+        command.map(|command| OsStr::new(command).encode_wide().chain([0]).collect());
     // SAFETY: the handle lives as long as `service`, `command` ends with a zero
     // and outlives the call, and null means that a value stays as it is.
     let changed = unsafe {
@@ -179,7 +206,7 @@ fn set_command(service: &Service, command: &str) -> std::io::Result<()> {
             SERVICE_NO_CHANGE,
             SERVICE_NO_CHANGE,
             SERVICE_NO_CHANGE,
-            command.as_ptr(),
+            command.as_ref().map_or(ptr::null(), |text| text.as_ptr()),
             ptr::null(),
             ptr::null_mut(),
             ptr::null(),
@@ -229,7 +256,9 @@ fn remove_service(manager: &ServiceManager) -> anyhow::Result<bool> {
         );
         std::thread::sleep(Duration::from_millis(500));
     }
-    service.delete().context("Layanan tidak bisa dihapus")?;
+    service
+        .delete()
+        .map_err(|error| explain(error, "Layanan tidak bisa dihapus"))?;
     drop(service);
     // It is gone once nobody has it open any more.
     let deadline = Instant::now() + GONE_WAIT;
@@ -276,6 +305,15 @@ fn code(error: &windows_service::Error) -> Option<i32> {
     }
 }
 
+/// `failed`, unless it is because the service is waiting to be gone.
+fn explain(error: windows_service::Error, failed: &'static str) -> anyhow::Error {
+    if code(&error) == Some(ERROR_SERVICE_MARKED_FOR_DELETE) {
+        anyhow::anyhow!(BEING_DELETED)
+    } else {
+        anyhow::Error::new(error).context(failed)
+    }
+}
+
 /// Returns whether there was one.
 fn remove_firewall_rule() -> anyhow::Result<bool> {
     // Fails if there is none, which deleting does not tell from other failures.
@@ -290,11 +328,11 @@ fn remove_firewall_rule() -> anyhow::Result<bool> {
 /// Lets the service write to the second backup folder. Without that the service
 /// works too, so a failure is only told.
 fn grant_second_folder(data_dir: &DataDir) {
-    let folder = tokio::runtime::Runtime::new()
+    let second = tokio::runtime::Runtime::new()
         .map_err(anyhow::Error::from)
         .and_then(|runtime| runtime.block_on(backup::configured_second_folder(data_dir)));
-    let folder = match folder {
-        Ok(Some(folder)) => folder,
+    let second = match second {
+        Ok(Some(second)) => second,
         Ok(None) => return,
         Err(error) => {
             println!("Peringatan: pengaturan folder backup kedua tidak bisa dibaca: {error:#}");
@@ -303,22 +341,25 @@ fn grant_second_folder(data_dir: &DataDir) {
     };
     let grant = || -> anyhow::Result<()> {
         // First as written: looking for a server that is off takes long.
-        let written = folder.to_str().and_then(local_path);
+        let written = second.path().to_str().and_then(local_path);
         anyhow::ensure!(written.is_some(), "folder ini tidak ada di disk PC ini");
-        anyhow::ensure!(folder.is_dir(), "folder ini tidak ditemukan");
-        let local = on_this_pc(&folder)?;
+        // The setting may come from another PC, by a restore.
+        let local = on_this_pc(&second.verified()?)?;
         let system = system_folder()?;
+        let windows = system.parent().and_then(Path::to_str);
+        let windows = windows.context("folder Windows tidak diketahui")?;
         anyhow::ensure!(
-            !(is_drive_root(&local) && system.starts_with(&local)),
-            "ini seluruh disk Windows, pilih folder di dalamnya"
+            !is_system_folder(&local, windows),
+            "ini folder milik Windows, pilih folder lain"
         );
+        println!("Layanan diberi hak menulis ke folder backup kedua: {local}");
         let arguments = grant_arguments(Path::new(&local), Rights::Modify);
         run_tool("icacls.exe", &arguments)
     };
     if let Err(error) = grant() {
         println!(
             "Peringatan: layanan mungkin tidak bisa menulis ke folder backup kedua {}: {error:#}",
-            folder.display()
+            second.path().display()
         );
     }
 }
@@ -438,6 +479,7 @@ fn serve_until_stopped(handle: &ServiceStatusHandle) -> anyhow::Result<()> {
             .clone(),
         port: None,
         open_browser: false,
+        as_service: true,
     };
     let runtime = tokio::runtime::Runtime::new()?;
     let served = runtime.block_on(async {
@@ -450,13 +492,7 @@ fn serve_until_stopped(handle: &ServiceStatusHandle) -> anyhow::Result<()> {
         server.await
     });
     runtime.shutdown_timeout(Duration::from_secs(5));
-    served?;
-    // It also returns when another program already serves this data folder.
-    anyhow::ensure!(
-        STOP.is_cancelled(),
-        "Folder data sedang dipakai program lain."
-    );
-    Ok(())
+    served
 }
 
 /// Tells Windows how the service is doing. An exit code other than 0 makes

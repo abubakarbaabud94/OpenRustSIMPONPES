@@ -50,8 +50,32 @@ fn quoted(path: &str) -> String {
     format!("\"{path}{end}\"")
 }
 
-/// Arguments of `netsh` that let the devices in the same network in.
-pub fn firewall_arguments(port: u16) -> Vec<OsString> {
+/// Arguments of `netsh` that delete all incoming rules for exactly this program.
+/// A question of Windows that was answered with "Cancel" leaves one that blocks,
+/// which counts more than one that allows.
+pub fn firewall_cleanup_arguments(exe: &Path) -> Vec<OsString> {
+    let mut arguments: Vec<OsString> = [
+        "advfirewall",
+        "firewall",
+        "delete",
+        "rule",
+        "name=all",
+        "dir=in",
+    ]
+    .map(OsString::from)
+    .to_vec();
+    arguments.push(program_filter(exe));
+    arguments
+}
+
+fn program_filter(exe: &Path) -> OsString {
+    let mut filter = OsString::from("program=");
+    filter.push(exe);
+    filter
+}
+
+/// Arguments of `netsh` that let the devices in the same network reach the program.
+pub fn firewall_arguments(port: u16, exe: &Path) -> Vec<OsString> {
     let mut arguments = firewall_rule("add");
     arguments.extend(
         [
@@ -64,6 +88,7 @@ pub fn firewall_arguments(port: u16) -> Vec<OsString> {
         ]
         .map(OsString::from),
     );
+    arguments.push(program_filter(exe));
     arguments
 }
 
@@ -109,6 +134,26 @@ pub fn local_path(canonical: &str) -> Option<&str> {
 /// Whether a [`local_path`] is a whole disk.
 pub fn is_drive_root(path: &str) -> bool {
     path.len() == r"C:\".len()
+}
+
+/// Whether a [`local_path`] is a whole folder that belongs to Windows or to all
+/// programs or users, or lies inside Windows or the programs. `windows` is where
+/// Windows is.
+pub fn is_system_folder(path: &str, windows: &str) -> bool {
+    let plain = |path: &str| path.trim_end_matches('\\').to_lowercase();
+    let (path, windows) = (plain(path), plain(windows));
+    let Some((disk, inside)) = path.split_once('\\') else {
+        return windows.starts_with(&path);
+    };
+    let is_or_in = |folder: &str| {
+        path.strip_prefix(folder)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
+    };
+    // These names are the same in every language of Windows.
+    matches!(inside, "programdata" | "users")
+        || is_or_in(&windows)
+        || is_or_in(&format!("{disk}\\program files"))
+        || is_or_in(&format!("{disk}\\program files (x86)"))
 }
 
 /// Adds a line to a log of at most `max` bytes. When it is full, the older half

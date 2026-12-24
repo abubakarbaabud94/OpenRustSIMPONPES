@@ -38,6 +38,7 @@ fn options(data_dir: PathBuf, port: u16) -> ServeOptions {
         data_dir,
         port: Some(port),
         open_browser: false,
+        as_service: false,
     }
 }
 
@@ -239,6 +240,41 @@ async fn a_second_run_waits_for_the_first_to_answer() {
         .expect("finds it")
         .unwrap()
         .expect("is not an error");
+}
+
+/// A service manager starts a service again only after a failure, so a folder
+/// that is held must be one, however well its holder answers.
+#[tokio::test]
+async fn a_service_fails_while_another_copy_holds_the_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let mut server = start(data.clone()).await;
+    server.next_cycle().await;
+    assert_eq!(health(server.port).await.as_deref(), Some("ok"));
+
+    let as_service = ServeOptions {
+        as_service: true,
+        ..options(data.clone(), server.port)
+    };
+    let error = timeout(LIMIT, server::run(as_service, CancellationToken::new()))
+        .await
+        .expect("at once")
+        .unwrap_err();
+    assert!(matches!(error.downcast_ref(), Some(LockError::Held)));
+
+    // As the unit starts it: the program itself ends with a failure.
+    let port = server.port.to_string();
+    let run = async |arguments: &'static [&'static str]| {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_openrustsimponpes"));
+        command.arg("--data-dir").arg(&data);
+        command.args(["--port", &port, "--no-browser"]);
+        command.args(arguments);
+        let status = tokio::task::spawn_blocking(move || command.status());
+        timeout(LIMIT, status).await.unwrap().unwrap().unwrap()
+    };
+    assert_eq!(run(&["--as-service", "serve"]).await.code(), Some(1));
+    assert!(run(&["serve"]).await.success());
+    server.stop().await;
 }
 
 /// Some browser launchers block until the browser is closed, so the message

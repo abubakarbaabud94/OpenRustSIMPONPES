@@ -36,10 +36,12 @@ mod linux_unit {
             "[Service]",
             "User=pondok",
             "ExecStart=\"/opt/simponpes/openrustsimponpes\" --data-dir \"/opt/simponpes/data\" \
-             --no-browser serve",
+             --no-browser --as-service serve",
             "Restart=on-failure",
             "RestartSec=5",
-            "TimeoutStopSec=60",
+            "TimeoutStopSec=75",
+            // Started again for ever, however quickly it fails.
+            "StartLimitIntervalSec=0",
             "NoNewPrivileges=yes",
             "[Install]",
             "WantedBy=multi-user.target",
@@ -57,7 +59,7 @@ mod linux_unit {
         )
         .unwrap();
         // systemd replaces variables in the arguments, not in the program.
-        let expected = r#"ExecStart="/srv/pondok kita/50%%/a$b/program" --data-dir "/srv/pondok kita/50%%/\"data\"\\$$HOME" --no-browser serve"#;
+        let expected = r#"ExecStart="/srv/pondok kita/50%%/a$b/program" --data-dir "/srv/pondok kita/50%%/\"data\"\\$$HOME" --no-browser --as-service serve"#;
         assert!(unit.lines().any(|line| line == expected), "{unit}");
     }
 
@@ -95,13 +97,17 @@ mod linux_unit {
 
     /// Runs the program as an ordinary user, so that it can never install.
     fn as_ordinary_user(arguments: &[&str]) -> Option<(Option<i32>, String)> {
+        as_ordinary_user_with(arguments, "/usr/bin:/bin")
+    }
+
+    fn as_ordinary_user_with(arguments: &[&str], path: &str) -> Option<(Option<i32>, String)> {
         use std::os::unix::fs::MetadataExt;
         use std::os::unix::process::CommandExt;
         const NOBODY: u32 = 65534;
 
         let tmp = tempfile::tempdir().unwrap();
         let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_openrustsimponpes"));
-        command.args(arguments).current_dir("/");
+        command.args(arguments).current_dir("/").env("PATH", path);
         command.arg("--data-dir").arg(tmp.path().join("data"));
         // The new folder belongs to whoever runs the test.
         if fs::metadata(tmp.path()).unwrap().uid() == 0 {
@@ -131,6 +137,24 @@ mod linux_unit {
         }
     }
 
+    /// Who runs the program is not asked of whatever comes first in `PATH`.
+    #[test]
+    fn a_program_in_the_search_path_is_not_trusted() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let open = fs::Permissions::from_mode(0o755);
+        fs::set_permissions(tmp.path(), open.clone()).unwrap();
+        fs::write(tmp.path().join("id"), "#!/bin/sh\necho 0\n").unwrap();
+        fs::set_permissions(tmp.path().join("id"), open).unwrap();
+        let path = format!("{}:/usr/bin:/bin", tmp.path().display());
+        let Some((code, error)) = as_ordinary_user_with(&["install-service"], &path) else {
+            return;
+        };
+        assert_eq!(code, Some(1), "{error}");
+        assert!(error.contains("butuh hak administrator"), "{error}");
+    }
+
     #[test]
     fn port_option_is_refused() {
         let Some((code, error)) = as_ordinary_user(&["install-service", "--port", "9000"]) else {
@@ -143,7 +167,8 @@ mod linux_unit {
 
 #[test]
 fn firewall_rule_is_local_subnet_only() {
-    let arguments = windows::firewall_arguments(8080);
+    let program = Path::new(r"C:\Pondok Kita\program.exe");
+    let arguments = windows::firewall_arguments(8080, program);
     let arguments = text(&arguments);
     assert_eq!(
         arguments[..5],
@@ -161,9 +186,81 @@ fn firewall_rule_is_local_subnet_only() {
         "protocol=TCP",
         "localport=8080",
         "remoteip=localsubnet",
+        r"program=C:\Pondok Kita\program.exe",
     ] {
         assert!(arguments.contains(&wanted), "{wanted}");
     }
+}
+
+/// A prompt of Windows that was cancelled leaves a rule that blocks.
+#[test]
+fn only_incoming_rules_of_our_program_are_deleted() {
+    let program = Path::new(r"C:\Pondok Kita\program.exe");
+    assert_eq!(
+        text(&windows::firewall_cleanup_arguments(program)),
+        [
+            "advfirewall",
+            "firewall",
+            "delete",
+            "rule",
+            "name=all",
+            "dir=in",
+            r"program=C:\Pondok Kita\program.exe"
+        ]
+    );
+    // Ours is found by its name, also when the program has moved.
+    assert_eq!(
+        text(&windows::firewall_rule("delete")),
+        [
+            "advfirewall",
+            "firewall",
+            "delete",
+            "rule",
+            "name=openrustsimponpes"
+        ]
+    );
+}
+
+#[test]
+fn folders_of_windows_get_no_rights() {
+    let windows = r"C:\Windows";
+    for refused in [
+        r"C:\",
+        r"C:\WINDOWS",
+        r"C:\Windows\System32\backup",
+        r"C:\Program Files",
+        r"C:\Program Files\Lain",
+        r"C:\program files (x86)\Lain\data",
+        r"C:\ProgramData",
+        r"C:\Users",
+        r"C:\users\",
+    ] {
+        assert!(windows::is_system_folder(refused, windows), "{refused}");
+    }
+    for accepted in [
+        r"D:\",
+        r"D:\backup",
+        r"C:\backup",
+        r"C:\Windows lama",
+        r"C:\Users\pondok\backup",
+        r"C:\ProgramData\backup",
+    ] {
+        assert!(!windows::is_system_folder(accepted, windows), "{accepted}");
+    }
+    // Wherever Windows is.
+    assert!(windows::is_system_folder(r"D:\WINNT\x", r"D:\WINNT"));
+    assert!(windows::is_system_folder(r"D:\", r"D:\WINNT"));
+}
+
+#[test]
+fn a_program_inside_the_data_folder_is_refused() {
+    let check = |exe: &str| service::check_outside_data(Path::new(exe), Path::new("/srv/data"));
+    for refused in ["/srv/data/program", "/srv/data/bin/program"] {
+        let error = check(refused).unwrap_err().to_string();
+        assert!(error.contains("di dalam folder data"), "{error}");
+    }
+    check("/srv/program").unwrap();
+    check("/srv/data2/program").unwrap();
 }
 
 #[test]
@@ -281,6 +378,8 @@ fn undo_runs_backwards_and_tells_what_is_left() {
         log.borrow_mut().push("aturan firewall");
         anyhow::bail!("ditolak")
     });
+    let clean = Undo::default().run(anyhow::anyhow!("x")).to_string();
+    assert!(clean.contains("Data tidak dihapus."), "{clean}");
     let error = undo.run(anyhow::anyhow!("Layanan tidak bisa dimulai."));
     assert_eq!(*done.borrow(), ["aturan firewall", "layanan"]);
     let error = format!("{error:#}");
@@ -358,7 +457,7 @@ async fn second_folder_is_read_without_changing_the_database() {
     let app = TestApp::new().await;
     let data_dir = &app.state.data_dir;
     let read = async || backup::configured_second_folder(data_dir).await;
-    assert_eq!(read().await.unwrap(), None);
+    assert!(read().await.unwrap().is_none());
 
     sqlx::query("INSERT INTO app_settings(key, value) VALUES ('backup_second_folder', '/mnt/x')")
         .execute(&app.state.pool)
@@ -374,7 +473,7 @@ async fn second_folder_is_read_without_changing_the_database() {
     let before = content(copy.path());
     assert!(before[&copy.path().join("data.db-wal")].len() > 100);
     let folder = backup::configured_second_folder(&copied).await.unwrap();
-    assert_eq!(folder.as_deref(), Some(Path::new("/mnt/x")));
+    assert_eq!(folder.unwrap().path(), Path::new("/mnt/x"));
     assert_eq!(content(copy.path()), before);
 
     // An older database, closed properly: it is not migrated either.
@@ -385,7 +484,7 @@ async fn second_folder_is_read_without_changing_the_database() {
     app.state.pool.close().await;
     let before = content(&data_dir.root);
     let folder = read().await.unwrap();
-    assert_eq!(folder.as_deref(), Some(Path::new("/mnt/x")));
+    assert_eq!(folder.unwrap().path(), Path::new("/mnt/x"));
     assert_eq!(content(&data_dir.root), before);
     assert!(!data_dir.root.join("data.db-shm").exists());
 }
@@ -395,6 +494,53 @@ async fn a_data_folder_without_a_database_has_no_second_folder() {
     let tmp = tempfile::tempdir().unwrap();
     let data_dir = config::DataDir::new(tmp.path().to_path_buf());
     let folder = backup::configured_second_folder(&data_dir).await.unwrap();
-    assert_eq!(folder, None);
+    assert!(folder.is_none());
     assert!(!data_dir.db_path.exists());
+}
+
+/// The setting may come from another PC, where the same path was another folder.
+#[tokio::test]
+async fn a_second_folder_counts_only_with_our_marker() {
+    const MARKER: &str = ".openrustsimponpes-backup";
+    let app = TestApp::new().await;
+    let admin = app.create_user("admin", "rahasia123", &["admin"]).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let folder = tmp.path().to_str().unwrap();
+    backup::set_second_folder(&app.state.pool, admin, folder)
+        .await
+        .unwrap();
+    let second = backup::configured_second_folder(&app.state.data_dir)
+        .await
+        .unwrap()
+        .unwrap();
+    let real = tmp.path().canonicalize().unwrap();
+    assert_eq!(second.verified().unwrap(), real);
+
+    let marker = tmp.path().join(MARKER);
+    for other in ["", "0123456789abcdef0123456789abcdef"] {
+        fs::write(&marker, other).unwrap();
+        assert!(second.verified().is_err(), "{other:?}");
+    }
+    fs::remove_file(&marker).unwrap();
+    assert!(second.verified().is_err());
+    drop(tmp);
+    assert!(second.verified().is_err());
+}
+
+/// An id that was never made matches nothing.
+#[tokio::test]
+async fn a_second_folder_without_an_id_does_not_count() {
+    let app = TestApp::new().await;
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join(".openrustsimponpes-backup"), "").unwrap();
+    sqlx::query("INSERT INTO app_settings(key, value) VALUES ('backup_second_folder', ?)")
+        .bind(tmp.path().to_str().unwrap())
+        .execute(&app.state.pool)
+        .await
+        .unwrap();
+    let second = backup::configured_second_folder(&app.state.data_dir)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(second.verified().is_err());
 }

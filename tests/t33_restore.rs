@@ -1204,6 +1204,7 @@ async fn nothing_is_served_while_a_restore_may_still_come() {
         data_dir: data_dir.root.clone(),
         port: Some(0),
         open_browser: false,
+        as_service: false,
     };
     let served = timeout(
         Duration::from_secs(20),
@@ -1662,6 +1663,7 @@ async fn restart_after_confirm() {
             data_dir: data_dir.root.clone(),
             port: Some(port),
             open_browser: false,
+            as_service: false,
         };
         task = tokio::spawn(server::run_observed(options, stop.clone(), move |cycle| {
             let _ = report.send(cycle.clone());

@@ -43,6 +43,9 @@ struct ServeArgs {
     /// Jangan membuka browser saat server dijalankan
     #[arg(long, global = true)]
     no_browser: bool,
+    /// Dipakai oleh layanan, bukan oleh pengguna
+    #[arg(long, global = true, hide = true)]
+    as_service: bool,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -70,6 +73,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         data_dir,
         port: args.port,
         open_browser: !args.no_browser,
+        as_service: args.as_service,
     };
     let stop = CancellationToken::new();
     stop_on_signal(stop.clone())?;

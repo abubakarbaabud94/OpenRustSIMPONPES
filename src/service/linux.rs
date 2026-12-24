@@ -1,6 +1,7 @@
 //! The service on Linux: a systemd unit that runs the program as the user who
 //! installed it.
 
+use std::ffi::OsStr;
 use std::fs::{self, File, Metadata};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -9,10 +10,14 @@ use std::process::{Command, Stdio};
 
 use anyhow::Context;
 
-use super::{NAME, Undo, check_program_folder, check_ready_to_serve, finish, real_path};
+use super::{
+    NAME, Undo, check_outside_data, check_program_folder, check_ready_to_serve, finish, real_path,
+};
 use crate::config::{self, DataDir};
 
 const REASON: &str = "Lihat penyebabnya dengan: sudo journalctl -u openrustsimponpes -n 30";
+/// Where the tools of the system are; not where the caller says.
+const TOOLS: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
 const NEEDS_USER: &str = "Jalankan dengan sudo dari akun biasa, bukan langsung dari akun root. Layanan berjalan \
      memakai akun itu.";
 
@@ -32,6 +37,7 @@ pub(super) fn install(exe: &Path, data_dir: &Path) -> anyhow::Result<()> {
     let exe = real_path(exe)?;
     check_program_folder(&exe, &std::env::temp_dir())?;
     let data_dir = DataDir::new(real_path(data_dir)?);
+    check_outside_data(&exe, &data_dir.root)?;
     let unit = unit(&exe, &data_dir.root, &account.name)?;
     let port = config::load(&data_dir)?.port;
     // The service does not run as root, and only root may take these.
@@ -42,6 +48,14 @@ pub(super) fn install(exe: &Path, data_dir: &Path) -> anyhow::Result<()> {
     );
     check_ready_to_serve(&data_dir)?;
     prepare_data_folder(&data_dir.root, &account)?;
+    for path in open_to_others(&exe, &account)? {
+        println!(
+            "Peringatan: akun lain bisa mengubah {}. Siapa pun yang bisa mengubah program ini \
+             bisa membuka data pondok. Sebaiknya hanya akun {} yang boleh mengubahnya.",
+            path.display(),
+            account.name
+        );
+    }
 
     let undo = systemd.add(&unit)?;
     match finish(&data_dir, port, REASON, || systemd.is_running()) {
@@ -81,14 +95,15 @@ pub fn unit(exe: &Path, data_dir: &Path, user: &str) -> anyhow::Result<String> {
         "[Unit]
 Description=OpenRustSIMPONPES
 After=network-online.target
+StartLimitIntervalSec=0
 
 [Service]
 Type=exec
 User={user}
-ExecStart={exe} --data-dir {data_dir} --no-browser serve
+ExecStart={exe} --data-dir {data_dir} --no-browser --as-service serve
 Restart=on-failure
 RestartSec=5
-TimeoutStopSec=60
+TimeoutStopSec=75
 NoNewPrivileges=yes
 
 [Install]
@@ -139,7 +154,7 @@ fn account(name: &str) -> anyhow::Result<Account> {
 
 /// A number of a user, or of the one who runs this program.
 fn id(which: &str, user: Option<&str>) -> anyhow::Result<u32> {
-    let mut command = Command::new("id");
+    let mut command = tool("id");
     command.arg(which);
     if let Some(user) = user {
         command.arg("--").arg(user);
@@ -150,11 +165,18 @@ fn id(which: &str, user: Option<&str>) -> anyhow::Result<u32> {
         .context("jawaban perintah id tidak dikenal")
 }
 
+/// A tool of the system, looked for only in [`TOOLS`].
+fn tool(program: impl AsRef<OsStr>) -> Command {
+    let mut command = Command::new(program);
+    // Rust also looks for the program itself in this one.
+    command.env("PATH", TOOLS).stdin(Stdio::null());
+    command
+}
+
 /// Runs a command that asks nothing, and returns what it wrote.
 fn run(command: &mut Command) -> anyhow::Result<String> {
     let name = format!("{command:?}");
     let output = command
-        .stdin(Stdio::null())
         .output()
         .with_context(|| format!("Perintah {name} tidak bisa dijalankan"))?;
     anyhow::ensure!(
@@ -210,6 +232,22 @@ fn check_owner(path: &Path, found: &Metadata, account: &Account) -> anyhow::Resu
     Ok(())
 }
 
+/// The program and its folder, as far as others than root and the account can
+/// change them.
+fn open_to_others(exe: &Path, account: &Account) -> anyhow::Result<Vec<PathBuf>> {
+    const GROUP_AND_OTHERS_WRITE: u32 = 0o022;
+    let mut open = Vec::new();
+    for path in [Some(exe), exe.parent()].into_iter().flatten() {
+        let found = fs::metadata(path)
+            .with_context(|| format!("{} tidak bisa diperiksa", path.display()))?;
+        let third_owner = found.uid() != 0 && found.uid() != account.uid;
+        if third_owner || found.mode() & GROUP_AND_OTHERS_WRITE != 0 {
+            open.push(path.to_owned());
+        }
+    }
+    Ok(open)
+}
+
 /// Where the unit goes and what controls it; other ones in tests.
 #[derive(Clone)]
 struct Systemd {
@@ -226,7 +264,7 @@ impl Systemd {
     }
 
     fn control(&self, arguments: &[&str]) -> anyhow::Result<()> {
-        run(Command::new(&self.systemctl).args(arguments)).map(drop)
+        run(tool(&self.systemctl).args(arguments)).map(drop)
     }
 
     fn is_installed(&self) -> anyhow::Result<bool> {
@@ -285,9 +323,8 @@ impl Systemd {
 
     /// Not while it waits to be started again after a failure.
     fn is_running(&self) -> anyhow::Result<bool> {
-        let status = Command::new(&self.systemctl)
+        let status = tool(&self.systemctl)
             .args(["is-active", "--quiet", NAME])
-            .stdin(Stdio::null())
             .status()
             .context("systemctl tidak bisa dijalankan")?;
         Ok(status.success())
@@ -414,6 +451,38 @@ mod tests {
         let photo = folder.join("uploads/foto");
         assert!(check_owner(&photo, &fs::metadata(&photo).unwrap(), &account).is_err());
         assert_eq!(fs::metadata(photo).unwrap().uid(), owner);
+    }
+
+    #[test]
+    fn others_who_can_change_the_program_are_told() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut account = me(tmp.path());
+        let exe = tmp.path().join("program");
+        fs::write(&exe, "x").unwrap();
+        let set = |path: &Path, mode| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        set(tmp.path(), 0o755);
+        set(&exe, 0o755);
+        assert_eq!(
+            open_to_others(&exe, &account).unwrap(),
+            Vec::<PathBuf>::new()
+        );
+        set(&exe, 0o775);
+        assert_eq!(open_to_others(&exe, &account).unwrap(), [exe.as_path()]);
+        set(&exe, 0o755);
+        set(tmp.path(), 0o757);
+        assert_eq!(open_to_others(&exe, &account).unwrap(), [tmp.path()]);
+        set(tmp.path(), 0o755);
+
+        // A third user owns both; root is not one.
+        account.uid += 1;
+        let expected = if me(tmp.path()).uid == 0 { 0 } else { 2 };
+        assert_eq!(open_to_others(&exe, &account).unwrap().len(), expected);
+        if expected == 0 {
+            std::os::unix::fs::chown(&exe, Some(account.uid + 1), None).unwrap();
+            assert_eq!(open_to_others(&exe, &account).unwrap(), [exe]);
+        }
     }
 
     #[test]

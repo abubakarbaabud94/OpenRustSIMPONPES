@@ -291,9 +291,36 @@ fn local_time(now: OffsetDateTime, zone: Zone) -> PrimitiveDateTime {
 }
 
 /// The second folder, and the id that its marker must hold.
-struct Second {
+pub struct Second {
     folder: PathBuf,
     id: Option<String>,
+}
+
+impl Second {
+    /// As it is set. There may be another folder now, or none.
+    pub fn path(&self) -> &Path {
+        &self.folder
+    }
+
+    /// The real place of the folder, once its marker has shown that it is ours.
+    pub fn verified(&self) -> anyhow::Result<PathBuf> {
+        let real = self.folder.canonicalize().context(SECOND_NOT_FOUND)?;
+        anyhow::ensure!(
+            self.is_marked(&real),
+            "Folder itu tidak bertanda sebagai folder backup pondok ini. Simpan ulang foldernya \
+             di halaman Backup."
+        );
+        Ok(real)
+    }
+
+    /// The marker tells our folder from another one and from the empty folder
+    /// that is left where a drive was.
+    fn is_marked(&self, folder: &Path) -> bool {
+        fs::read(folder.join(MARKER_FILE))
+            .ok()
+            .zip(self.id.as_ref())
+            .is_some_and(|(held, id)| held.trim_ascii() == id.as_bytes())
+    }
 }
 
 /// `None` if no second folder is set, which a database too old to have settings
@@ -319,14 +346,14 @@ async fn second_folder(pool: &SqlitePool) -> anyhow::Result<Option<Second>> {
 /// The second folder as set in the database of the data folder, if there is one.
 /// For a program that is not the server: the database is only read, whatever its
 /// version.
-pub async fn configured_second_folder(data_dir: &DataDir) -> anyhow::Result<Option<PathBuf>> {
+pub async fn configured_second_folder(data_dir: &DataDir) -> anyhow::Result<Option<Second>> {
     if !data_dir.db_path.exists() {
         return Ok(None);
     }
     let pool = db::open_read_only(data_dir).await?;
     let second = second_folder(&pool).await;
     pool.close().await;
-    Ok(second?.map(|second| second.folder))
+    second
 }
 
 fn unreadable_setting(error: anyhow::Error) -> String {
@@ -690,13 +717,8 @@ fn copy_to_second(
     today: Date,
 ) -> Option<String> {
     let folder = &second.folder;
-    // The marker tells our drive from another one and from the empty folder
-    // that is left where a drive was. Without it nothing is written.
-    let marked = fs::read(folder.join(MARKER_FILE))
-        .ok()
-        .zip(second.id.as_ref())
-        .is_some_and(|(held, id)| held.trim_ascii() == id.as_bytes());
-    if !marked {
+    // Without the marker nothing is written.
+    if !second.is_marked(folder) {
         eprintln!("{SECOND_NOT_FOUND}");
         return Some(SECOND_NOT_FOUND.to_owned());
     }

@@ -60,6 +60,18 @@ pub fn check_program_folder(exe: &Path, temp: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Refuses a program in the data folder. The service may change everything in
+/// there, but the program is also run by the administrator.
+pub fn check_outside_data(exe: &Path, data_dir: &Path) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !exe.starts_with(data_dir),
+        "Program ada di dalam folder data: {}\n\
+         Pindahkan program ke luar folder data, lalu jalankan perintah ini lagi dari sana.",
+        exe.display()
+    );
+    Ok(())
+}
+
 /// Refuses a port that a program listens on.
 pub fn check_port_free(port: u16) -> anyhow::Result<()> {
     match TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)) {
@@ -136,7 +148,7 @@ impl Undo {
             }
         }
         if left.is_empty() {
-            cause.context("Pemasangan dibatalkan. Isi folder data tidak diubah.")
+            cause.context("Pemasangan dibatalkan. Data tidak dihapus.")
         } else {
             cause.context(format!(
                 "Pemasangan gagal dan belum bersih. Jalankan uninstall-service.{left}"

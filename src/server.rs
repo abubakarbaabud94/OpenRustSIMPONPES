@@ -47,6 +47,9 @@ pub struct ServeOptions {
     pub port: Option<u16>,
     /// Open the browser once the server is up.
     pub open_browser: bool,
+    /// Run by a service manager, which starts the program again only after a
+    /// failure: a data folder that is in use is one then.
+    pub as_service: bool,
 }
 
 /// One cycle of the server, as seen by what runs in it.
@@ -83,7 +86,7 @@ impl Lifecycle {
 
 /// Serves until `stop` is cancelled. Runs the cycle again when a restart is
 /// requested. If the program already runs on this data folder, this only opens
-/// the browser there.
+/// the browser there, or fails if it is a service.
 pub async fn run(options: ServeOptions, stop: CancellationToken) -> anyhow::Result<()> {
     run_observed(options, stop, |_| {}).await
 }
@@ -99,7 +102,7 @@ pub async fn run_observed(
     data_dir.ensure()?;
     let _lock = match lock::acquire(&data_dir) {
         Ok(lock) => lock,
-        Err(LockError::Held) => {
+        Err(LockError::Held) if !options.as_service => {
             let config = config::load_or_create(&data_dir)?;
             let port = options.port.unwrap_or(config.port);
             return point_to_running(port, options.open_browser).await;
