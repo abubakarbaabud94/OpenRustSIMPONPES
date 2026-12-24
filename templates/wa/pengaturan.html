@@ -45,8 +45,9 @@
     <input type="text" name="verify_token" value="{{ fields.verify_token }}" autocomplete="off">
   </label>
   <p class="muted">Bila kosong di mode API, dibuat otomatis saat disimpan.</p>
-  <p>URL webhook: <code>&lt;alamat&gt;/wa/webhook</code></p>
+  <p>URL webhook: <code>{% if let Some(url) = webhook_url %}{{ url }}{% else %}&lt;alamat&gt;/wa/webhook{% endif %}</code></p>
   <p class="muted">Butuh alamat tetap dari named tunnel. Lihat panduan.</p>
+  <p><a href="/akses-luar">Atur alamat di halaman Akses dari luar</a></p>
   <label>Versi Graph API
     <input type="text" name="graph_version" value="{{ fields.graph_version }}" autocomplete="off">
   </label>

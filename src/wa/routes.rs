@@ -23,6 +23,7 @@ use crate::auth::CurrentUser;
 use crate::error::AppError;
 use crate::finance::{clock, date_label, require_finance, settings as finance_settings};
 use crate::santri::{self, PAGE_SIZE};
+use crate::tunnel;
 use crate::wali::RELATIONS;
 
 const SETTINGS_PATH: &str = "/wa/pengaturan";
@@ -85,6 +86,8 @@ struct SettingsPage<'a> {
     fields: &'a SettingsForm,
     token_mask: Option<String>,
     secret_mask: Option<String>,
+    /// The full address for Meta, once the public address is saved.
+    webhook_url: Option<String>,
     frequencies: &'a [RekapFrequency],
     messages: Vec<Message<'a>>,
     error: Option<&'a str>,
@@ -117,6 +120,9 @@ async fn page(
         fields,
         token_mask,
         secret_mask,
+        webhook_url: tunnel::public_url(&state.pool)
+            .await?
+            .map(|address| tunnel::webhook_url(&address)),
         frequencies: &RekapFrequency::ALL,
         messages,
         error,

@@ -74,6 +74,7 @@ impl TestApp {
             wa: wa.clone(),
             lifecycle: Lifecycle::default(),
             full_backup: Arc::default(),
+            tunnel: Arc::default(),
         };
         Self {
             router: build_router(state.clone()),

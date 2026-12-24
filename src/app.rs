@@ -3,8 +3,9 @@
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::DefaultBodyLimit;
+use axum::extract::{DefaultBodyLimit, RawQuery, State};
 use axum::middleware;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use sqlx::SqlitePool;
 use tokio::sync::Mutex;
@@ -23,6 +24,7 @@ use crate::santri::routes as santri_routes;
 use crate::server::Lifecycle;
 use crate::setup::code::SetupCode;
 use crate::setup::routes as setup_routes;
+use crate::tunnel::{Probe, routes as tunnel_routes};
 use crate::users::routes as user_routes;
 use crate::wa::routes as wa_routes;
 use crate::wa::transport::Transport;
@@ -42,6 +44,8 @@ pub struct AppState {
     pub full_backup: Arc<Mutex<()>>,
     /// Tells the server cycle that serves this state to stop or restart.
     pub lifecycle: Lifecycle,
+    /// The nonce of the latest check of the tunnel.
+    pub tunnel: Arc<Probe>,
 }
 
 pub fn build_router(state: AppState) -> Router {
@@ -81,6 +85,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(hafalan_routes::router())
         .merge(wa_routes::router())
         .merge(backup_routes::router())
+        .merge(tunnel_routes::router())
         .route("/health", get(health))
         .route("/static/{*path}", get(assets::serve))
         .fallback(not_found)
@@ -94,8 +99,13 @@ pub fn build_router(state: AppState) -> Router {
         .with_state(state)
 }
 
-async fn health() -> &'static str {
-    "ok"
+/// `ok`, which a second start of the program and the service installer look
+/// for; the check of the tunnel gets an answer of its own.
+async fn health(State(state): State<AppState>, RawQuery(query): RawQuery) -> Response {
+    state
+        .tunnel
+        .answer(query.as_deref())
+        .unwrap_or_else(|| "ok".into_response())
 }
 
 async fn not_found() -> AppError {

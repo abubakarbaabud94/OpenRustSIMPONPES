@@ -1,0 +1,62 @@
+{% extends "layout.html" %}
+{% block title %}Akses dari luar - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Akses dari luar</h1>
+<p>Untuk mode API WhatsApp, Meta perlu alamat internet yang mengarah ke PC ini. Tunnel menyediakannya tanpa mengubah pengaturan router.</p>
+{% if let Some(error) = error %}
+<p class="error" role="alert">{{ error }}</p>
+{% endif %}
+{% if saved %}
+<p class="notice" role="status">Alamat disimpan.</p>
+{% endif %}
+{% if let Some(reach) = reach %}
+{% match reach %}
+{% when Reach::WebhookOnly %}
+<p class="notice" role="status">Tersambung. Hanya webhook yang terbuka.</p>
+{% when Reach::WholeProgram %}
+<p class="error" role="alert">Seluruh program bisa dibuka dari internet.</p>
+<p>Siapa pun yang tahu alamatnya bisa membuka halaman masuk. Kalau hanya webhook yang diperlukan, batasi tunnel seperti pada langkah di bawah, lalu lihat panduan.</p>
+{% when Reach::OtherSite %}
+<p class="error" role="alert">Alamat ini menjawab, tetapi bukan sebagai program ini. Pastikan tunnel berjalan dan mengarah ke <code>http://localhost:{{ port }}</code>.</p>
+{% when Reach::Unreachable with (why) %}
+<p class="error" role="alert">{{ why }}</p>
+{% endmatch %}
+{% endif %}
+
+<h2>Alamat publik</h2>
+<form method="post" action="/akses-luar" class="stack">
+  <label>Alamat (kosongkan untuk menghapus)
+    <input type="text" name="address" value="{{ typed }}" inputmode="url" autocomplete="off" placeholder="https://sim.pondok.id">
+  </label>
+  <button type="submit">Simpan</button>
+</form>
+{% if quick_tunnel %}
+<p class="error">Alamat ini berubah setiap kali tunnel dijalankan. Tidak bisa dipakai untuk mode API.</p>
+{% endif %}
+{% if let Some(url) = webhook_url %}
+<p>URL webhook: <code>{{ url }}</code></p>
+<p class="muted">Pemeriksaan membuka alamat ini dari internet dan bisa makan waktu sampai 20 detik.</p>
+<form method="post" action="/akses-luar/periksa" class="stack">
+  <button type="submit">Periksa tunnel</button>
+</form>
+{% endif %}
+
+<h2>Langkah Cloudflare Tunnel</h2>
+<p class="muted">Perlu domain yang diatur di Cloudflare. Ganti sim.pondok.id dengan alamat pondok.</p>
+<ol>
+  <li>Pasang <code>cloudflared</code> di PC server.</li>
+  <li>Jalankan <code>cloudflared tunnel login</code>, lalu <code>cloudflared tunnel create pondok</code>.</li>
+  <li>Jalankan <code>cloudflared tunnel route dns pondok sim.pondok.id</code>.</li>
+  <li>Isi <code>config.yml</code> milik cloudflared agar hanya webhook yang terbuka:
+    <pre>tunnel: pondok
+credentials-file: (file .json dari langkah 2)
+ingress:
+  - hostname: sim.pondok.id
+    path: ^/wa/webhook$
+    service: http://localhost:{{ port }}
+  - service: http_status:404</pre>
+  </li>
+  <li>Jalankan tunnel, pasang sebagai layanan agar hidup sendiri, lalu simpan alamatnya di atas dan tekan "Periksa tunnel".</li>
+</ol>
+<p><a href="https://github.com/abubakarbaabud94/OpenRustSIMPONPES/blob/main/docs/operasional.md">Panduan lengkap</a></p>
+{% endblock %}

@@ -122,3 +122,5 @@ button.choice {
 .chart { display: block; width: 100%; max-width: 36rem; height: auto; font-size: 11px; text-anchor: middle; }
 .chart rect { fill: #14633a; }
 .items .stack + .stack, .items details + .stack { margin-top: 0.75rem; }
+/* Lines to copy keep their shape and scroll on a narrow screen. */
+pre { overflow-x: auto; }

@@ -153,7 +153,7 @@ fn unreachable(error: reqwest::Error) -> SendError {
 /// The certificates to trust: Mozilla's list, built into the program, so that
 /// an old Windows or a bare Linux works; and those of the operating system, so
 /// that an antivirus or office proxy that inspects HTTPS works too.
-fn tls_config() -> rustls::ClientConfig {
+pub(crate) fn tls_config() -> rustls::ClientConfig {
     let mut roots = rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };

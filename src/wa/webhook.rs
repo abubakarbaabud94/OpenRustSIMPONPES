@@ -5,7 +5,7 @@
 //! phone number or a secret.
 
 use axum::body::Bytes;
-use axum::extract::{Query, State};
+use axum::extract::{Query, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use hmac::{Hmac, KeyInit, Mac};
@@ -571,7 +571,7 @@ pub struct Handshake {
 }
 
 /// Compares in a time that does not depend on where the two differ.
-fn same_token(given: &str, stored: &str) -> bool {
+pub(crate) fn same_token(given: &str, stored: &str) -> bool {
     Sha256::digest(given)
         .iter()
         .zip(Sha256::digest(stored).iter())
@@ -579,11 +579,16 @@ fn same_token(given: &str, stored: &str) -> bool {
         == 0
 }
 
-/// `GET /wa/webhook`.
+/// `GET /wa/webhook`: Meta's handshake, or the program's own check of the
+/// tunnel, which is answered in both modes.
 pub(super) async fn verify(
     State(state): State<AppState>,
+    RawQuery(raw): RawQuery,
     Query(query): Query<Handshake>,
 ) -> Result<Response, AppError> {
+    if let Some(answer) = state.tunnel.answer(raw.as_deref()) {
+        return Ok(answer);
+    }
     if settings::mode(&state.pool).await? != Mode::Api {
         return Err(AppError::NotFound);
     }
