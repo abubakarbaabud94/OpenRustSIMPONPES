@@ -4,6 +4,9 @@
 <h1>Pengaturan WhatsApp</h1>
 <p><a href="/wa/kirim">Kirim pesan</a> · <a href="/wa/antrean">Semua pesan</a> · <a href="/wa/masuk">Kotak masuk ({{ inbox }})</a> · <a href="/wa/pendaftaran">Pendaftaran</a></p>
 {% include "wa/berhenti.html" %}
+{% if let Some(notice) = notice %}
+<p class="notice" role="status">{{ notice }}</p>
+{% endif %}
 {% if let Some(error) = error %}
 <p class="error" role="alert">{{ error }}</p>
 {% endif %}
@@ -83,4 +86,27 @@
   {% endfor %}
   <button type="submit">Simpan</button>
 </form>
+
+{% if let Some(meta) = &meta %}
+<h2>Hubungkan ke Meta</h2>
+<p class="muted">Kedua tombol ini memakai pengaturan yang sudah disimpan. Kalau baru mengubah isian di atas, tekan Simpan dulu. Tidak ada pesan yang dikirim ke siapa pun.</p>
+<form method="post" action="/wa/pengaturan/daftarkan-nomor" class="stack">
+  <input type="hidden" name="tiket" value="{{ meta.register }}">
+  <label>PIN verifikasi dua langkah (6 angka)
+    <input type="text" name="pin" inputmode="numeric" autocomplete="off" pattern="[0-9]{6}" maxlength="6" required>
+  </label>
+  <p class="muted">Kalau nomor ini pernah memakai verifikasi dua langkah, isi PIN lama. Kalau belum, buat PIN baru dan catat.</p>
+  <p class="muted">Meta membatasi 10 percobaan dalam 72 jam.</p>
+  <button type="submit">Daftarkan nomor</button>
+</form>
+{% if let Some(subscribe) = &meta.subscribe %}
+<form method="post" action="/wa/pengaturan/sambungkan-webhook" class="stack">
+  <input type="hidden" name="tiket" value="{{ subscribe }}">
+  <p class="muted">Agar pesan dari wali sampai ke program, sambungkan aplikasi Meta ke akun WhatsApp (WABA ID), cukup sekali.</p>
+  <button type="submit">Sambungkan webhook</button>
+</form>
+{% else %}
+<p class="muted">Isi WABA ID dan simpan untuk menampilkan tombol Sambungkan webhook.</p>
+{% endif %}
+{% endif %}
 {% endblock %}

@@ -398,6 +398,14 @@ impl Transport for SlowTransport {
             Ok(include_bytes!("fixtures/bukti.jpg").to_vec())
         })
     }
+
+    fn register<'a>(&'a self, _pin: &'a str) -> TransportFuture<'a, ()> {
+        Box::pin(async { unimplemented!("not used by the worker") })
+    }
+
+    fn subscribe<'a>(&'a self) -> TransportFuture<'a, ()> {
+        Box::pin(async { unimplemented!("not used by the worker") })
+    }
 }
 
 async fn api_mode(app: &TestApp) {

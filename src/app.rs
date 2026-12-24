@@ -27,6 +27,7 @@ use crate::setup::routes as setup_routes;
 use crate::tunnel::{Probe, routes as tunnel_routes};
 use crate::users::routes as user_routes;
 use crate::wa::routes as wa_routes;
+use crate::wa::routes::MetaClicks;
 use crate::wa::transport::Transport;
 use crate::wali::routes as wali_routes;
 
@@ -46,6 +47,8 @@ pub struct AppState {
     pub lifecycle: Lifecycle,
     /// The nonce of the latest check of the tunnel.
     pub tunnel: Arc<Probe>,
+    /// The latest clicks that asked Meta to register or subscribe.
+    pub meta_clicks: Arc<MetaClicks>,
 }
 
 pub fn build_router(state: AppState) -> Router {

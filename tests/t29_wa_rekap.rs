@@ -606,6 +606,14 @@ impl Transport for RecapWhileSending {
     fn download_media<'a>(&'a self, _: &'a str) -> TransportFuture<'a, Vec<u8>> {
         unimplemented!()
     }
+
+    fn register<'a>(&'a self, _pin: &'a str) -> TransportFuture<'a, ()> {
+        Box::pin(async { unimplemented!("not used by the worker") })
+    }
+
+    fn subscribe<'a>(&'a self) -> TransportFuture<'a, ()> {
+        Box::pin(async { unimplemented!("not used by the worker") })
+    }
 }
 
 #[tokio::test]

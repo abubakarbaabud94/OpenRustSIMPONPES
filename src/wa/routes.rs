@@ -1,14 +1,19 @@
 //! The pages under `/wa`, for admins, except that the treasurer may send the
 //! messages about money by hand; and the webhook, which is for Meta.
 
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+
 use askama::Template;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Form, Router};
 use serde::Deserialize;
+use serde_json::json;
 use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
+use tokio::sync::watch;
 
 use super::inbox::{self, InboxError};
 use super::notify::{self, Reminder};
@@ -17,8 +22,10 @@ use super::registration::{self, ApproveChoice, PendingRow, RegError};
 use super::require_wa_admin;
 use super::settings::{self, Mode, RekapFrequency, SettingsError, SettingsForm};
 use super::template::Kind;
+use super::transport::SendError;
 use super::webhook;
 use crate::app::AppState;
+use crate::audit;
 use crate::auth::CurrentUser;
 use crate::error::AppError;
 use crate::finance::{clock, date_label, require_finance, settings as finance_settings};
@@ -27,6 +34,12 @@ use crate::tunnel;
 use crate::wali::RELATIONS;
 
 const SETTINGS_PATH: &str = "/wa/pengaturan";
+const REGISTER_PATH: &str = "/wa/pengaturan/daftarkan-nomor";
+const SUBSCRIBE_PATH: &str = "/wa/pengaturan/sambungkan-webhook";
+/// The most characters of Meta's words about an error that are shown.
+const MAX_TITLE_CHARS: usize = 200;
+/// How many clicks on those two buttons are remembered.
+const KEPT_CLICKS: usize = 64;
 const SEND_PATH: &str = "/wa/kirim";
 const INBOX_PATH: &str = "/wa/masuk";
 const REGISTRATIONS_PATH: &str = "/wa/pendaftaran";
@@ -38,6 +51,8 @@ const DOWNLOAD_TIME: Duration = Duration::minutes(5);
 pub fn router() -> Router<AppState> {
     Router::new()
         .route(SETTINGS_PATH, get(settings_page).post(save_settings))
+        .route(REGISTER_PATH, post(register_number))
+        .route(SUBSCRIBE_PATH, post(subscribe_webhook))
         .route(SEND_PATH, get(send_page))
         .route("/wa/kirim/ulang-semua", post(try_all_again))
         .route("/wa/kirim/{id}/sudah", post(mark_sent))
@@ -100,6 +115,35 @@ struct SettingsPage<'a> {
     account_error: Option<String>,
     /// How many incoming messages are open.
     inbox: u64,
+    /// What Meta was just asked to do, and did.
+    notice: Option<&'a str>,
+    /// The buttons that ask Meta, when the saved settings allow them.
+    meta: Option<MetaForms>,
+}
+
+/// The forms of the two buttons.
+struct MetaForms {
+    register: String,
+    /// Only with a WABA ID.
+    subscribe: Option<String>,
+}
+
+/// A new ticket, which tells one click from the next.
+fn ticket() -> String {
+    format!("{:032x}", rand::random::<u128>())
+}
+
+/// The buttons for the saved settings: API mode with all it needs.
+async fn meta_forms(state: &AppState) -> Result<Option<MetaForms>, AppError> {
+    if settings::mode(&state.pool).await? != Mode::Api {
+        return Ok(None);
+    }
+    Ok(settings::api_config(&state.pool)
+        .await?
+        .map(|config| MetaForms {
+            register: ticket(),
+            subscribe: (!config.waba_id.is_empty()).then(ticket),
+        }))
 }
 
 async fn page(
@@ -107,6 +151,7 @@ async fn page(
     user: &CurrentUser,
     fields: &SettingsForm,
     error: Option<&str>,
+    notice: Option<&str>,
 ) -> Result<Response, AppError> {
     let (token_mask, secret_mask) = settings::secret_masks(&state.pool).await?;
     let messages = Kind::ALL
@@ -135,19 +180,33 @@ async fn page(
         held: settings::held_messages(&state.pool).await?,
         account_error: settings::account_error(&state.pool).await?,
         inbox: inbox::open_count(&state.pool).await?,
+        notice,
+        meta: meta_forms(state).await?,
     }
     .render()
     .map_err(anyhow::Error::from)?;
     Ok(Html(html).into_response())
 }
 
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Confirmed {
+    /// What Meta just confirmed.
+    hasil: String,
+}
+
 async fn settings_page(
     State(state): State<AppState>,
     user: CurrentUser,
+    Query(query): Query<Confirmed>,
 ) -> Result<Response, AppError> {
     require_wa_admin(&user)?;
     let fields = settings::current(&state.pool).await?;
-    page(&state, &user, &fields, None).await
+    let notice = [MetaAction::REGISTER, MetaAction::SUBSCRIBE]
+        .into_iter()
+        .find(|(done, _)| *done == query.hasil)
+        .map(|(_, notice)| notice);
+    page(&state, &user, &fields, None, notice).await
 }
 
 async fn save_settings(
@@ -161,7 +220,233 @@ async fn save_settings(
         Err(SettingsError::Internal(error)) => return Err(error.into()),
         Err(error) => error.message(),
     };
-    page(&state, &user, &fields, error).await
+    page(&state, &user, &fields, error, None).await
+}
+
+/// What a button asks of Meta. No `Debug`: it holds the PIN.
+enum MetaAction {
+    Register(String),
+    Subscribe,
+}
+
+impl MetaAction {
+    /// The `hasil` of the address after success, and what the page then says.
+    const REGISTER: (&str, &str) = ("nomor", "Nomor sudah didaftarkan ke Meta.");
+    const SUBSCRIBE: (&str, &str) = (
+        "webhook",
+        "Aplikasi sudah disambungkan ke akun WhatsApp. Alamat webhook dan Verify token tetap \
+         diisi di situs Meta.",
+    );
+}
+
+/// `Err` holds what the page says.
+type Outcome = Result<(), String>;
+
+/// The latest clicks on the buttons that ask Meta, with their outcomes. A
+/// second request with the same ticket, from a double click or a reload, waits
+/// for the first one's outcome: Meta is not asked again.
+#[derive(Default)]
+pub struct MetaClicks {
+    kept: Mutex<VecDeque<(String, watch::Receiver<Option<Outcome>>)>>,
+}
+
+impl MetaClicks {
+    /// The outcome of the click with `ticket`; `ask` runs only for the first
+    /// request that has it, and runs to its end also when that one is given up.
+    fn once(
+        &self,
+        ticket: &str,
+        ask: impl Future<Output = Outcome> + Send + 'static,
+    ) -> watch::Receiver<Option<Outcome>> {
+        let mut kept = self.kept.lock().expect("no panic while locked");
+        if let Some((_, outcome)) = kept.iter().find(|(known, _)| known == ticket) {
+            return outcome.clone();
+        }
+        let (sender, outcome) = watch::channel(None);
+        if kept.len() >= KEPT_CLICKS {
+            kept.pop_front();
+        }
+        kept.push_back((ticket.to_owned(), outcome.clone()));
+        tokio::spawn(async move {
+            // Nobody may be left to hear it.
+            let _ = sender.send(Some(ask.await));
+        });
+        outcome
+    }
+}
+
+/// Meta's code in an error text, where it stands as `(#190)`.
+fn meta_code(text: &str) -> Option<i64> {
+    text.split_once("(#")?.1.split_once(')')?.0.parse().ok()
+}
+
+/// What the page says about a failure, and Meta's code if Meta refused; `None`
+/// if whether it was done is not known.
+fn explain(action: &MetaAction, error: &SendError) -> (String, Option<Option<i64>>) {
+    let (SendError::Retry(text) | SendError::Fatal(text) | SendError::Account(text)) = error;
+    let code = meta_code(text);
+    let mut title: String = text.chars().take(MAX_TITLE_CHARS).collect();
+    if title.len() < text.len() {
+        title.push('…');
+    }
+    let register = matches!(action, MetaAction::Register(_));
+    let known = match code {
+        Some(133005) => Some(
+            "PIN salah. Nomor ini sudah punya verifikasi dua langkah dengan PIN lain. Isi PIN \
+             lama, jangan menebak: tiap percobaan dihitung.",
+        ),
+        Some(133016) => Some(
+            "Batas Meta tercapai: 10 percobaan dalam 72 jam sudah habis untuk nomor ini. \
+             Tunggu 72 jam sebelum mencoba lagi.",
+        ),
+        Some(133008) => Some(
+            "Terlalu banyak PIN salah untuk nomor ini. Tunggu selama yang disebut Meta sebelum \
+             mencoba lagi.",
+        ),
+        Some(133009) => Some("PIN dicoba terlalu cepat. Tunggu dulu sebelum mencoba lagi."),
+        Some(133006) => Some(
+            "Nomor belum diverifikasi. Verifikasi dulu di situs Meta (SMS atau telepon), lalu \
+             coba lagi.",
+        ),
+        Some(133015) => Some(
+            "Nomor ini baru saja dihapus dan penghapusannya belum selesai. Tunggu 5 menit, lalu \
+             coba lagi.",
+        ),
+        Some(190) => Some(
+            "Token akses sudah kedaluwarsa atau tidak sah. Buat token baru di Meta, simpan di \
+             halaman ini, lalu coba lagi.",
+        ),
+        Some(10 | 200..=299) => Some(
+            "Token tidak punya izin untuk ini. Periksa izin whatsapp_business_management dan \
+             whatsapp_business_messaging pada token.",
+        ),
+        Some(100) if register => {
+            Some("Meta menolak isian permintaan. Periksa Phone Number ID di pengaturan.")
+        }
+        Some(100) => Some("Meta menolak isian permintaan. Periksa WABA ID di pengaturan."),
+        Some(4 | 80007 | 130429) => {
+            Some("Meta sedang membatasi permintaan. Tunggu beberapa saat sebelum mencoba lagi.")
+        }
+        // No answer, trouble at Meta, or an answer that does not say.
+        _ if matches!(error, SendError::Retry(_)) => None,
+        _ => Some("Meta menolak permintaan."),
+    };
+    match known {
+        Some(said) => (format!("{said} Jawaban Meta: {title}"), Some(code)),
+        None => {
+            let check = if register {
+                "Jangan langsung mencoba lagi: periksa dulu status nomor di WhatsApp Manager. \
+                 Tiap percobaan dihitung dalam batas 10 kali per 72 jam."
+            } else {
+                "Periksa dulu: kirim pesan dari HP ke nomor pondok, lalu lihat Kotak masuk."
+            };
+            (format!("Hasil tidak diketahui: {title}. {check}"), None)
+        }
+    }
+}
+
+/// Asks Meta and records the outcome, without the PIN and without Meta's words.
+async fn ask_meta(state: AppState, actor: i64, action: MetaAction) -> Outcome {
+    let (name, result) = match &action {
+        MetaAction::Register(pin) => ("register", state.wa.register(pin).await),
+        MetaAction::Subscribe => ("subscribe", state.wa.subscribe().await),
+    };
+    let (outcome, detail) = match result {
+        Ok(()) => (Ok(()), json!({ "hasil": "berhasil" })),
+        Err(error) => {
+            let (said, refused) = explain(&action, &error);
+            let detail = match refused {
+                Some(code) => json!({ "hasil": "ditolak", "kode": code }),
+                None => json!({ "hasil": "tidak_diketahui" }),
+            };
+            (Err(said), detail)
+        }
+    };
+    // Meta has been asked: a log that cannot be written must not hide that.
+    if let Err(error) = audit::log(&state.pool, Some(actor), name, "wa_meta", None, detail).await {
+        eprintln!("failed to record the request to Meta: {error:#}");
+    }
+    outcome
+}
+
+/// The settings page with `error`.
+async fn refused(state: &AppState, user: &CurrentUser, error: &str) -> Result<Response, AppError> {
+    let fields = settings::current(&state.pool).await?;
+    page(state, user, &fields, Some(error), None).await
+}
+
+/// Runs a click on one of the two buttons: redirects after success, so that a
+/// reload asks for nothing.
+async fn click(
+    state: AppState,
+    user: CurrentUser,
+    ticket: &str,
+    action: MetaAction,
+) -> Result<Response, AppError> {
+    let (done, _) = match action {
+        MetaAction::Register(_) => MetaAction::REGISTER,
+        MetaAction::Subscribe => MetaAction::SUBSCRIBE,
+    };
+    if ticket.len() != 32 {
+        let error = "Belum dikirim ke Meta. Muat ulang halaman ini, lalu tekan tombolnya lagi.";
+        return refused(&state, &user, error).await;
+    }
+    let clicks = Arc::clone(&state.meta_clicks);
+    let mut outcome = clicks.once(ticket, ask_meta(state.clone(), user.id, action));
+    let outcome = outcome
+        .wait_for(Option::is_some)
+        .await
+        .map_err(anyhow::Error::from)?
+        .clone();
+    match outcome {
+        Some(Err(error)) => refused(&state, &user, &error).await,
+        _ => Ok(Redirect::to(&format!("{SETTINGS_PATH}?hasil={done}")).into_response()),
+    }
+}
+
+/// No `Debug`: it holds the PIN.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Click {
+    tiket: String,
+    pin: String,
+}
+
+const NOT_AVAILABLE: &str = "Belum dikirim ke Meta. Tombol ini hanya untuk mode API yang sudah \
+     disimpan, lengkap dengan token dan ID.";
+
+async fn register_number(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Form(form): Form<Click>,
+) -> Result<Response, AppError> {
+    require_wa_admin(&user)?;
+    if meta_forms(&state).await?.is_none() {
+        return refused(&state, &user, NOT_AVAILABLE).await;
+    }
+    let pin = form.pin.trim();
+    if pin.len() != 6 || !pin.bytes().all(|b| b.is_ascii_digit()) {
+        let error = "Belum dikirim ke Meta. PIN harus tepat 6 angka.";
+        return refused(&state, &user, error).await;
+    }
+    let action = MetaAction::Register(pin.to_owned());
+    click(state, user, &form.tiket, action).await
+}
+
+async fn subscribe_webhook(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Form(form): Form<Click>,
+) -> Result<Response, AppError> {
+    require_wa_admin(&user)?;
+    if meta_forms(&state)
+        .await?
+        .and_then(|forms| forms.subscribe)
+        .is_none()
+    {
+        return refused(&state, &user, NOT_AVAILABLE).await;
+    }
+    click(state, user, &form.tiket, MetaAction::Subscribe).await
 }
 
 /// A queued message as the lists show it.

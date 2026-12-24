@@ -1,7 +1,7 @@
 //! How a message leaves: the WhatsApp Cloud API, or a stand-in for tests.
 //!
-//! The token goes into the `Authorization` header and nowhere else; no error
-//! text holds it.
+//! The token goes into the `Authorization` header and nowhere else, the
+//! two-step PIN into the body of its one request; no error text holds either.
 
 use std::collections::VecDeque;
 use std::future::Future;
@@ -9,7 +9,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use reqwest::{Client, Response, StatusCode, Url};
+use reqwest::{Client, RequestBuilder, Response, StatusCode, Url};
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
 
@@ -76,6 +76,14 @@ pub trait Transport: Send + Sync {
 
     /// The content of a file someone sent to the pondok.
     fn download_media<'a>(&'a self, media_id: &'a str) -> TransportFuture<'a, Vec<u8>>;
+
+    /// Registers the pondok's number for the Cloud API, with its two-step
+    /// verification PIN. Meta counts every attempt.
+    fn register<'a>(&'a self, pin: &'a str) -> TransportFuture<'a, ()>;
+
+    /// Subscribes the app to the WhatsApp Business account, so that Meta calls
+    /// the webhook for it.
+    fn subscribe<'a>(&'a self) -> TransportFuture<'a, ()>;
 }
 
 /// The body of a request to send `message`.
@@ -109,20 +117,30 @@ fn messages_url(base: &str, config: &ApiConfig) -> String {
     )
 }
 
+/// `text` without any of the `secrets`.
+fn redact(text: &str, secrets: &[&str]) -> String {
+    secrets
+        .iter()
+        .filter(|secret| !secret.is_empty())
+        .fold(text.to_owned(), |text, secret| text.replace(secret, "••••"))
+}
+
 /// What an unsuccessful answer from Meta means.
-fn error_from(status: StatusCode, body: &str, token: &str) -> SendError {
+fn error_from(status: StatusCode, body: &str, secrets: &[&str]) -> SendError {
     let json: Value = serde_json::from_str(body).unwrap_or_default();
     let code = json["error"]["code"].as_i64();
-    let mut text = match (json["error"]["message"].as_str(), code) {
+    // Redacted before the code is put in front, so that a PIN that is also a
+    // code cannot hide it.
+    let message = json["error"]["message"]
+        .as_str()
+        .map(|message| redact(message, secrets));
+    let mut text = match (message, code) {
         (Some(message), Some(code)) if !message.contains(&format!("(#{code})")) => {
             format!("(#{code}) {message}")
         }
-        (Some(message), _) => message.to_owned(),
+        (Some(message), _) => message,
         (None, _) => format!("HTTP {} dari Meta", status.as_u16()),
     };
-    if !token.is_empty() {
-        text = text.replace(token, "••••");
-    }
     if let Some((end, _)) = text.char_indices().nth(MAX_ERROR_CHARS) {
         text.truncate(end);
     }
@@ -233,7 +251,7 @@ impl GraphTransport {
             .send()
             .await
             .map_err(unreachable)?;
-        let response = successful(response, &config.token).await?;
+        let response = successful(response, &[&config.token]).await?;
         // Meta has the message now: sending again could deliver it twice.
         let Ok(body) = response.text().await else {
             return Ok(String::new());
@@ -247,6 +265,31 @@ impl GraphTransport {
             .ok_or_else(|| SendError::Fatal("Jawaban Meta tidak berisi ID pesan".to_owned()))
     }
 
+    async fn register_number(&self, pin: &str) -> Result<(), SendError> {
+        let config = self.config().await?;
+        let url = format!(
+            "{}/{}/{}/register",
+            self.base, config.graph_version, config.phone_number_id
+        );
+        let request = self
+            .client
+            .post(url)
+            .json(&json!({ "messaging_product": "whatsapp", "pin": pin }));
+        confirmed(request, &[&config.token, pin]).await
+    }
+
+    async fn subscribe_app(&self) -> Result<(), SendError> {
+        let config = self.config().await?;
+        if config.waba_id.is_empty() {
+            return Err(SendError::Retry(INCOMPLETE.to_owned()));
+        }
+        let url = format!(
+            "{}/{}/{}/subscribed_apps",
+            self.base, config.graph_version, config.waba_id
+        );
+        confirmed(self.client.post(url), &[&config.token]).await
+    }
+
     async fn get(&self, url: &str, token: &str) -> Result<Response, SendError> {
         let response = self
             .client
@@ -255,7 +298,7 @@ impl GraphTransport {
             .send()
             .await
             .map_err(unreachable)?;
-        successful(response, token).await
+        successful(response, &[token]).await
     }
 
     async fn fetch_media(&self, media_id: &str) -> Result<Vec<u8>, SendError> {
@@ -296,15 +339,52 @@ impl GraphTransport {
     }
 }
 
+/// Sends a request that Meta answers with `{"success": true}`; the first of the
+/// `secrets` is the token. Any other answer is no proof either way, so it is a
+/// `Retry` without a code. For a wrong PIN the text also says, in Meta's words,
+/// how long to wait.
+async fn confirmed(request: RequestBuilder, secrets: &[&str]) -> Result<(), SendError> {
+    let response = request
+        .bearer_auth(secrets[0])
+        .send()
+        .await
+        .map_err(unreachable)?;
+    let status = response.status();
+    let body = response.text().await.unwrap_or_default();
+    let json: Value = serde_json::from_str(&body).unwrap_or_default();
+    if status.is_success() {
+        return match json["success"].as_bool() {
+            Some(true) => Ok(()),
+            _ => Err(SendError::Retry(
+                "Jawaban Meta tidak menyatakan berhasil".to_owned(),
+            )),
+        };
+    }
+    let mut error = error_from(status, &body, secrets);
+    let guessed = matches!(json["error"]["code"].as_i64(), Some(133008 | 133009));
+    if let (true, Some(details), SendError::Fatal(text) | SendError::Retry(text)) = (
+        guessed,
+        json["error"]["error_data"]["details"].as_str(),
+        &mut error,
+    ) {
+        let details: String = redact(details, secrets)
+            .chars()
+            .take(MAX_ERROR_CHARS)
+            .collect();
+        text.push_str(&format!(". Keterangan: {details}"));
+    }
+    Err(error)
+}
+
 /// The response, or what its status means.
-async fn successful(response: Response, token: &str) -> Result<Response, SendError> {
+async fn successful(response: Response, secrets: &[&str]) -> Result<Response, SendError> {
     let status = response.status();
     if status.is_success() {
         return Ok(response);
     }
     // The status says enough if the body does not arrive.
     let body = response.text().await.unwrap_or_default();
-    Err(error_from(status, &body, token))
+    Err(error_from(status, &body, secrets))
 }
 
 impl Transport for GraphTransport {
@@ -314,6 +394,14 @@ impl Transport for GraphTransport {
 
     fn download_media<'a>(&'a self, media_id: &'a str) -> TransportFuture<'a, Vec<u8>> {
         Box::pin(self.fetch_media(media_id))
+    }
+
+    fn register<'a>(&'a self, pin: &'a str) -> TransportFuture<'a, ()> {
+        Box::pin(self.register_number(pin))
+    }
+
+    fn subscribe<'a>(&'a self) -> TransportFuture<'a, ()> {
+        Box::pin(self.subscribe_app())
     }
 }
 
@@ -340,7 +428,8 @@ impl FakeTransport {
         self.recorded().sent.clone()
     }
 
-    /// Makes the next `n` sends fail with `error`.
+    /// Makes the next `n` sends, registrations or subscriptions fail with
+    /// `error`.
     pub fn fail_next(&self, n: usize, error: SendError) {
         self.recorded()
             .failures
@@ -372,5 +461,13 @@ impl Transport for FakeTransport {
                 .clone()
                 .ok_or_else(|| SendError::Fatal("Tidak ada berkas".to_owned()))
         })
+    }
+
+    fn register<'a>(&'a self, _pin: &'a str) -> TransportFuture<'a, ()> {
+        Box::pin(async move { self.recorded().failures.pop_front().map_or(Ok(()), Err) })
+    }
+
+    fn subscribe<'a>(&'a self) -> TransportFuture<'a, ()> {
+        Box::pin(async move { self.recorded().failures.pop_front().map_or(Ok(()), Err) })
     }
 }

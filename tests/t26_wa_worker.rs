@@ -444,6 +444,14 @@ impl Transport for Script {
     fn download_media<'a>(&'a self, _: &'a str) -> TransportFuture<'a, Vec<u8>> {
         Box::pin(async { Err(SendError::Fatal("tidak dipakai".to_owned())) })
     }
+
+    fn register<'a>(&'a self, _pin: &'a str) -> TransportFuture<'a, ()> {
+        Box::pin(async { unimplemented!("not used by the worker") })
+    }
+
+    fn subscribe<'a>(&'a self) -> TransportFuture<'a, ()> {
+        Box::pin(async { unimplemented!("not used by the worker") })
+    }
 }
 
 #[tokio::test]
@@ -615,6 +623,14 @@ impl Transport for MarkedMeanwhile {
 
     fn download_media<'a>(&'a self, _: &'a str) -> TransportFuture<'a, Vec<u8>> {
         Box::pin(async { Err(SendError::Fatal("tidak dipakai".to_owned())) })
+    }
+
+    fn register<'a>(&'a self, _pin: &'a str) -> TransportFuture<'a, ()> {
+        Box::pin(async { unimplemented!("not used by the worker") })
+    }
+
+    fn subscribe<'a>(&'a self) -> TransportFuture<'a, ()> {
+        Box::pin(async { unimplemented!("not used by the worker") })
     }
 }
 
@@ -1282,6 +1298,14 @@ impl Transport for ReplyMeanwhile<'_> {
     fn download_media<'a>(&'a self, _: &'a str) -> TransportFuture<'a, Vec<u8>> {
         Box::pin(async { Err(SendError::Fatal("tidak dipakai".to_owned())) })
     }
+
+    fn register<'a>(&'a self, _pin: &'a str) -> TransportFuture<'a, ()> {
+        Box::pin(async { unimplemented!("not used by the worker") })
+    }
+
+    fn subscribe<'a>(&'a self) -> TransportFuture<'a, ()> {
+        Box::pin(async { unimplemented!("not used by the worker") })
+    }
 }
 
 #[tokio::test]
@@ -1316,6 +1340,14 @@ impl Transport for Hangs {
 
     fn download_media<'a>(&'a self, _: &'a str) -> TransportFuture<'a, Vec<u8>> {
         Box::pin(std::future::pending())
+    }
+
+    fn register<'a>(&'a self, _pin: &'a str) -> TransportFuture<'a, ()> {
+        Box::pin(async { unimplemented!("not used by the worker") })
+    }
+
+    fn subscribe<'a>(&'a self) -> TransportFuture<'a, ()> {
+        Box::pin(async { unimplemented!("not used by the worker") })
     }
 }
 

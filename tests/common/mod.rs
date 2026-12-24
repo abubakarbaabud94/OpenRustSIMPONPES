@@ -17,7 +17,7 @@ use openrustsimponpes::config::{self, DataDir};
 use openrustsimponpes::db;
 use openrustsimponpes::server::Lifecycle;
 use openrustsimponpes::setup::code::SetupCode;
-use openrustsimponpes::wa::transport::FakeTransport;
+use openrustsimponpes::wa::transport::{FakeTransport, Transport};
 use tempfile::TempDir;
 use time::OffsetDateTime;
 use tower::ServiceExt;
@@ -75,6 +75,7 @@ impl TestApp {
             lifecycle: Lifecycle::default(),
             full_backup: Arc::default(),
             tunnel: Arc::default(),
+            meta_clicks: Arc::default(),
         };
         Self {
             router: build_router(state.clone()),
@@ -98,6 +99,12 @@ impl TestApp {
         self.state.lifecycle = Lifecycle::default();
         self.router = build_router(self.state.clone());
         applied
+    }
+
+    /// Puts another transport in the place of the fake one.
+    pub fn use_transport(&mut self, wa: Arc<dyn Transport>) {
+        self.state.wa = wa;
+        self.router = build_router(self.state.clone());
     }
 
     pub async fn get(&self, path: &str) -> TestResponse {

@@ -625,6 +625,31 @@ try {
   assert.ok(!settingsHtml.includes(TOKEN) && !settingsHtml.includes(APP_SECRET), 'a secret is shown');
   assert.match(await page.getByLabel('Verify token').inputValue(), /^[0-9a-f]{32}$/);
   await capture('wa-pengaturan-api');
+
+  // The number is registered and the webhook subscribed, once each.
+  const PIN = '482913';
+  await page.getByLabel('PIN verifikasi dua langkah (6 angka)').fill(PIN);
+  await Promise.all([page.waitForNavigation(), button('Daftarkan nomor').click()]);
+  await expectText('Nomor sudah didaftarkan ke Meta.');
+  assert.ok(!(await page.content()).includes(PIN), 'the PIN is shown');
+  assert.equal(await page.getByLabel('PIN verifikasi dua langkah (6 angka)').inputValue(), '');
+  await capture('wa-pengaturan-nomor-terdaftar');
+  await Promise.all([page.waitForNavigation(), button('Sambungkan webhook').click()]);
+  await expectText('Aplikasi sudah disambungkan ke akun WhatsApp.');
+  await capture('wa-pengaturan-webhook-tersambung');
+  await page.reload();
+  const { registered, subscribed } = await stubLog();
+  assert.deepEqual(registered, [
+    {
+      path: `/v26.0/${PHONE_ID}/register`,
+      authorization: `Bearer ${TOKEN}`,
+      body: { messaging_product: 'whatsapp', pin: PIN },
+    },
+  ]);
+  assert.deepEqual(subscribed, [
+    { path: '/v26.0/999888777666555/subscribed_apps', authorization: `Bearer ${TOKEN}`, body: '' },
+  ]);
+
   await page.getByLabel('Manual', { exact: true }).check();
   await save();
   assert.ok(await page.getByLabel('Manual', { exact: true }).isChecked());

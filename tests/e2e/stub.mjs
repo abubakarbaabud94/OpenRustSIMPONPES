@@ -2,14 +2,15 @@
 //
 // The server under test gets this address both as the Graph API
 // (OPENRUSTSIMPONPES_GRAPH_URL) and as its HTTP(S) proxy. Message sends are
-// answered with an id and recorded; a request for any other host arrives here
-// as a proxy request, is recorded in `outside` and refused.
+// answered with an id and recorded, as are the registration of a number and the
+// subscription to an account; a request for any other host arrives here as a
+// proxy request, is recorded in `outside` and refused.
 //
 // Prints its port, then serves until stopped. GET /_log returns the records.
 
 import { createServer } from 'node:http';
 
-const log = { sent: [], outside: [], unknown: [] };
+const log = { sent: [], registered: [], subscribed: [], outside: [], unknown: [] };
 
 const server = createServer((request, response) => {
   let body = '';
@@ -33,6 +34,20 @@ const server = createServer((request, response) => {
         message: JSON.parse(body),
       });
       answer(200, { messages: [{ id: `wamid.stub-${log.sent.length}` }] });
+    } else if (request.method === 'POST' && /^\/v\d+\.\d+\/\d+\/register$/.test(request.url)) {
+      log.registered.push({
+        path: request.url,
+        authorization: request.headers.authorization,
+        body: JSON.parse(body),
+      });
+      answer(200, { success: true });
+    } else if (request.method === 'POST' && /^\/v\d+\.\d+\/\d+\/subscribed_apps$/.test(request.url)) {
+      log.subscribed.push({
+        path: request.url,
+        authorization: request.headers.authorization,
+        body,
+      });
+      answer(200, { success: true });
     } else {
       log.unknown.push(`${request.method} ${request.url}`);
       answer(404, {});
