@@ -413,6 +413,21 @@ async fn a_click_sends_once() {
     assert_eq!(meta.requests(), 3);
 }
 
+/// Meta counts the attempt, so its outcome must be recorded.
+#[tokio::test]
+async fn a_stop_waits_for_a_click() {
+    let (app, meta) = setup().await;
+    meta.answer.lock().unwrap().2 = Duration::from_millis(500);
+    let ticket = ticket(&app, REGISTER).await;
+    let form = [("tiket", ticket.as_str()), ("pin", PIN)];
+    let gave_up =
+        tokio::time::timeout(Duration::from_millis(100), app.post_form(REGISTER, &form)).await;
+    assert!(gave_up.is_err());
+    app.state.lifecycle.finish_tasks().await;
+    assert_eq!(meta.requests(), 1);
+    assert_eq!(audited(&app).await.len(), 1);
+}
+
 const OTHER_PIN: &str = "Formulir ini sudah dipakai untuk PIN lain. Isi PIN di bawah, lalu tekan \
                          tombolnya lagi.";
 const STALE: &str = "Halaman ini sudah lama. Belum dikirim ke Meta. Ulangi dari formulir di bawah.";

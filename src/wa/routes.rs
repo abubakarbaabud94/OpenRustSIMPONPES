@@ -33,6 +33,7 @@ use crate::auth::CurrentUser;
 use crate::error::AppError;
 use crate::finance::{clock, date_label, require_finance, settings as finance_settings};
 use crate::santri::{self, PAGE_SIZE};
+use crate::server::Lifecycle;
 use crate::tunnel;
 use crate::wali::RELATIONS;
 
@@ -308,6 +309,7 @@ impl MetaClicks {
     /// is given up.
     fn once(
         &self,
+        lifecycle: &Lifecycle,
         ticket: &str,
         pin: &str,
         ask: impl Future<Output = Outcome> + Send + 'static,
@@ -343,7 +345,8 @@ impl MetaClicks {
             pin,
             outcome: outcome.clone(),
         });
-        tokio::spawn(async move {
+        // A stop waits for it: Meta may count the attempt.
+        lifecycle.spawn(async move {
             // Nobody may be left to hear it.
             let _ = sender.send(Some(ask.await));
         });
@@ -485,7 +488,12 @@ async fn click(
         MetaAction::Subscribe => (MetaAction::SUBSCRIBE, String::new()),
     };
     let clicks = Arc::clone(&state.meta_clicks);
-    let asked = clicks.once(ticket, &pin, ask_meta(state.clone(), user.id, action));
+    let asked = clicks.once(
+        &state.lifecycle,
+        ticket,
+        &pin,
+        ask_meta(state.clone(), user.id, action),
+    );
     let mut outcome = match asked {
         Ok(outcome) => outcome,
         Err(unsent) => {
