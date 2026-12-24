@@ -17,6 +17,8 @@ pub struct DataDir {
     pub backups: PathBuf,
     /// Work files; emptied when the server starts.
     pub tmp: PathBuf,
+    /// The backup that is being restored; only there meanwhile.
+    pub restore: PathBuf,
     pub config_file: PathBuf,
 }
 
@@ -27,6 +29,7 @@ impl DataDir {
             uploads: root.join("uploads"),
             backups: root.join("backups"),
             tmp: root.join("tmp"),
+            restore: root.join("restore"),
             config_file: root.join("config.toml"),
             root,
         }

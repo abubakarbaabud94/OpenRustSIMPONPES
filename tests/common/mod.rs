@@ -12,12 +12,14 @@ use axum::http::{HeaderMap, Request, StatusCode, header};
 use axum::response::Response;
 use openrustsimponpes::app::{AppState, build_router};
 use openrustsimponpes::auth::{password, session};
+use openrustsimponpes::backup::restore::{self, Applied};
 use openrustsimponpes::config::{self, DataDir};
 use openrustsimponpes::db;
 use openrustsimponpes::server::Lifecycle;
 use openrustsimponpes::setup::code::SetupCode;
 use openrustsimponpes::wa::transport::FakeTransport;
 use tempfile::TempDir;
+use time::OffsetDateTime;
 use tower::ServiceExt;
 
 pub struct TestResponse {
@@ -81,6 +83,20 @@ impl TestApp {
             cookies: Mutex::new(BTreeMap::new()),
             _tmp: tmp,
         }
+    }
+
+    /// What the server does between two cycles: closes the database, puts a
+    /// confirmed restore in place and opens the database again. The cookies
+    /// stay, as in a browser.
+    pub async fn restart(&mut self) -> Option<Applied> {
+        self.state.pool.close().await;
+        let applied = restore::apply_pending(&self.state.data_dir, OffsetDateTime::now_utc())
+            .await
+            .expect("apply");
+        self.state.pool = db::connect(&self.state.data_dir).await.expect("database");
+        self.state.lifecycle = Lifecycle::default();
+        self.router = build_router(self.state.clone());
+        applied
     }
 
     pub async fn get(&self, path: &str) -> TestResponse {

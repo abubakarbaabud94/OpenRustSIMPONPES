@@ -1,0 +1,56 @@
+<!doctype html>
+{# Complete in itself: while the server restarts nothing else can be loaded. #}
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Memulihkan data - OpenRustSIMPONPES</title>
+  <link rel="icon" href="data:,">
+  <style>
+    body { margin: 0; font-family: system-ui, sans-serif; line-height: 1.5; color: #1c1c1c; background: #fff; }
+    main { max-width: 48rem; margin: 0 auto; padding: 1rem; overflow-wrap: anywhere; }
+    a { color: #14633a; }
+    .late { padding: 0.6rem; background: #fff1cc; border-radius: 0.25rem; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Data sedang dipulihkan</h1>
+  <p id="status" role="status">Program dimulai ulang. Halaman login terbuka sendiri kalau sudah selesai.</p>
+  <p>Jangan matikan PC server.</p>
+  <div id="late">
+    <p><strong>Kalau lebih dari 2 menit belum selesai:</strong></p>
+    <ul>
+      <li>Kalau program di PC server masih berjalan, tunggu. Data dan foto yang banyak perlu waktu lebih lama.</li>
+      <li>Kalau program sudah tertutup, buka lagi. Pemulihan dilanjutkan sendiri dan data tetap aman.</li>
+      <li>Lalu buka <a href="/login">halaman login</a>. Kalau pemulihan gagal, data lama tetap dipakai dan sebabnya tampil di Beranda.</li>
+    </ul>
+  </div>
+</main>
+<script>
+  const started = Date.now();
+  async function look() {
+    // An answer that never comes must not stop the next look.
+    const limit = new AbortController();
+    const timer = setTimeout(() => limit.abort(), 10000);
+    try {
+      const answer = await fetch('/health', { cache: 'no-store', signal: limit.signal });
+      if (answer.ok) {
+        location.replace('/login');
+        return;
+      }
+    } catch (error) {
+      // Not back yet.
+    } finally {
+      clearTimeout(timer);
+    }
+    if (Date.now() - started > 120000) {
+      document.getElementById('status').textContent = 'Belum selesai setelah 2 menit. Ikuti langkah di bawah.';
+      document.getElementById('late').className = 'late';
+    }
+    setTimeout(look, 2000);
+  }
+  setTimeout(look, 2000);
+</script>
+</body>
+</html>

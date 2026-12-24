@@ -1,0 +1,470 @@
+//! Unpacking a backup into `data/restore`, checking it, and making its database
+//! ready. The backup may come from anywhere, so nothing in it is trusted.
+
+use std::collections::BTreeSet;
+use std::fs::{self, File};
+use std::io::{ErrorKind, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde::Deserialize;
+use sqlx::sqlite::SqliteConnectOptions;
+use sqlx::{Connection, SqliteConnection};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+use tokio::sync::OwnedMutexGuard;
+use tokio_util::sync::CancellationToken;
+use zip::ZipArchive;
+
+use super::{
+    DATABASE, FULL, MARKER, PHOTOS, RECORD, RESTORED_AT_KEY, RESTORED_FROM_KEY, RestoreError,
+    SIDES, Staged, Summary, WORK, archive, beside, clear, code, in_background, write_file,
+};
+use crate::config::DataDir;
+use crate::finance::settings;
+use crate::wa::{outbox, settings as wa_settings};
+use crate::{db, setup};
+
+/// The most that a backup may unpack to.
+const MAX_UNPACKED: u64 = 40 * 1024 * 1024 * 1024;
+const MAX_MANIFEST: u64 = 64 * 1024;
+const MAYBE_SENT: &str = "Dari backup yang dipulihkan. Mungkin sudah pernah terkirim.";
+
+#[derive(Deserialize)]
+struct Manifest {
+    app: String,
+    app_version: String,
+    created_at: String,
+}
+
+/// Unpacks a backup into `data/restore` and checks it. It takes the place of
+/// one that was staged before, unless that one is confirmed.
+pub async fn stage(data_dir: &DataDir, zip: &Path) -> Result<Summary, RestoreError> {
+    let name = zip.file_name().unwrap_or_default().to_string_lossy();
+    let (name, zip) = (name.into_owned(), zip.to_path_buf());
+    stage_named(data_dir, zip, name, CancellationToken::new()).await
+}
+
+/// [`stage`] of a file that the admin knows as `name`, given up when `stop` is
+/// cancelled.
+pub(in crate::backup) async fn stage_named(
+    data_dir: &DataDir,
+    zip: PathBuf,
+    name: String,
+    stop: CancellationToken,
+) -> Result<Summary, RestoreError> {
+    let guard = Arc::new(WORK.clone().lock_owned().await);
+    if data_dir.restore.join(MARKER).try_exists()? {
+        return Err(RestoreError::Confirmed);
+    }
+    let staged = stage_locked(data_dir, zip, name, stop, guard.clone()).await;
+    // Why the backup was refused matters more than a failure to clean up: what is
+    // left cannot be confirmed, and goes at the next start.
+    if staged.is_err()
+        && let Err(error) = clear(data_dir).await
+    {
+        eprintln!("failed to remove a refused backup: {error:?}");
+    }
+    staged
+}
+
+async fn stage_locked(
+    data_dir: &DataDir,
+    zip: PathBuf,
+    name: String,
+    stop: CancellationToken,
+    guard: Arc<OwnedMutexGuard<()>>,
+) -> Result<Summary, RestoreError> {
+    clear(data_dir).await?;
+    let folder = data_dir.restore.clone();
+    // The lock goes along, so that it is held as long as files are written.
+    let (manifest, photos) = in_background(move || {
+        let _guard = guard;
+        Ok(unpack(&zip, &folder, MAX_UNPACKED, &stop))
+    })
+    .await??;
+    let created =
+        OffsetDateTime::parse(&manifest.created_at, &Rfc3339).map_err(|_| RestoreError::NotOurs)?;
+    let mut staged = Staged {
+        id: format!("{:032x}", rand::random::<u128>()),
+        name,
+        created: manifest.created_at,
+        app_version: manifest.app_version,
+        photos,
+        ..Staged::default()
+    };
+    prepare(&data_dir.restore.join(DATABASE), &mut staged).await?;
+
+    let summary = Summary {
+        created,
+        app_version: staged.app_version.clone(),
+        pondok: staged.pondok.clone(),
+        santri: staged.santri,
+        payments: staged.payments,
+        setoran: staged.setoran,
+        photos,
+    };
+    let record = serde_json::to_vec(&staged).map_err(anyhow::Error::from)?;
+    let data_dir = data_dir.clone();
+    in_background(move || {
+        seal(&data_dir.restore.join(DATABASE))?;
+        write_file(&data_dir.restore, RECORD, &record)?;
+        archive::sync_folder(&data_dir.root)
+    })
+    .await?;
+    Ok(summary)
+}
+
+/// Where an entry of the zip goes.
+enum Target {
+    Database,
+    Manifest,
+    /// Relative to `uploads`.
+    Photo(PathBuf),
+    Folder,
+}
+
+/// `None` for a name that is in no backup, or that could lead elsewhere.
+fn target(name: &str) -> Option<Target> {
+    match name {
+        "data.db" => return Some(Target::Database),
+        "manifest.json" => return Some(Target::Manifest),
+        "uploads/" => return Some(Target::Folder),
+        _ => {}
+    }
+    let below = name.strip_prefix("uploads/")?;
+    let (below, folder) = match below.strip_suffix('/') {
+        Some(below) => (below, true),
+        None => (below, false),
+    };
+    let plain = |part: &str| {
+        !matches!(part, "" | "." | "..")
+            && !part.contains(['\\', ':'])
+            && !part.contains(char::is_control)
+    };
+    below.split('/').all(plain).then(|| {
+        if folder {
+            Target::Folder
+        } else {
+            Target::Photo(below.split('/').collect())
+        }
+    })
+}
+
+/// Unpacks a backup into the new folder `folder` and syncs it. Returns its
+/// manifest and how many photos there are.
+fn unpack(
+    zip: &Path,
+    folder: &Path,
+    limit: u64,
+    stop: &CancellationToken,
+) -> Result<(Manifest, usize), RestoreError> {
+    let mut file = File::open(zip)?;
+    let mut start = [0; 2];
+    if file.read_exact(&mut start).is_err() || &start != b"PK" {
+        return Err(RestoreError::NotAZip);
+    }
+    let damaged = |error: zip::result::ZipError| {
+        eprintln!("failed to read the backup: {error}");
+        RestoreError::DamagedZip
+    };
+    let mut zip = ZipArchive::new(file).map_err(damaged)?;
+    if zip.has_duplicate_names() {
+        return Err(RestoreError::DamagedZip);
+    }
+    // Everything is looked at before anything is written.
+    let (mut targets, mut has_database, mut has_manifest) = (Vec::new(), false, false);
+    for index in 0..zip.len() {
+        let entry = zip.by_index_raw(index).map_err(damaged)?;
+        let name = entry.name().map_err(damaged)?.into_owned();
+        let target = target(&name).filter(|_| !entry.is_symlink());
+        let Some(target) = target else {
+            return Err(RestoreError::Strange(name.chars().take(100).collect()));
+        };
+        has_database |= matches!(target, Target::Database);
+        has_manifest |= matches!(target, Target::Manifest);
+        targets.push(target);
+    }
+    if !has_database {
+        return Err(RestoreError::Lacks("data.db"));
+    }
+    if !has_manifest {
+        return Err(RestoreError::Lacks("manifest.json"));
+    }
+
+    let uploads = folder.join(PHOTOS);
+    fs::create_dir_all(&uploads)?;
+    let mut changed = BTreeSet::from([folder.to_path_buf(), uploads.clone()]);
+    let (mut manifest, mut photos, mut left) = (Vec::new(), 0, limit);
+    for (index, target) in targets.into_iter().enumerate() {
+        let mut entry = zip.by_index(index).map_err(damaged)?;
+        let path = match target {
+            Target::Folder => continue,
+            Target::Manifest => {
+                (&mut entry)
+                    .take(MAX_MANIFEST)
+                    .read_to_end(&mut manifest)
+                    .map_err(|_| RestoreError::DamagedZip)?;
+                continue;
+            }
+            Target::Database => folder.join(DATABASE),
+            Target::Photo(relative) => {
+                let below = archive::make_folders(&uploads, &relative, &mut changed)?;
+                changed.insert(below);
+                photos += 1;
+                uploads.join(relative)
+            }
+        };
+        copy_entry(&mut entry, &path, &mut left, stop)?;
+    }
+    for folder in changed {
+        archive::sync_folder(&folder)?;
+    }
+    let manifest: Manifest =
+        serde_json::from_slice(&manifest).map_err(|_| RestoreError::NotOurs)?;
+    if manifest.app != "openrustsimponpes" {
+        return Err(RestoreError::NotOurs);
+    }
+    Ok((manifest, photos))
+}
+
+/// Writes an entry to a new file. What it really unpacks to is counted, as the
+/// sizes in the zip may be wrong.
+fn copy_entry(
+    entry: &mut impl Read,
+    path: &Path,
+    left: &mut u64,
+    stop: &CancellationToken,
+) -> Result<(), RestoreError> {
+    let mut file = File::create_new(path)?;
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        if stop.is_cancelled() {
+            return Err(RestoreError::Stopping);
+        }
+        // Also fails at the end, if the content does not match its checksum.
+        let read = match entry.read(&mut buffer) {
+            Ok(read) => read,
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) => {
+                eprintln!("failed to unpack the backup: {error}");
+                return Err(RestoreError::DamagedZip);
+            }
+        };
+        if read == 0 {
+            file.sync_all()?;
+            return Ok(());
+        }
+        *left = left
+            .checked_sub(read as u64)
+            .ok_or(RestoreError::TooLarge)?;
+        file.write_all(&buffer[..read])?;
+    }
+}
+
+/// Opens the database in `data/restore`, which comes from outside: nothing
+/// that its schema may name is trusted.
+pub(super) async fn open_staged(database: &Path) -> Result<SqliteConnection, sqlx::Error> {
+    SqliteConnection::connect_with(&staged_options(database)).await
+}
+
+fn staged_options(database: &Path) -> SqliteConnectOptions {
+    SqliteConnectOptions::new()
+        .filename(database)
+        .foreign_keys(true)
+        .pragma("trusted_schema", "OFF")
+}
+
+/// Checks the unpacked database, migrates it and sets what must be different
+/// after a restore. Migrating here and not after the swap means that a backup
+/// that cannot be migrated is refused while the current data is untouched.
+async fn prepare(database: &Path, staged: &mut Staged) -> Result<(), RestoreError> {
+    let mut conn = open_staged(database).await.map_err(unreadable)?;
+    let checked = check(&mut conn).await;
+    // Also if it is refused: Windows cannot remove a file that is still open.
+    let closed = conn.close().await;
+    checked?;
+    closed?;
+    db::migrate_alone(staged_options(database)).await?;
+    let mut conn = open_staged(database).await?;
+
+    let now = db::timestamp(OffsetDateTime::now_utc())?;
+    let mut tx = conn.begin().await?;
+    // Whoever was logged in then must log in again.
+    sqlx::query("DELETE FROM sessions")
+        .execute(&mut *tx)
+        .await?;
+    // Nothing may reach a guardian twice, so nothing is sent by itself.
+    wa_settings::set_manual_in(&mut tx).await?;
+    outbox::fail_waiting_in(&mut tx, MAYBE_SENT).await?;
+    settings::set_in(&mut tx, RESTORED_AT_KEY, &now).await?;
+    settings::set_in(&mut tx, RESTORED_FROM_KEY, &staged.created).await?;
+    tx.commit().await?;
+
+    staged.zone = settings::zone_in(&mut conn).await?.as_str().to_owned();
+    (
+        staged.pondok,
+        staged.santri,
+        staged.payments,
+        staged.setoran,
+    ) = sqlx::query_as(
+        "SELECT name, (SELECT COUNT(*) FROM santri), \
+         (SELECT COUNT(*) FROM payments WHERE status = 'sah'), \
+         (SELECT COUNT(*) FROM setoran WHERE status = 'sah') FROM pondok_profile WHERE id = 1",
+    )
+    .fetch_one(&mut conn)
+    .await?;
+    close_staged(conn).await?;
+    Ok(())
+}
+
+/// Closes a staged database so that all of it is in its one file, also if it
+/// came with a write-ahead log turned on.
+pub(super) async fn close_staged(mut conn: SqliteConnection) -> Result<(), sqlx::Error> {
+    sqlx::query("PRAGMA journal_mode = DELETE")
+        .execute(&mut conn)
+        .await?;
+    conn.close().await
+}
+
+/// Makes sure that the closed database is complete by itself and on the disk.
+pub(super) fn seal(database: &Path) -> anyhow::Result<()> {
+    for side in SIDES {
+        anyhow::ensure!(
+            !beside(database, side).try_exists()?,
+            "database yang disiapkan belum tertutup"
+        );
+    }
+    // Opened for writing, as Windows syncs no other file.
+    File::options().write(true).open(database)?.sync_all()?;
+    Ok(())
+}
+
+fn unreadable(error: sqlx::Error) -> RestoreError {
+    if code(&error).is_some_and(|code| code & 0xff == FULL) {
+        return RestoreError::DiskFull;
+    }
+    eprintln!("failed to read the database of the backup: {error}");
+    RestoreError::DamagedDatabase
+}
+
+async fn check(conn: &mut SqliteConnection) -> Result<(), RestoreError> {
+    let foreign: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type IN ('trigger', 'view') \
+         OR sql LIKE 'CREATE VIRTUAL%')",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(unreadable)?;
+    if foreign {
+        return Err(RestoreError::ForeignSchema);
+    }
+    let problems: Vec<String> = sqlx::query_scalar("PRAGMA integrity_check")
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(unreadable)?;
+    if problems != ["ok"] {
+        eprintln!("the database of the backup is damaged: {problems:?}");
+        return Err(RestoreError::DamagedDatabase);
+    }
+    let orphan = sqlx::query("PRAGMA foreign_key_check")
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(unreadable)?;
+    if orphan.is_some() {
+        return Err(RestoreError::DamagedDatabase);
+    }
+
+    let applied: Vec<(i64, Vec<u8>, bool)> =
+        sqlx::query_as("SELECT version, checksum, success FROM _sqlx_migrations ORDER BY version")
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(|_| RestoreError::NotOurs)?;
+    let ours: Vec<(i64, &[u8])> = db::migrations().collect();
+    let latest = ours.iter().map(|(version, _)| *version).max();
+    if applied.is_empty() {
+        return Err(RestoreError::NotOurs);
+    }
+    if applied.iter().map(|(version, ..)| *version).max() > latest {
+        return Err(RestoreError::Newer);
+    }
+    // Our migrations from the first one on, without a gap.
+    let same = applied
+        .iter()
+        .zip(&ours)
+        .all(|(theirs, ours)| theirs.0 == ours.0 && theirs.1 == ours.1 && theirs.2);
+    if applied.len() > ours.len() || !same {
+        return Err(RestoreError::OtherMigrations);
+    }
+    match setup::is_done(&mut *conn).await {
+        Ok(true) => Ok(()),
+        _ => Err(RestoreError::NotOurs),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zip::ZipWriter;
+    use zip::write::SimpleFileOptions;
+
+    #[test]
+    fn only_names_that_a_backup_has_are_accepted() {
+        for name in ["uploads/logo.png", "uploads/bukti/a b.jpg", "uploads/é.jpg"] {
+            assert!(matches!(target(name), Some(Target::Photo(_))), "{name}");
+        }
+        for name in ["uploads/", "uploads/bukti/"] {
+            assert!(matches!(target(name), Some(Target::Folder)), "{name}");
+        }
+        for name in [
+            "../x",
+            "/etc/passwd",
+            "x",
+            "data.db/",
+            "data.db-wal",
+            "siap",
+            "uploads",
+            "uploads/../data.db",
+            "uploads/a/../../x",
+            "uploads/./a",
+            "uploads//a",
+            "uploads//",
+            "uploads/..",
+            "uploads/../",
+            r"uploads/..\x",
+            r"uploads\x",
+            "uploads/C:x",
+            "uploads/a\0b",
+        ] {
+            assert!(target(name).is_none(), "{name:?}");
+        }
+    }
+
+    fn zip_with(path: &Path, database: &[u8]) {
+        let mut zip = ZipWriter::new(File::create(path).unwrap());
+        let options = SimpleFileOptions::default();
+        zip.start_file("data.db", options).unwrap();
+        zip.write_all(database).unwrap();
+        zip.start_file("manifest.json", options).unwrap();
+        zip.write_all(br#"{"app":"openrustsimponpes","app_version":"1","created_at":"x"}"#)
+            .unwrap();
+        zip.finish().unwrap();
+    }
+
+    #[test]
+    fn what_is_unpacked_is_counted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let zip = tmp.path().join("a.zip");
+        zip_with(&zip, &[0; 100_000]);
+        assert!(fs::metadata(&zip).unwrap().len() < 10_000, "packed well");
+        let go = CancellationToken::new();
+
+        let result = unpack(&zip, &tmp.path().join("a"), 99_999, &go);
+        assert!(matches!(result, Err(RestoreError::TooLarge)));
+        assert!(unpack(&zip, &tmp.path().join("b"), 100_000, &go).is_ok());
+
+        go.cancel();
+        let result = unpack(&zip, &tmp.path().join("c"), 100_000, &go);
+        assert!(matches!(result, Err(RestoreError::Stopping)));
+    }
+}

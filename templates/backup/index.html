@@ -9,6 +9,7 @@
 {% if let Some(notice) = notice %}
 <p class="notice" role="status">{{ notice }}</p>
 {% endif %}
+{% include "backup/pemberitahuan.html" %}
 {% include "backup/warnings.html" %}
 {% if let Some(detail) = backup.second_error %}
 <p class="muted">Keterangan folder kedua: {{ detail }}</p>
@@ -34,6 +35,18 @@
   <button type="submit">Simpan folder</button>
 </form>
 
+<h2>Pulihkan dari file</h2>
+{% if staged %}
+<p class="notice">Ada backup yang sudah disiapkan. <a href="/backup/pulihkan">Lanjutkan pemulihan</a></p>
+{% endif %}
+<p class="muted">Mengganti data di program dengan isi backup, misalnya setelah pindah PC. File diperiksa dulu; data baru diganti setelah dikonfirmasi. Tunggu sampai halaman selesai dimuat.</p>
+<form method="post" action="/backup/pulihkan" enctype="multipart/form-data" class="stack">
+  <label>File backup (.zip)
+    <input type="file" name="file" accept=".zip,application/zip" required>
+  </label>
+  <button type="submit">Unggah dan periksa</button>
+</form>
+
 <h2>Daftar file</h2>
 {% if let Some(files) = files %}
 <ul class="items">
@@ -49,6 +62,9 @@
     {% if file.automatic %}
     <div class="muted">Tanpa foto bukti transfer. Foto ada di folder backups/uploads.</div>
     {% endif %}
+    <form method="post" action="/backup/pulihkan/{{ file.name }}">
+      <button type="submit" class="choice">Pulihkan</button>
+    </form>
   </li>
   {% else %}
   <li class="muted">Belum ada file backup.</li>

@@ -16,7 +16,7 @@ use sqlx::SqlitePool;
 
 use super::{CurrentUser, SESSION_COOKIE, password, rate_limit, session, session_token};
 use crate::app::AppState;
-use crate::backup::routes::Health;
+use crate::backup::routes::{Health, RestoreNotice};
 use crate::error::AppError;
 use crate::finance::settings;
 use crate::wa::registration;
@@ -53,6 +53,8 @@ struct HomePage<'a> {
     registrations: i64,
     /// What is wrong with the backups; only for admins.
     backup: Option<Health>,
+    /// What the latest restore did; only for admins.
+    restore: Option<RestoreNotice>,
 }
 
 #[derive(Deserialize)]
@@ -177,10 +179,11 @@ pub async fn home(State(state): State<AppState>, user: CurrentUser) -> Result<Re
     } else {
         0
     };
-    let backup = if user.is_admin() {
-        Some(Health::read(&state.pool).await)
+    let (backup, restore) = if user.is_admin() {
+        let restore = RestoreNotice::read(&state).await;
+        (Some(Health::read(&state.pool).await), Some(restore))
     } else {
-        None
+        (None, None)
     };
     render(HomePage {
         user: Some(&user),
@@ -190,6 +193,7 @@ pub async fn home(State(state): State<AppState>, user: CurrentUser) -> Result<Re
         missing_account,
         registrations,
         backup,
+        restore,
     })
 }
 

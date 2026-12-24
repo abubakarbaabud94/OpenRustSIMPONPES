@@ -6,6 +6,9 @@
 {% if missing_account %}
 <p class="error">Rekening tujuan belum diisi. <a href="/keuangan/pengaturan">Isi di pengaturan keuangan</a>.</p>
 {% endif %}
+{% if let Some(restore) = restore %}
+{% include "backup/pemberitahuan.html" %}
+{% endif %}
 {% if let Some(backup) = backup %}
 {% if backup.has_warnings() %}
 {% include "backup/warnings.html" %}

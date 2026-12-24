@@ -36,6 +36,25 @@ pub async fn connect(data_dir: &DataDir) -> anyhow::Result<SqlitePool> {
     Ok(pool)
 }
 
+/// Applies the pending migrations to a database that nobody else uses, opened
+/// with `options`, and closes it.
+pub(crate) async fn migrate_alone(options: SqliteConnectOptions) -> anyhow::Result<()> {
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await?;
+    let migrated = MIGRATOR.run(&pool).await;
+    pool.close().await;
+    migrated.context("gagal menjalankan migrasi database")
+}
+
+/// The version and checksum of every migration of this program.
+pub(crate) fn migrations() -> impl Iterator<Item = (i64, &'static [u8])> {
+    MIGRATOR
+        .iter()
+        .map(|migration| (migration.version, migration.checksum.as_ref()))
+}
+
 /// Opens the existing database as it is, without migrating it.
 pub async fn open_unmigrated(data_dir: &DataDir) -> anyhow::Result<SqlitePool> {
     open(data_dir, options(data_dir)).await

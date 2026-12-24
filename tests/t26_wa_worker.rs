@@ -61,6 +61,8 @@ async fn guardian(app: &TestApp, name: &str, number: &str) -> i64 {
 
 async fn save(app: &TestApp, admin: i64, change: impl FnOnce(&mut SettingsForm)) {
     let mut form = settings::current(&app.state.pool).await.unwrap();
+    // Waiting messages may be sent.
+    form.send_waiting = "1000".into();
     change(&mut form);
     settings::save(&app.state.pool, admin, form).await.unwrap();
 }

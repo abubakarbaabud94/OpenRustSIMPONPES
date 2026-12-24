@@ -193,6 +193,24 @@ pub async fn fail_replies_to_in(
     Ok(())
 }
 
+/// Gives up on every message that still waits, saying why.
+pub(crate) async fn fail_waiting_in(conn: &mut SqliteConnection, why: &str) -> anyhow::Result<()> {
+    sqlx::query("UPDATE wa_outbox SET status = 'gagal', last_error = ? WHERE status = 'menunggu'")
+        .bind(why)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// How many messages wait to be sent, by hand or by the app.
+pub(super) async fn waiting_in(conn: &mut SqliteConnection) -> anyhow::Result<i64> {
+    Ok(
+        sqlx::query_scalar("SELECT COUNT(*) FROM wa_outbox WHERE status = 'menunggu'")
+            .fetch_one(conn)
+            .await?,
+    )
+}
+
 /// Puts `account` in place of the account that each unsent bill message names,
 /// in its text and in its parameters. The account it names now is its own
 /// parameter, so the text is found whatever the template said; `account` must

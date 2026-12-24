@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 use sqlx::{SqliteConnection, SqlitePool};
 
+use super::outbox;
 use super::template::{self, Kind};
 use crate::audit;
 use crate::finance::settings as app_settings;
@@ -145,6 +146,9 @@ pub struct SettingsForm {
     pub meta_konfirmasi: String,
     pub meta_ditolak: String,
     pub meta_hafalan: String,
+    /// The waiting messages that may be sent when the mode becomes API: how
+    /// many the page said there are, or empty if that was not ticked.
+    pub send_waiting: String,
 }
 
 impl SettingsForm {
@@ -185,6 +189,8 @@ pub enum SettingsError {
     NameTooLong,
     LangTooLong,
     MissingCredentials,
+    /// The API mode would send waiting messages, which nobody agreed to.
+    WaitingMessages,
     Internal(anyhow::Error),
 }
 
@@ -210,6 +216,10 @@ impl SettingsError {
             SettingsError::MissingCredentials => {
                 Some("Isi token, Phone Number ID, dan App Secret untuk mode API")
             }
+            SettingsError::WaitingMessages => Some(
+                "Belum disimpan: ada pesan yang menunggu dan akan langsung terkirim di mode API. \
+                 Periksa daftarnya, lalu centang untuk mengirimnya.",
+            ),
             SettingsError::Internal(_) => None,
         }
     }
@@ -275,6 +285,23 @@ pub async fn mode(pool: &SqlitePool) -> anyhow::Result<Mode> {
 
 pub async fn mode_in(conn: &mut SqliteConnection) -> anyhow::Result<Mode> {
     Ok(Mode::parse(&value_in(conn, MODE_KEY).await?).unwrap_or(Mode::Manual))
+}
+
+/// Puts sending in the hands of the admin.
+pub(crate) async fn set_manual_in(conn: &mut SqliteConnection) -> anyhow::Result<()> {
+    app_settings::set_in(conn, MODE_KEY, Mode::Manual.as_str()).await
+}
+
+/// How many messages would be sent if the mode became API; 0 if it is already.
+pub async fn held_messages(pool: &SqlitePool) -> anyhow::Result<i64> {
+    held_messages_in(&mut *pool.acquire().await?).await
+}
+
+async fn held_messages_in(conn: &mut SqliteConnection) -> anyhow::Result<i64> {
+    match mode_in(conn).await? {
+        Mode::Manual => outbox::waiting_in(conn).await,
+        Mode::Api => Ok(0),
+    }
 }
 
 /// The credentials, or `None` while the token, the Phone Number ID, the app
@@ -427,6 +454,12 @@ pub async fn save(pool: &SqlitePool, actor: i64, form: SettingsForm) -> Result<(
         }
         if verify_token.is_empty() {
             verify_token = format!("{:032x}", rand::random::<u128>());
+        }
+        // After a restore they may have been sent before. More than were agreed
+        // to means that some came since the page was opened.
+        let agreed = form.send_waiting.trim().parse().unwrap_or(0);
+        if held_messages_in(&mut tx).await? > agreed {
+            return Err(SettingsError::WaitingMessages);
         }
     }
 

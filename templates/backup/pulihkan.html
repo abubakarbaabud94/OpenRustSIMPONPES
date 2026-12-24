@@ -1,0 +1,36 @@
+{% extends "layout.html" %}
+{% block title %}Pulihkan backup - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Pulihkan backup</h1>
+{% if let Some(error) = error %}
+<p class="error" role="alert">{{ error }}</p>
+{% endif %}
+<p>Backup sudah diperiksa dan bisa dipakai. Data sekarang belum berubah.</p>
+<dl>
+  <dt>File</dt><dd>{{ staged.name }}</dd>
+  <dt>Dibuat</dt><dd>{{ created }}</dd>
+  <dt>Pondok</dt><dd>{{ staged.pondok }}</dd>
+  <dt>Santri</dt><dd>{{ staged.santri }}</dd>
+  <dt>Pembayaran</dt><dd>{{ staged.payments }}</dd>
+  <dt>Setoran hafalan</dt><dd>{{ staged.setoran }}</dd>
+  <dt>Foto di dalam file</dt><dd>{{ staged.photos }}</dd>
+  <dt>Versi program</dt><dd>{{ staged.app_version }}</dd>
+</dl>
+<p class="error"><strong>Semua data setelah {{ created }} akan hilang dari program.</strong></p>
+<ul>
+  <li>Data sekarang dibackup dulu ke folder backups di PC server.</li>
+  <li>Foto yang ada sekarang tidak dihapus.</li>
+  <li>Semua orang harus login lagi, dengan username dan password dari backup ini.</li>
+  <li>WhatsApp dipindah ke mode Manual.</li>
+</ul>
+<form method="post" action="/backup/pulihkan/konfirmasi" class="stack">
+  <input type="hidden" name="id" value="{{ staged.id }}">
+  <label>Ketik PULIHKAN untuk melanjutkan
+    <input type="text" name="kata" autocomplete="off" autocapitalize="characters" spellcheck="false" required>
+  </label>
+  <button type="submit" class="danger">Pulihkan sekarang</button>
+</form>
+<form method="post" action="/backup/pulihkan/batal">
+  <button type="submit" class="choice">Batal, tetap pakai data sekarang</button>
+</form>
+{% endblock %}

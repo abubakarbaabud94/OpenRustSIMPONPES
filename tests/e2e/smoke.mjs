@@ -689,6 +689,11 @@ try {
   await page.getByLabel('API resmi').check();
   await page.locator('[name=meta_konfirmasi]').fill('konfirmasi_pembayaran');
   await save();
+  // Messages wait, so sending them must be agreed to.
+  await expectText('Belum disimpan: ada pesan yang menunggu');
+  await capture('wa-pengaturan-centang');
+  await page.getByLabel(/^Kirim \d+ pesan yang menunggu$/).check();
+  await save();
   assert.ok(await page.getByLabel('API resmi').isChecked());
   const verifyToken = await page.getByLabel('Verify token').inputValue();
   const handshake = await fetch(
@@ -803,7 +808,31 @@ try {
   await expectText('Folder itu tidak ada.');
   await capture('backup-folder-ditolak');
 
-  // 21. An ustadz may not open the WhatsApp settings or the backups.
+  // 21. The full backup is put back: a text file is refused, the backup is
+  // checked, confirmed, and the server restarts by itself.
+  await page.getByLabel('File backup (.zip)').setInputFiles(FIXTURE);
+  await Promise.all([page.waitForNavigation(), button('Unggah dan periksa').click()]);
+  await expectText('Ini bukan file backup.');
+  await page.getByLabel('File backup (.zip)').setInputFiles({
+    name: full.suggestedFilename(),
+    mimeType: 'application/zip',
+    buffer: readFileSync(await full.path()),
+  });
+  await follow(button('Unggah dan periksa'), '/backup/pulihkan');
+  await expectText('akan hilang dari program.', full.suggestedFilename());
+  await capture('pulihkan');
+  await page.getByLabel('Ketik PULIHKAN untuk melanjutkan').fill('PULIHKAN');
+  await follow(button('Pulihkan sekarang'), '/backup/pulihkan/konfirmasi');
+  await expectText('Data sedang dipulihkan');
+  await capture('pulihkan-tunggu');
+  await page.waitForURL((url) => url.pathname === '/login', { timeout: 90_000 });
+  await login(ADMIN);
+  await expectText('Data dipulihkan dari backup', 'WhatsApp dipindah ke mode Manual');
+  await capture('pulihkan-selesai');
+  await follow(button('Tutup pemberitahuan'), '/');
+  assert.equal(await page.getByText('Data dipulihkan dari backup').count(), 0);
+
+  // 22. An ustadz may not open the WhatsApp settings or the backups.
   await logout();
   await login(USTADZ);
   assert.equal(await link('WhatsApp').count(), 0, 'no WhatsApp menu for an ustadz');

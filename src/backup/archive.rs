@@ -29,8 +29,8 @@ const LEFTOVER_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 pub(super) const PHOTO: &str = "foto";
 pub(super) const MARKER: &str = "penanda";
 
-/// Photos that could not be put in a backup. They do not stop it: a backup of
-/// the database is worth having without them.
+/// Photos that could not be put in a backup, or back from one. They do not stop
+/// it: the database is worth having without them.
 #[derive(Debug, Default)]
 pub(super) struct PhotoProblems {
     count: usize,
@@ -43,14 +43,19 @@ impl PhotoProblems {
             self.first = format!("{}: {error}", path.display());
         }
         self.count += 1;
-        eprintln!("failed to back up {}: {error}", path.display());
+        eprintln!("failed to copy {}: {error}", path.display());
     }
 
     /// What to tell the admin, if anything.
     pub(super) fn message(&self) -> Option<String> {
+        self.told("dibackup")
+    }
+
+    /// [`PhotoProblems::message`], saying what could not be done to them.
+    pub(super) fn told(&self, what: &str) -> Option<String> {
         (self.count > 0).then(|| {
             format!(
-                "{} foto tidak bisa dibackup, misalnya {}",
+                "{} foto tidak bisa {what}, misalnya {}",
                 self.count, self.first
             )
         })
@@ -313,6 +318,64 @@ fn copy_photos(uploads: &Path, found: &[PathBuf], target: &Path, problems: &mut 
     }
 }
 
+/// Puts the photos of `source` that `uploads` does not have yet there. Nothing
+/// in `uploads` is replaced or removed. With `take` they are moved where that is
+/// possible, which needs no room on the disk. Stops after `most` photos.
+pub(super) fn bring_back(
+    source: &Path,
+    uploads: &Path,
+    take: bool,
+    most: usize,
+    problems: &mut PhotoProblems,
+) {
+    if !source.is_dir() {
+        return;
+    }
+    let mut changed = BTreeSet::new();
+    let missing = photos(source, problems)
+        .into_iter()
+        // Also a link that leads nowhere is left as it is.
+        .filter(|relative| fs::symlink_metadata(uploads.join(relative)).is_err())
+        .take(most);
+    for relative in missing {
+        let from = source.join(&relative);
+        let mut put = || {
+            let folder = make_folders(uploads, &relative, &mut changed)?;
+            let to = uploads.join(&relative);
+            // Moving fails if `uploads` is on another disk.
+            if !take || fs::rename(&from, &to).is_err() {
+                let temporary = Scratch(folder.join(temporary_name(PHOTO)));
+                write_synced(&from, &temporary.0)?;
+                fs::rename(&temporary.0, &to)?;
+            }
+            changed.insert(folder);
+            anyhow::Ok(())
+        };
+        if let Err(error) = put() {
+            problems.add(&from, format!("{error:#}"));
+        }
+    }
+    for folder in changed {
+        if let Err(error) = sync_folder(&folder) {
+            eprintln!("{error:#}");
+        }
+    }
+}
+
+/// Creates the folders in `root` that lead to `relative`; returns the last one.
+pub(super) fn make_folders(
+    root: &Path,
+    relative: &Path,
+    changed: &mut BTreeSet<PathBuf>,
+) -> anyhow::Result<PathBuf> {
+    let mut below = root.to_path_buf();
+    for part in relative.parent().into_iter().flatten() {
+        below.push(part);
+        make_dir(&below, changed)?;
+    }
+    Ok(below)
+}
+
 fn copy_photo(
     source: &Path,
     copy: &Path,
@@ -325,11 +388,7 @@ fn copy_photo(
     if fs::metadata(copy).is_ok_and(|metadata| metadata.len() >= size) {
         return Ok(());
     }
-    let mut below = target.to_path_buf();
-    for part in relative.parent().into_iter().flatten() {
-        below.push(part);
-        make_dir(&below, changed)?;
-    }
+    let below = make_folders(target, relative, changed)?;
     let temporary = Scratch(below.join(temporary_name(PHOTO)));
     write_synced(source, &temporary.0)?;
     fs::rename(&temporary.0, copy)?;

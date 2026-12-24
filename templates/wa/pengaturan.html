@@ -16,6 +16,10 @@
     <label><input type="radio" name="mode" value="manual"{% if fields.mode != "api" %} checked{% endif %}>Manual</label>
     <label><input type="radio" name="mode" value="api"{% if fields.mode == "api" %} checked{% endif %}>API resmi</label>
   </fieldset>
+  {% if held > 0 %}
+  <p>{{ held }} pesan masih menunggu. Di mode API semuanya langsung dikirim. <a href="/wa/antrean?status=menunggu">Lihat daftar pesan</a></p>
+  <label><input type="checkbox" name="send_waiting" value="{{ held }}">Kirim {{ held }} pesan yang menunggu</label>
+  {% endif %}
 
   <h2>API resmi</h2>
   <label>Token akses

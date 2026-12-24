@@ -4,6 +4,7 @@
 //! full backup, made to be downloaded, holds them all.
 
 mod archive;
+pub mod restore;
 pub mod routes;
 
 use std::fs;
@@ -786,18 +787,22 @@ fn list_folder(folder: &Path) -> anyhow::Result<Vec<Entry>> {
     Ok(entries)
 }
 
-/// `openrustsimponpes-YYYYMMDD-HHMMSS-<kind>.zip`.
-fn file_name(kind: Kind, at: PrimitiveDateTime) -> String {
+/// `YYYYMMDD-HHMMSS`.
+fn stamp(at: PrimitiveDateTime) -> String {
     format!(
-        "{PREFIX}{:04}{:02}{:02}-{:02}{:02}{:02}-{}.zip",
+        "{:04}{:02}{:02}-{:02}{:02}{:02}",
         at.year(),
         u8::from(at.month()),
         at.day(),
         at.hour(),
         at.minute(),
-        at.second(),
-        kind.as_str()
+        at.second()
     )
+}
+
+/// `openrustsimponpes-YYYYMMDD-HHMMSS-<kind>.zip`.
+fn file_name(kind: Kind, at: PrimitiveDateTime) -> String {
+    format!("{PREFIX}{}-{}.zip", stamp(at), kind.as_str())
 }
 
 /// The time and kind in a name written exactly as [`file_name`] writes it.

@@ -1,7 +1,8 @@
 //! The life of the server. It takes the data folder and the port once, then
-//! runs a cycle: open the database, start the background work, serve, and stop
-//! cleanly. A restart runs the cycle again without ending the program, so it
-//! works the same however the program was started.
+//! runs a cycle: put a backup in place if one is to be restored, open the
+//! database, start the background work, serve, and stop cleanly. A restart runs
+//! the cycle again without ending the program, so it works the same however the
+//! program was started.
 
 use std::future::IntoFuture;
 use std::io::{Read, Write};
@@ -12,11 +13,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
+use sqlx::SqlitePool;
+use time::OffsetDateTime;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::app::{AppState, build_router};
+use crate::backup::restore;
 use crate::config::{self, DataDir};
 use crate::finance::scheduler;
 use crate::lock::{self, LockError};
@@ -111,13 +115,22 @@ pub async fn run_observed(
     listener.set_nonblocking(true)?;
 
     let mut first = true;
+    let mut old_pool: Option<SqlitePool> = None;
     loop {
         let lifecycle = Lifecycle {
             stop: stop.child_token(),
             ..Lifecycle::default()
         };
         let open_browser = first && options.open_browser;
-        cycle(
+        // Whatever goes wrong here, the database in place is a whole one: the
+        // old one or the restored one.
+        let now = OffsetDateTime::now_utc();
+        match restore::apply_after(&data_dir, now, old_pool.as_ref()).await {
+            Ok(Some(_)) => println!("Backup sudah dipulihkan."),
+            Ok(None) => {}
+            Err(error) => eprintln!("failed to look for a restore: {error:?}"),
+        }
+        let pool = cycle(
             &data_dir,
             port,
             &listener,
@@ -131,9 +144,12 @@ pub async fn run_observed(
             return Ok(());
         }
         first = false;
+        old_pool = Some(pool);
     }
 }
 
+/// Returns its pool, which is closed, but may have connections that work which
+/// was left behind still uses.
 async fn cycle(
     data_dir: &Arc<DataDir>,
     port: u16,
@@ -142,7 +158,7 @@ async fn cycle(
     first: bool,
     open_browser: bool,
     observe: &(impl Fn(&Lifecycle) + Send),
-) -> anyhow::Result<()> {
+) -> anyhow::Result<SqlitePool> {
     let pool = db::connect(data_dir).await?;
     let setup_code = if setup::is_done(&pool).await? {
         SetupCode::none()
@@ -217,7 +233,7 @@ async fn cycle(
         eprintln!("Database belum tertutup seluruhnya.");
     }
     served?;
-    Ok(())
+    Ok(pool)
 }
 
 fn print_addresses(data_dir: &DataDir, port: u16, local_url: &str) {

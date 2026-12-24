@@ -90,6 +90,8 @@ struct SettingsPage<'a> {
     error: Option<&'a str>,
     /// A token or app secret was typed, and is now gone from the form.
     retype_secrets: bool,
+    /// How many messages the API mode would send at once.
+    held: i64,
     /// Why the worker stopped sending, if it did.
     account_error: Option<String>,
     /// How many incoming messages are open.
@@ -123,6 +125,7 @@ async fn page(
         retype_secrets: [&fields.token, &fields.app_secret]
             .iter()
             .any(|secret| !secret.trim().is_empty()),
+        held: settings::held_messages(&state.pool).await?,
         account_error: settings::account_error(&state.pool).await?,
         inbox: inbox::open_count(&state.pool).await?,
     }

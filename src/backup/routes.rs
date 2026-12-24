@@ -3,11 +3,13 @@
 use std::path::Path;
 use std::pin::Pin;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use anyhow::Context as _;
 use askama::Template;
 use axum::body::{Body, Bytes};
-use axum::extract::{Path as UrlPath, Query, State};
+use axum::extract::multipart::Multipart;
+use axum::extract::{DefaultBodyLimit, Path as UrlPath, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
@@ -18,10 +20,13 @@ use serde_json::json;
 use sqlx::SqlitePool;
 use time::{OffsetDateTime, PrimitiveDateTime};
 use tokio::fs::File;
+use tokio::io::AsyncWriteExt;
 use tokio::sync::{OwnedMutexGuard, oneshot};
+use tokio::time::timeout;
 use tokio_util::io::ReaderStream;
 
 use super::archive::Scratch;
+use super::restore::{self, RestoreError, Staged};
 use super::{Entry, FolderError, Kind, Status};
 use crate::app::AppState;
 use crate::auth::CurrentUser;
@@ -30,6 +35,13 @@ use crate::finance::date_label;
 use crate::{audit, csrf};
 
 const PAGE_PATH: &str = "/backup";
+const RESTORE_PATH: &str = "/backup/pulihkan";
+/// The largest backup that may be uploaded.
+const MAX_UPLOAD: u64 = 20 * 1024 * 1024 * 1024;
+/// An upload that brings nothing for this long is given up.
+const UPLOAD_IDLE: Duration = Duration::from_secs(60);
+/// What the admin types to confirm a restore.
+const CONFIRM_WORD: &str = "PULIHKAN";
 const FULL_BUSY: &str = "Backup lengkap sedang dibuat. Tunggu sampai selesai.";
 
 pub fn router() -> Router<AppState> {
@@ -43,6 +55,17 @@ pub fn router() -> Router<AppState> {
         .route("/backup/file/{name}", get(download_file))
         .route("/backup/sekarang", post(make_now))
         .route("/backup/folder", post(save_folder))
+        .route(
+            RESTORE_PATH,
+            get(restore_page)
+                .post(upload)
+                // Counted while it is written to the disk, see [`receive`].
+                .layer(DefaultBodyLimit::disable()),
+        )
+        .route("/backup/pulihkan/{name}", post(restore_listed))
+        .route("/backup/pulihkan/konfirmasi", post(confirm))
+        .route("/backup/pulihkan/batal", post(discard))
+        .route("/backup/pulihkan/tutup", post(dismiss))
 }
 
 /// What is wrong with the backups, for the home page and this one.
@@ -99,6 +122,28 @@ impl Health {
     }
 }
 
+/// What the latest restore did, for the home page and this one.
+pub struct RestoreNotice {
+    /// When the restored backup was made.
+    pub restored: Option<String>,
+    pub problems: Vec<String>,
+}
+
+impl RestoreNotice {
+    /// Never fails, like [`Health::read`].
+    pub async fn read(state: &AppState) -> RestoreNotice {
+        let notice = restore::Notice::read(&state.pool, &state.data_dir).await;
+        RestoreNotice {
+            restored: notice.restored.map(time_label),
+            problems: notice.problems,
+        }
+    }
+
+    pub fn any(&self) -> bool {
+        self.restored.is_some() || !self.problems.is_empty()
+    }
+}
+
 /// A backup file as the list shows it.
 struct Line {
     name: String,
@@ -114,6 +159,9 @@ struct Line {
 struct Page<'a> {
     user: Option<&'a CurrentUser>,
     backup: Health,
+    restore: RestoreNotice,
+    /// A backup waits to be confirmed.
+    staged: bool,
     last_ok: Option<String>,
     /// The second folder, as saved or as just typed.
     folder: &'a str,
@@ -196,6 +244,10 @@ async fn page(state: &AppState, user: &CurrentUser, said: Said<'_>) -> Result<Re
     let html = Page {
         user: Some(user),
         backup,
+        restore: RestoreNotice::read(state).await,
+        staged: restore::staged(&state.data_dir)
+            .await
+            .is_ok_and(|staged| staged.is_some()),
         last_ok: last_ok.map(time_label),
         folder: said.typed.unwrap_or(&saved),
         files,
@@ -423,20 +475,325 @@ async fn download_full(
     attachment(&state, &user, &path, name, Some(full)).await
 }
 
+/// The backup of that name. Only one in the list is opened, so that no name can
+/// lead elsewhere.
+async fn listed(state: &AppState, name: &str) -> Result<Entry, AppError> {
+    let data_dir = state.data_dir.clone();
+    tokio::task::spawn_blocking(move || super::list(&data_dir))
+        .await
+        .map_err(anyhow::Error::from)??
+        .into_iter()
+        .find(|entry| entry.name == name)
+        .ok_or(AppError::NotFound)
+}
+
 async fn download_file(
     State(state): State<AppState>,
     user: CurrentUser,
     UrlPath(name): UrlPath<String>,
 ) -> Result<Response, AppError> {
     require_admin(&user)?;
-    let data_dir = state.data_dir.clone();
-    // Only a name in the list is opened, so none can lead elsewhere.
-    let entry = tokio::task::spawn_blocking(move || super::list(&data_dir))
-        .await
-        .map_err(anyhow::Error::from)??
-        .into_iter()
-        .find(|entry| entry.name == name)
-        .ok_or(AppError::NotFound)?;
+    let entry = listed(&state, &name).await?;
     let path = state.data_dir.backups.join(&entry.name);
     attachment(&state, &user, &path, &entry.name, None).await
+}
+
+#[derive(Template)]
+#[template(path = "backup/pulihkan.html")]
+struct RestorePage<'a> {
+    user: Option<&'a CurrentUser>,
+    staged: &'a Staged,
+    /// In the time zone of the backup.
+    created: String,
+    error: Option<&'a str>,
+}
+
+/// Shown while the server restarts.
+#[derive(Template)]
+#[template(path = "backup/tunggu.html")]
+struct WaitPage;
+
+fn wait_page() -> Result<Response, AppError> {
+    let html = WaitPage.render().map_err(anyhow::Error::from)?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Html(html)).into_response())
+}
+
+/// The staged backup and the form to confirm it; the list if there is none.
+async fn staged_page(
+    state: &AppState,
+    user: &CurrentUser,
+    error: Option<&str>,
+) -> Result<Response, AppError> {
+    if restore::is_confirmed(&state.data_dir) {
+        return wait_page();
+    }
+    let Some(staged) = restore::staged(&state.data_dir).await? else {
+        return match error {
+            Some(_) => refused(state, user, &RestoreError::Gone).await,
+            None => Ok(Redirect::to(PAGE_PATH).into_response()),
+        };
+    };
+    let created = staged
+        .created()
+        .map(|at| time_label(super::local_time(at, staged.zone())))
+        .unwrap_or_default();
+    let html = RestorePage {
+        user: Some(user),
+        staged: &staged,
+        created,
+        error,
+    }
+    .render()
+    .map_err(anyhow::Error::from)?;
+    Ok(Html(html).into_response())
+}
+
+async fn restore_page(
+    State(state): State<AppState>,
+    user: CurrentUser,
+) -> Result<Response, AppError> {
+    require_admin(&user)?;
+    staged_page(&state, &user, None).await
+}
+
+/// The backup page, saying why a backup was not accepted.
+async fn refused(
+    state: &AppState,
+    user: &CurrentUser,
+    error: &RestoreError,
+) -> Result<Response, AppError> {
+    if let RestoreError::Internal(cause) = error {
+        eprintln!("failed to restore a backup: {cause:?}");
+    }
+    let message = error.to_string();
+    let said = Said {
+        error: Some(&message),
+        ..Said::default()
+    };
+    page(state, user, said).await
+}
+
+/// Work of a restore that goes on if the browser gives up, so that it never
+/// stops halfway.
+async fn carry_out<T: Send + 'static>(
+    state: &AppState,
+    work: impl Future<Output = Result<T, RestoreError>> + Send + 'static,
+) -> Result<T, RestoreError> {
+    in_background(state, async move { Ok(work.await) }).await?
+}
+
+/// Stages a backup file and shows what is in it. `upload` is removed after.
+async fn stage(
+    state: &AppState,
+    user: &CurrentUser,
+    path: &Path,
+    name: String,
+    upload: Option<Scratch>,
+) -> Result<Response, AppError> {
+    let (data_dir, path) = (state.data_dir.clone(), path.to_path_buf());
+    let stop = state.lifecycle.stopping().clone();
+    let work = async move {
+        let _upload = upload;
+        restore::stage_named(&data_dir, path, name, stop).await
+    };
+    match carry_out(state, work).await {
+        Ok(_) => Ok(Redirect::to(RESTORE_PATH).into_response()),
+        Err(error) => refused(state, user, &error).await,
+    }
+}
+
+async fn restore_listed(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    UrlPath(name): UrlPath<String>,
+) -> Result<Response, AppError> {
+    require_admin(&user)?;
+    let entry = listed(&state, &name).await?;
+    let path = state.data_dir.backups.join(&entry.name);
+    stage(&state, &user, &path, entry.name, None).await
+}
+
+async fn upload(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    multipart: Multipart,
+) -> Result<Response, AppError> {
+    require_admin(&user)?;
+    let name = format!("unggahan-{:032x}.zip", rand::random::<u128>());
+    // Removed when this is dropped, also if the browser goes away meanwhile.
+    let scratch = Scratch(state.data_dir.tmp.join(name));
+    let received = receive(multipart, &scratch.0, MAX_UPLOAD, UPLOAD_IDLE).await;
+    let message = match received {
+        Ok(name) => {
+            let path = scratch.0.clone();
+            return stage(&state, &user, &path, name, Some(scratch)).await;
+        }
+        Err(UploadError::NoFile) => "Pilih file backup dulu.",
+        Err(UploadError::TooLarge) => "File terlalu besar. Ukuran backup maksimal 20 GB.",
+        Err(UploadError::Broken) => {
+            "Unggahan terputus. Periksa sambungan, lalu unggah lagi. Lebih aman dari browser di \
+             PC server."
+        }
+        Err(UploadError::Write(error)) => {
+            return refused(&state, &user, &error.into()).await;
+        }
+    };
+    let said = Said {
+        error: Some(message),
+        ..Said::default()
+    };
+    page(&state, &user, said).await
+}
+
+#[derive(Debug)]
+enum UploadError {
+    NoFile,
+    TooLarge,
+    /// It ended too early, or brought nothing for too long.
+    Broken,
+    Write(std::io::Error),
+}
+
+/// Writes the uploaded file to `path`, a piece at a time, and returns the name
+/// it had.
+async fn receive(
+    mut multipart: Multipart,
+    path: &Path,
+    limit: u64,
+    idle: Duration,
+) -> Result<String, UploadError> {
+    let mut left = limit;
+    loop {
+        let field = timeout(idle, multipart.next_field()).await;
+        let Ok(Ok(field)) = field else {
+            return Err(UploadError::Broken);
+        };
+        let mut field = field.ok_or(UploadError::NoFile)?;
+        let wanted = field.name() == Some("file");
+        let name: String = field
+            .file_name()
+            .unwrap_or_default()
+            .chars()
+            .take(200)
+            .collect();
+        let mut file = match wanted {
+            true => Some(File::create(path).await.map_err(UploadError::Write)?),
+            false => None,
+        };
+        let mut empty = true;
+        loop {
+            let chunk = timeout(idle, field.chunk()).await;
+            let Ok(Ok(chunk)) = chunk else {
+                return Err(UploadError::Broken);
+            };
+            let Some(chunk) = chunk else { break };
+            empty &= chunk.is_empty();
+            left = left
+                .checked_sub(chunk.len() as u64)
+                .ok_or(UploadError::TooLarge)?;
+            if let Some(file) = &mut file {
+                file.write_all(&chunk).await.map_err(UploadError::Write)?;
+            }
+        }
+        if let Some(mut file) = file {
+            file.flush().await.map_err(UploadError::Write)?;
+            // Browsers send an empty, nameless part when no file is chosen.
+            return if empty && name.is_empty() {
+                Err(UploadError::NoFile)
+            } else {
+                Ok(name)
+            };
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ConfirmForm {
+    /// Which staging the page showed.
+    id: String,
+    kata: String,
+}
+
+async fn confirm(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Form(form): Form<ConfirmForm>,
+) -> Result<Response, AppError> {
+    require_admin(&user)?;
+    if form.kata.trim() != CONFIRM_WORD {
+        let message = "Belum dipulihkan. Ketik PULIHKAN dengan huruf besar semua.";
+        return staged_page(&state, &user, Some(message)).await;
+    }
+    let (data_dir, lifecycle) = (state.data_dir.clone(), state.lifecycle.clone());
+    let username = user.username.clone();
+    let work = async move {
+        restore::confirm_as(&data_dir, &form.id, &username).await?;
+        // Not left to the request, which may be gone by now.
+        lifecycle.request_restart();
+        Ok(())
+    };
+    match carry_out(&state, work).await {
+        Ok(()) => wait_page(),
+        Err(error) => refused(&state, &user, &error).await,
+    }
+}
+
+async fn discard(State(state): State<AppState>, user: CurrentUser) -> Result<Response, AppError> {
+    require_admin(&user)?;
+    let data_dir = state.data_dir.clone();
+    match carry_out(&state, async move { restore::discard(&data_dir).await }).await {
+        Ok(()) => Ok(Redirect::to(PAGE_PATH).into_response()),
+        Err(error) => refused(&state, &user, &error).await,
+    }
+}
+
+async fn dismiss(State(state): State<AppState>, user: CurrentUser) -> Result<Response, AppError> {
+    require_admin(&user)?;
+    restore::dismiss(&state.pool, &state.data_dir).await?;
+    Ok(Redirect::to("/").into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use axum::extract::{FromRequest, Request};
+    use futures_util::StreamExt;
+
+    use super::*;
+
+    const START: &[u8] =
+        b"--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.zip\"\r\n\r\n12345";
+
+    async fn upload_of(body: Body) -> Multipart {
+        let request = Request::post("/")
+            .header(header::CONTENT_TYPE, "multipart/form-data; boundary=b")
+            .body(body)
+            .unwrap();
+        Multipart::from_request(request, &()).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_upload_is_counted_and_not_waited_for_without_end() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("a.zip");
+        let long = Duration::from_secs(60);
+        let whole = [START, b"\r\n--b--\r\n"].concat();
+
+        let upload = upload_of(Body::from(whole.clone())).await;
+        let name = receive(upload, &path, 5, long).await.unwrap();
+        assert_eq!(name, "a.zip");
+        assert_eq!(fs::read(&path).unwrap(), b"12345");
+
+        let upload = upload_of(Body::from(whole)).await;
+        let result = receive(upload, &path, 4, long).await;
+        assert!(matches!(result, Err(UploadError::TooLarge)), "{result:?}");
+
+        let first = futures_util::stream::iter([Ok::<_, std::io::Error>(START)]);
+        let silent = Body::from_stream(first.chain(futures_util::stream::pending()));
+        let upload = upload_of(silent).await;
+        let result = receive(upload, &path, 5, Duration::from_millis(50)).await;
+        assert!(matches!(result, Err(UploadError::Broken)), "{result:?}");
+    }
 }
