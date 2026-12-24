@@ -163,6 +163,8 @@ struct Page<'a> {
     /// A backup waits to be confirmed.
     staged: bool,
     last_ok: Option<String>,
+    /// The data comes from a backup.
+    restored: bool,
     /// The second folder, as saved or as just typed.
     folder: &'a str,
     /// `None` if the backups could not be listed.
@@ -221,9 +223,15 @@ struct Said<'a> {
 /// The page, with what of the status and the list can be read.
 async fn page(state: &AppState, user: &CurrentUser, said: Said<'_>) -> Result<Response, AppError> {
     let status = super::status(&state.pool).await;
-    let (last_ok, saved) = status
+    let (last_ok, restored, saved) = status
         .as_ref()
-        .map(|status| (status.last_ok, status.second_folder.clone()))
+        .map(|status| {
+            (
+                status.last_ok,
+                status.restored,
+                status.second_folder.clone(),
+            )
+        })
         .unwrap_or_default();
     let mut backup = Health::from_read(status);
     if said.just_failed {
@@ -249,6 +257,7 @@ async fn page(state: &AppState, user: &CurrentUser, said: Said<'_>) -> Result<Re
             .await
             .is_ok_and(|staged| staged.is_some()),
         last_ok: last_ok.map(time_label),
+        restored,
         folder: said.typed.unwrap_or(&saved),
         files,
         error: said.error,

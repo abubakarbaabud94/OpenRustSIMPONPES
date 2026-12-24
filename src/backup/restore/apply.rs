@@ -11,15 +11,20 @@ use anyhow::Context;
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection, SqliteConnection, SqlitePool};
 use time::OffsetDateTime;
+use tokio::sync::MutexGuard;
 use tokio::time::timeout;
 
 use super::{
-    CANCELLED, DATABASE, ERROR, KEPT, MARKER, PHOTOS, SIDES, WORK, archive, beside, clear, code,
-    in_background, is_busy, is_damage, remove_if_there, staged, tell, write_file,
+    CANCELLED, DATABASE, ERROR, KEPT, MARKER, PHOTOS, SIDES, WORK, archive, beside, clear,
+    close_staged, code, in_background, is_busy, is_damage, open_staged, remove_if_there, seal,
+    staged, tell, write_file,
 };
 use crate::backup::archive::PhotoProblems;
-use crate::backup::{Kind, create_without_migrating, local_time, stamp};
+use crate::backup::{
+    BUSY, Kind, REPLACED_KEY, create_unmigrated_locked, list_in_background, local_time, stamp,
+};
 use crate::config::DataDir;
+use crate::finance::settings;
 
 /// How long the old database may stay in use by work of before the restart.
 const RELEASE_WAIT: Duration = Duration::from_secs(30);
@@ -28,6 +33,11 @@ const AGAIN_AFTER: Duration = Duration::from_millis(250);
 const REASON: &str = "alasan";
 /// What SQLite had next to the old database.
 const OLD: &str = "lama";
+/// How long another backup may go on. One can hang for good, as when the drive
+/// of the second folder does not answer.
+const BACKUP_WAIT: Duration = Duration::from_secs(30);
+const BACKUP_RUNS: &str = "backup lain masih berjalan, mungkin macet di folder kedua. Kosongkan Folder kedua di halaman \
+     Backup, nyalakan ulang PC server, lalu pulihkan lagi";
 const IN_USE: &str = "database masih dipakai pekerjaan lain. Tunggu beberapa menit, lalu coba lagi";
 /// How the folder with the files of a damaged database is called.
 const RAW_PREFIX: &str = "rusak-";
@@ -49,18 +59,20 @@ pub enum Moment {
     FirstPhotoBack,
     PhotosBack,
     OldDatabaseClosed,
+    OldBackupsNamed,
     OldFilesAside,
     DatabaseReplaced,
     MarkerRemoved,
 }
 
 impl Moment {
-    pub const ALL: [Moment; 8] = [
+    pub const ALL: [Moment; 9] = [
         Moment::BackupMade,
         Moment::BackupRemembered,
         Moment::FirstPhotoBack,
         Moment::PhotosBack,
         Moment::OldDatabaseClosed,
+        Moment::OldBackupsNamed,
         Moment::OldFilesAside,
         Moment::DatabaseReplaced,
         Moment::MarkerRemoved,
@@ -85,6 +97,8 @@ struct Run<'a> {
     data_dir: &'a DataDir,
     now: OffsetDateTime,
     wait: Duration,
+    /// For another backup to end.
+    backup_wait: Duration,
     /// Of the server cycle before this one.
     old_pool: Option<&'a SqlitePool>,
     power_cut: Option<Moment>,
@@ -126,39 +140,46 @@ pub async fn apply_with(
     old_pool: Option<&SqlitePool>,
     power_cut: Option<Moment>,
 ) -> anyhow::Result<Option<Applied>> {
-    let _guard = WORK.lock().await;
-    let marked = data_dir.restore.join(MARKER).try_exists();
-    if !marked.context("folder data/restore tidak bisa dibaca")? {
-        if data_dir.restore.join(CANCELLED).try_exists()? {
-            finish_cancelling(data_dir).await?;
-            return Ok(None);
-        }
-        // Never confirmed, or a restore that was done but for the cleaning up.
-        // Without the marker it does nothing, so it may also stay.
-        if let Err(error) = clear(data_dir).await {
-            eprintln!("failed to remove what was staged: {error:?}");
-        }
-        return Ok(None);
-    }
-    let run = Run {
+    Run {
         data_dir,
         now,
         wait,
+        backup_wait: BACKUP_WAIT,
         old_pool,
         power_cut,
-    };
-    match run.all_steps().await {
-        Ok(applied) => Ok(Some(applied)),
-        Err(Ended::PowerCut) => Ok(None),
-        Err(Ended::Cancelled(error)) => {
-            eprintln!("Pemulihan dibatalkan: {error:?}");
-            cancel(data_dir, &error).await?;
-            Ok(None)
-        }
     }
+    .apply()
+    .await
 }
 
 impl Run<'_> {
+    async fn apply(&self) -> anyhow::Result<Option<Applied>> {
+        let data_dir = self.data_dir;
+        let _guard = WORK.lock().await;
+        let marked = data_dir.restore.join(MARKER).try_exists();
+        if !marked.context("folder data/restore tidak bisa dibaca")? {
+            if data_dir.restore.join(CANCELLED).try_exists()? {
+                finish_cancelling(data_dir).await?;
+                return Ok(None);
+            }
+            // Never confirmed, or a restore that was done but for the cleaning up.
+            // Without the marker it does nothing, so it may also stay.
+            if let Err(error) = clear(data_dir).await {
+                eprintln!("failed to remove what was staged: {error:?}");
+            }
+            return Ok(None);
+        }
+        match self.all_steps().await {
+            Ok(applied) => Ok(Some(applied)),
+            Err(Ended::PowerCut) => Ok(None),
+            Err(Ended::Cancelled(error)) => {
+                eprintln!("Pemulihan dibatalkan: {error:?}");
+                cancel(data_dir, &error).await?;
+                Ok(None)
+            }
+        }
+    }
+
     fn reach(&self, moment: Moment) -> Result<(), Ended> {
         if self.power_cut == Some(moment) {
             return Err(Ended::PowerCut);
@@ -220,6 +241,10 @@ impl Run<'_> {
                 notice.push(raw_notice(&self.copy_raw().await?));
             }
             self.reach(Moment::OldDatabaseClosed)?;
+            // So that none is added after they are named.
+            let _guard = self.no_backup().await?;
+            self.name_old_backups().await?;
+            self.reach(Moment::OldBackupsNamed)?;
             self.replace().await?;
         }
 
@@ -245,6 +270,41 @@ impl Run<'_> {
             eprintln!("failed to clean up after the restore: {error:?}");
         }
         Ok(Applied { kept })
+    }
+
+    /// Waits until no backup is being made, and keeps it so.
+    async fn no_backup(&self) -> anyhow::Result<MutexGuard<'static, ()>> {
+        timeout(self.backup_wait, BUSY.lock())
+            .await
+            .map_err(|_| anyhow::anyhow!(BACKUP_RUNS))
+    }
+
+    /// Writes into the staged database which daily backups are of the data that
+    /// it replaces. A second run does it again.
+    async fn name_old_backups(&self) -> anyhow::Result<()> {
+        let listed = list_in_background(self.data_dir).await;
+        let names: Vec<String> = listed
+            .unwrap_or_else(|error| {
+                // Not worth keeping the old data for.
+                eprintln!("failed to list the backups from before the restore: {error:?}");
+                Vec::new()
+            })
+            .into_iter()
+            .filter(|entry| entry.kind == Kind::Harian)
+            .map(|entry| entry.name)
+            .collect();
+        let database = self.data_dir.restore.join(DATABASE);
+        let write = async {
+            let mut conn = open_staged(&database).await?;
+            let written = settings::set_in(&mut conn, REPLACED_KEY, &names.join("\n")).await;
+            // Whatever came of it, as Windows cannot move a file that is open.
+            close_staged(conn).await?;
+            written?;
+            in_background(move || seal(&database)).await
+        };
+        write
+            .await
+            .context("backup yang disiapkan tidak bisa ditulis")
     }
 
     async fn remembered(&self) -> anyhow::Result<Option<String>> {
@@ -279,7 +339,8 @@ impl Run<'_> {
         if is_damaged(&self.data_dir.db_path).await {
             return self.copy_raw().await;
         }
-        let made = create_without_migrating(self.data_dir, Kind::Pemulihan, self.now).await;
+        let guard = self.no_backup().await?;
+        let made = create_unmigrated_locked(self.data_dir, Kind::Pemulihan, self.now, guard).await;
         match made {
             Ok(path) => Ok(path
                 .file_name()

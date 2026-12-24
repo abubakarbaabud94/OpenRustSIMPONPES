@@ -60,6 +60,7 @@ const NOTICE: &str = "pemulihan.txt";
 /// to those of an old one: SQLite would write their content into it.
 const SIDES: [&str; 3] = ["-wal", "-shm", "-journal"];
 
+/// When the restore was confirmed. Stays when the notice of it is dismissed.
 const RESTORED_AT_KEY: &str = "backup_restored_at";
 /// When the restored backup was made.
 const RESTORED_FROM_KEY: &str = "backup_restored_from";
@@ -511,12 +512,16 @@ impl Notice {
     }
 }
 
+/// When the data in use was restored, if it was.
+pub(super) async fn restored_at(pool: &SqlitePool) -> anyhow::Result<Option<OffsetDateTime>> {
+    let stored = settings::get(pool, RESTORED_AT_KEY).await?;
+    Ok(stored.and_then(|at| OffsetDateTime::parse(&at, &Rfc3339).ok()))
+}
+
 /// Stops showing the [`Notice`]. The activity log keeps the restore.
 pub(super) async fn dismiss(pool: &SqlitePool, data_dir: &DataDir) -> anyhow::Result<()> {
     let mut conn = pool.acquire().await?;
-    for key in [RESTORED_AT_KEY, RESTORED_FROM_KEY] {
-        super::delete(&mut conn, key).await?;
-    }
+    super::delete(&mut conn, RESTORED_FROM_KEY).await?;
     let data_dir = data_dir.clone();
     in_background(move || forget(&data_dir)).await
 }

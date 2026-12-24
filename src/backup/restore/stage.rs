@@ -22,7 +22,7 @@ use super::{
     SIDES, Staged, Summary, WORK, archive, beside, clear, code, in_background, write_file,
 };
 use crate::backup::archive::PhotoProblems;
-use crate::backup::{LAST_ERROR_KEY, PHOTO_ERROR_KEY, SECOND_ERROR_KEY};
+use crate::backup::{LAST_ERROR_KEY, PHOTO_ERROR_KEY, REPLACED_KEY, SECOND_ERROR_KEY};
 use crate::config::DataDir;
 use crate::finance::settings;
 use crate::wa::{outbox, settings as wa_settings};
@@ -348,7 +348,12 @@ async fn change(conn: &mut SqliteConnection, staged: &mut Staged) -> Result<(), 
     wa_settings::set_manual_in(&mut tx).await?;
     outbox::fail_waiting_in(&mut tx, outbox::FROM_BACKUP).await?;
     // They are about backups made elsewhere or long ago.
-    for key in [LAST_ERROR_KEY, SECOND_ERROR_KEY, PHOTO_ERROR_KEY] {
+    for key in [
+        LAST_ERROR_KEY,
+        SECOND_ERROR_KEY,
+        PHOTO_ERROR_KEY,
+        REPLACED_KEY,
+    ] {
         crate::backup::delete(&mut tx, key).await?;
     }
     settings::set_in(&mut tx, RESTORED_AT_KEY, &now).await?;

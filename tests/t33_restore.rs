@@ -1111,6 +1111,184 @@ async fn a_backup_of_a_pc_with_a_wrong_clock_is_accepted() {
     }
 }
 
+// --- Daily backups around a restore -------------------------------------------
+
+const NOT_YET: &str = "Belum ada backup harian sejak data dipulihkan.";
+
+/// The daily backups in a folder, newest first.
+fn dailies(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(folder)
+        .unwrap()
+        .map(|item| item.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with("-harian.zip"))
+        .collect();
+    names.sort_by(|a, b| b.cmp(a));
+    names
+}
+
+/// The NIS of all santri in a backup.
+async fn nis_in(zip: &Path) -> String {
+    let tmp = tempfile::tempdir().unwrap();
+    let copy = tmp.path().join("isi.db");
+    fs::write(&copy, entry(zip, "data.db")).unwrap();
+    let pool = open(&copy).await;
+    let nis = one::<Option<String>>(&pool, NIS).await;
+    pool.close().await;
+    nis.unwrap_or_default()
+}
+
+/// What the scheduler does every hour, `after` the first hour of the tests.
+async fn tick(app: &TestApp, after: time::Duration) {
+    backup::run_daily(&app.state.pool, &app.state.data_dir, MORNING + after)
+        .await
+        .unwrap();
+}
+
+async fn set_second(app: &TestApp, folder: &Path) {
+    let admin: i64 = one(&app.state.pool, "SELECT id FROM users ORDER BY id").await;
+    backup::set_second_folder(&app.state.pool, admin, folder.to_str().unwrap())
+        .await
+        .unwrap();
+}
+
+/// The PC died. On the new one a daily backup is made of the temporary data of
+/// the wizard before the real data is back.
+#[tokio::test]
+async fn a_backup_of_the_data_before_never_reaches_the_second_folder() {
+    const REAL: &str = "openrustsimponpes-20260301-100000-harian.zip";
+    const TEMPORARY: &str = "openrustsimponpes-20260301-120000-harian.zip";
+    const RESTORED: &str = "openrustsimponpes-20260301-130000-harian.zip";
+    const NEXT_DAY: &str = "openrustsimponpes-20260302-100000-harian.zip";
+    let hours = time::Duration::hours;
+    let stick = tempfile::tempdir().unwrap();
+    let old = pondok().await;
+    set_second(&old, stick.path()).await;
+    tick(&old, hours(0)).await;
+    assert_eq!(dailies(stick.path()), [REAL]);
+
+    let mut new = TestApp::new().await;
+    let backups = new.state.data_dir.backups.clone();
+    tick(&new, hours(2)).await;
+    assert_eq!(dailies(&backups), [TEMPORARY]);
+    restore_file(&mut new, &stick.path().join(REAL)).await;
+    tick(&new, hours(3)).await;
+    assert_eq!(dailies(&backups), [RESTORED, TEMPORARY]);
+    assert_eq!(dailies(stick.path()), [RESTORED, REAL]);
+    assert_eq!(nis_in(&stick.path().join(RESTORED)).await, "001");
+
+    // That one counts as today's.
+    tick(&new, hours(4)).await;
+    assert_eq!(dailies(&backups).len(), 2);
+
+    tick(&new, hours(24)).await;
+    for folder in [stick.path(), &backups] {
+        assert_eq!(dailies(folder), [NEXT_DAY, RESTORED]);
+        for name in dailies(folder) {
+            assert_eq!(nis_in(&folder.join(name)).await, "001");
+        }
+    }
+}
+
+/// On the same PC. The time in the name of a backup does not say whether it was
+/// made before the restore: the clock may have been wrong, or the zone another.
+#[tokio::test]
+async fn the_first_tick_after_a_restore_backs_up_the_restored_data() {
+    let hours = time::Duration::hours;
+    for ahead in [
+        time::Duration::ZERO,
+        time::Duration::SECOND,
+        time::Duration::minutes(4),
+        hours(3),
+    ] {
+        let mut app = pondok().await;
+        let backups = app.state.data_dir.backups.clone();
+        let zip = full_backup(&app).await;
+        app.create_santri("002", "Baru", "P", None).await;
+        tick(&app, ahead).await;
+        let before = dailies(&backups);
+        restore_file(&mut app, &zip).await;
+        let stick = tempfile::tempdir().unwrap();
+        set_second(&app, stick.path()).await;
+
+        // The old backup is of today, and from some moment on not in the future.
+        for hour in [0, 1, 4, 5] {
+            tick(&app, hours(hour)).await;
+        }
+        let made = dailies(stick.path());
+        assert_eq!(made.len(), 1, "{ahead}: one, and not the old one");
+        assert_eq!(nis_in(&stick.path().join(&made[0])).await, "001", "{ahead}");
+        assert_eq!(dailies(&backups).len(), 2, "{ahead}");
+
+        // The day is kept as it was restored, whatever the names say.
+        tick(&app, hours(24)).await;
+        for folder in [stick.path(), &backups] {
+            let kept = dailies(folder);
+            assert_eq!(kept.len(), 2, "{ahead}");
+            assert_eq!(kept[1], made[0], "{ahead}");
+            assert!(!kept.contains(&before[0]), "{ahead}");
+        }
+    }
+}
+
+/// Neither the time of the restore nor closing its notice changes what counts.
+#[tokio::test]
+async fn a_wrong_clock_at_the_restore_does_not_disturb_the_daily_backups() {
+    for at in ["2099-01-01T00:00:00Z", "1970-01-01T00:00:00Z", "rusak"] {
+        let mut app = pondok().await;
+        let backups = app.state.data_dir.backups.clone();
+        let zip = full_backup(&app).await;
+        tick(&app, time::Duration::ZERO).await;
+        restore_file(&mut app, &zip).await;
+        set(&app.state.pool, "backup_restored_at", at).await;
+        app.login("admin", PASSWORD).await;
+        assert_goes_to(&app.post_form("/backup/pulihkan/tutup", &[]).await, "/");
+
+        for hour in 1..5 {
+            tick(&app, time::Duration::hours(hour)).await;
+        }
+        assert_eq!(dailies(&backups).len(), 2, "{at}: one new one");
+        for day in 1..4 {
+            tick(&app, time::Duration::days(day)).await;
+            tick(&app, time::Duration::days(day) + time::Duration::HOUR).await;
+        }
+        assert_eq!(dailies(&backups).len(), 1 + 3, "{at}: one a day");
+    }
+}
+
+#[tokio::test]
+async fn the_status_does_not_count_a_backup_from_before_the_restore() {
+    let mut app = pondok().await;
+    run(
+        &app.state.pool,
+        "UPDATE pondok_profile SET created_at = '2020-01-01T00:00:00Z'",
+    )
+    .await;
+    let zip = full_backup(&app).await;
+    let now = OffsetDateTime::now_utc();
+    let make = async |app: &TestApp| {
+        backup::run_daily(&app.state.pool, &app.state.data_dir, now)
+            .await
+            .unwrap();
+    };
+    make(&app).await;
+    assert!(!app.get("/backup").await.body.contains("Belum ada backup"));
+    restore_file(&mut app, &zip).await;
+    app.login("admin", PASSWORD).await;
+    app.post_form("/backup/pulihkan/tutup", &[]).await;
+
+    let page = app.get("/backup").await;
+    assert_shows(&page, NOT_YET);
+    assert!(!page.body.contains("Backup belum berhasil sejak"));
+    let long_ago = db::timestamp(now - time::Duration::days(3)).unwrap();
+    set(&app.state.pool, "backup_restored_at", &long_ago).await;
+    assert_shows(&app.get("/").await, "Backup belum berhasil sejak");
+
+    make(&app).await;
+    let page = app.get("/backup").await;
+    assert_shows(&page, "Backup harian terakhir:");
+    assert!(!page.body.contains("Backup belum berhasil sejak"));
+}
+
 /// The profile comes from outside: it must not lead to a photo or elsewhere.
 #[tokio::test]
 async fn only_a_logo_is_taken_for_the_logo() {

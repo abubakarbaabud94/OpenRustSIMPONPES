@@ -7,6 +7,7 @@ mod archive;
 pub mod restore;
 pub mod routes;
 
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -32,6 +33,10 @@ const SECOND_FOLDER_KEY: &str = "backup_second_folder";
 const SECOND_ERROR_KEY: &str = "backup_second_error";
 const SECOND_ID_KEY: &str = "backup_second_id";
 const PHOTO_ERROR_KEY: &str = "backup_photo_error";
+/// The names of the daily backups that were there at the last restore, one a
+/// line: they hold the data from before it. Written down then, as the time in a
+/// name cannot tell: the clock may have been wrong, or the zone another.
+const REPLACED_KEY: &str = "backup_before_restore";
 
 /// The file in the second folder that says whose it is.
 const MARKER_FILE: &str = ".openrustsimponpes-backup";
@@ -87,6 +92,8 @@ pub struct Entry {
 pub struct Status {
     /// When the newest daily backup was made, in local time.
     pub last_ok: Option<PrimitiveDateTime>,
+    /// The data comes from a backup.
+    pub restored: bool,
     /// Why the latest automatic backup failed.
     pub last_error: Option<String>,
     /// Why the latest copy to the second folder failed.
@@ -95,7 +102,7 @@ pub struct Status {
     /// Which photos could not be put in a backup.
     pub photo_error: Option<String>,
     /// Set when there has been no daily backup for too long: the day of the
-    /// last one, or of the installation if there never was one.
+    /// last one, or of the restore or the installation if there is none since.
     pub overdue_since: Option<Date>,
     /// Daily backups are dated well ahead of the clock, so the clock is behind.
     pub clock_wrong: bool,
@@ -174,14 +181,24 @@ pub async fn create_without_migrating(
     kind: Kind,
     now: OffsetDateTime,
 ) -> anyhow::Result<PathBuf> {
+    create_unmigrated_locked(data_dir, kind, now, BUSY.lock().await).await
+}
+
+async fn create_unmigrated_locked(
+    data_dir: &DataDir,
+    kind: Kind,
+    now: OffsetDateTime,
+    guard: MutexGuard<'static, ()>,
+) -> anyhow::Result<PathBuf> {
     let pool = db::open_unmigrated(data_dir).await?;
-    let made = create(&pool, data_dir, kind, now).await;
+    let made = create_locked(&pool, data_dir, kind, now, guard).await;
     pool.close().await;
-    made
+    made.map(Made::keep)
 }
 
 /// Makes the daily backup, unless today has one or the program is not set up.
-/// With one, only a copy that the second folder missed is made.
+/// With one, only a copy that the second folder missed is made. One of the data
+/// from before a restore does not count.
 pub async fn run_daily(
     pool: &SqlitePool,
     data_dir: &DataDir,
@@ -194,10 +211,12 @@ pub async fn run_daily(
     let guard = BUSY.lock().await;
     // Without the list it cannot be told what is there: making a backup every
     // hour would fill the disk.
-    let entries = list_in_background(data_dir).await?;
+    let mut entries = list_in_background(data_dir).await?;
+    let replaced = replaced(pool).await;
+    entries.retain(|entry| !replaced.contains(&entry.name));
     match newest_daily(entries, local) {
         Some(entry) if entry.created.date() == local.date() => {
-            retry_second(pool, data_dir, entry.name, local.date(), guard).await
+            retry_second(pool, data_dir, entry.name, replaced, local.date(), guard).await
         }
         _ => create_locked(pool, data_dir, Kind::Harian, now, guard)
             .await
@@ -212,7 +231,7 @@ pub async fn status(pool: &SqlitePool) -> anyhow::Result<Status> {
     let mut unreadable = false;
     let stored = settings::get(pool, LAST_ERROR_KEY).await;
     let mut last_error = readable(stored, &mut unreadable);
-    let entries = match list_in_background(&data_dir).await {
+    let mut entries = match list_in_background(&data_dir).await {
         Ok(entries) => entries,
         Err(error) => {
             last_error = Some(format!("{error:#}"));
@@ -223,13 +242,18 @@ pub async fn status(pool: &SqlitePool) -> anyhow::Result<Status> {
     let clock_wrong = entries
         .iter()
         .any(|entry| entry.kind == Kind::Harian && entry.created > ahead);
+    let replaced = replaced(pool).await;
+    entries.retain(|entry| !replaced.contains(&entry.name));
     let has_daily = entries.iter().any(|entry| entry.kind == Kind::Harian);
     let last_ok = newest_daily(entries, local).map(|entry| entry.created);
+    let restored = restore::restored_at(pool).await;
+    let restored = readable(restored, &mut unreadable).map(|at| local_time(at, zone));
     let since = match last_ok {
         Some(made) => Some(made),
         // All are dated in the future: the clock is what is wrong, and no day
         // can be told since which there was none.
         None if has_daily => None,
+        None if restored.is_some() => restored,
         None => readable(installed_at(pool, zone).await, &mut unreadable),
     };
     let overdue_since = since
@@ -240,6 +264,7 @@ pub async fn status(pool: &SqlitePool) -> anyhow::Result<Status> {
     let photo_error = settings::get(pool, PHOTO_ERROR_KEY).await;
     Ok(Status {
         last_ok,
+        restored: restored.is_some(),
         last_error,
         second_error: readable(second_error, &mut unreadable),
         second_folder: readable(second_folder, &mut unreadable),
@@ -283,6 +308,19 @@ fn newest_daily(entries: Vec<Entry>, now: PrimitiveDateTime) -> Option<Entry> {
     entries
         .into_iter()
         .find(|entry| entry.kind == Kind::Harian && entry.created <= latest)
+}
+
+/// The names in [`REPLACED_KEY`]. If they cannot be read, every backup counts:
+/// one that is made anew every hour would fill the disk.
+async fn replaced(pool: &SqlitePool) -> HashSet<String> {
+    let names = settings::get(pool, REPLACED_KEY)
+        .await
+        .unwrap_or_else(|error| {
+            eprintln!("failed to read which backups are from before the restore: {error:?}");
+            None
+        });
+    let names = names.unwrap_or_default();
+    names.lines().map(str::to_owned).collect()
 }
 
 fn local_time(now: OffsetDateTime, zone: Zone) -> PrimitiveDateTime {
@@ -365,6 +403,7 @@ async fn retry_second(
     pool: &SqlitePool,
     data_dir: &DataDir,
     name: String,
+    replaced: HashSet<String>,
     today: Date,
     guard: MutexGuard<'static, ()>,
 ) -> anyhow::Result<()> {
@@ -387,6 +426,7 @@ async fn retry_second(
                 &second,
                 Kind::Harian,
                 &name,
+                &replaced,
                 today,
             )
         });
@@ -609,6 +649,10 @@ async fn make(
             Err(error) => (None, Some(unreadable_setting(error))),
         },
     };
+    let replaced = match kind {
+        Kind::Harian => replaced(pool).await,
+        _ => HashSet::new(),
+    };
     let tmp = data_dir.tmp.clone();
     tokio::task::spawn_blocking(move || {
         fs::create_dir_all(&tmp).with_context(|| format!("gagal membuat folder {}", tmp.display()))
@@ -633,6 +677,7 @@ async fn make(
             &database.0,
             &manifest,
             second.as_ref(),
+            &replaced,
         );
         (made, guard)
     })
@@ -651,6 +696,7 @@ fn store(
     database: &Path,
     manifest: &[u8],
     second: Option<&Second>,
+    replaced: &HashSet<String>,
 ) -> anyhow::Result<Made> {
     let full = kind == Kind::Lengkap;
     let folder = if full {
@@ -693,10 +739,18 @@ fn store(
     if let Err(error) = archive::sync_folder(&data_dir.root) {
         eprintln!("{error:#}");
     }
-    prune(folder, kind, &name, local.date());
+    prune(folder, kind, &name, replaced, local.date());
 
     let second_error = second.and_then(|second| {
-        copy_to_second(&data_dir.uploads, &path, second, kind, &name, local.date())
+        copy_to_second(
+            &data_dir.uploads,
+            &path,
+            second,
+            kind,
+            &name,
+            replaced,
+            local.date(),
+        )
     });
     Ok(Made {
         path,
@@ -714,6 +768,7 @@ fn copy_to_second(
     second: &Second,
     kind: Kind,
     name: &str,
+    replaced: &HashSet<String>,
     today: Date,
 ) -> Option<String> {
     let folder = &second.folder;
@@ -738,7 +793,7 @@ fn copy_to_second(
     };
     let error = match copy() {
         Ok(()) => {
-            prune(folder, kind, name, today);
+            prune(folder, kind, name, replaced, today);
             problems.message()
         }
         Err(error) => Some(format!(
@@ -754,8 +809,10 @@ fn copy_to_second(
 
 /// Removes the old backups of one kind, now that `made` is safely stored. Daily
 /// backups are kept by day: all of today's, the last of each earlier day, for 30
-/// days with a backup. Of the other kinds the 5 newest stay.
-fn prune(folder: &Path, kind: Kind, made: &str, today: Date) {
+/// days with a backup. One of the data from before a restore, named in
+/// `replaced`, is the last of its day only if there is no other. Of the other
+/// kinds the 5 newest stay.
+fn prune(folder: &Path, kind: Kind, made: &str, replaced: &HashSet<String>, today: Date) {
     let entries = match list_folder(folder) {
         Ok(entries) => entries,
         Err(error) => {
@@ -763,6 +820,12 @@ fn prune(folder: &Path, kind: Kind, made: &str, today: Date) {
             return;
         }
     };
+    let of_now = |entry: &&Entry| entry.kind == kind && !replaced.contains(&entry.name);
+    let renewed: HashSet<Date> = entries
+        .iter()
+        .filter(of_now)
+        .map(|entry| entry.created.date())
+        .collect();
     let old = entries
         .into_iter()
         .filter(|entry| entry.kind == kind && entry.name != made);
@@ -774,6 +837,8 @@ fn prune(folder: &Path, kind: Kind, made: &str, today: Date) {
             let day = entry.created.date();
             if day == today {
                 true
+            } else if replaced.contains(&entry.name) && renewed.contains(&day) {
+                false
             } else if day != last_day && kept < KEEP_DAYS {
                 last_day = day;
                 kept += 1;
@@ -883,7 +948,15 @@ mod tests {
         // The zip is begun, then its database cannot be read.
         let missing = data_dir.tmp.join("tidak-ada.db");
 
-        let made = store(&data_dir, Kind::Harian, day(30), &missing, b"{}", None);
+        let made = store(
+            &data_dir,
+            Kind::Harian,
+            day(30),
+            &missing,
+            b"{}",
+            None,
+            &HashSet::new(),
+        );
 
         let error = made.err().expect("fails");
         assert!(format!("{error:#}").contains("tidak-ada.db"), "{error:#}");
@@ -909,7 +982,16 @@ mod tests {
         fs::write(&database, "isi").unwrap();
         let at = time::macros::datetime!(2026-03-01 10:00);
 
-        let made = store(&data_dir, Kind::Lengkap, at, &database, b"{}", None).unwrap();
+        let made = store(
+            &data_dir,
+            Kind::Lengkap,
+            at,
+            &database,
+            b"{}",
+            None,
+            &HashSet::new(),
+        )
+        .unwrap();
         drop(made);
 
         assert_eq!(fs::read_dir(&data_dir.tmp).unwrap().count(), 0);

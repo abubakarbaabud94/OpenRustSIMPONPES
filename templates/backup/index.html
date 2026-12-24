@@ -14,7 +14,7 @@
 {% if let Some(detail) = backup.second_error %}
 <p class="muted">Keterangan folder kedua: {{ detail }}</p>
 {% endif %}
-<p>{% if let Some(made) = last_ok %}Backup harian terakhir: {{ made }}.{% else %}Belum ada backup harian.{% endif %}</p>
+<p>{% if let Some(made) = last_ok %}Backup harian terakhir: {{ made }}.{% else if restored %}Belum ada backup harian sejak data dipulihkan.{% else %}Belum ada backup harian.{% endif %}</p>
 
 <h2>Unduh backup lengkap</h2>
 <p>Berisi database dan semua foto. Disiapkan dulu, jadi tunggu sampai unduhan muncul. Jangan ditekan berulang.</p>
