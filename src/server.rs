@@ -236,7 +236,7 @@ async fn cycle(
     Ok(pool)
 }
 
-fn print_addresses(data_dir: &DataDir, port: u16, local_url: &str) {
+pub(crate) fn print_addresses(data_dir: &DataDir, port: u16, local_url: &str) {
     println!("OpenRustSIMPONPES berjalan.");
     println!("Folder data : {}", data_dir.root.display());
     println!("Di PC ini   : {local_url}");
@@ -275,7 +275,7 @@ async fn point_to_running(port: u16, open_browser: bool) -> anyhow::Result<()> {
 
 /// Whether `GET /health` on this PC answers `ok`. Plain sockets, so that no
 /// proxy setting gets in between.
-fn answers_health(port: u16) -> bool {
+pub(crate) fn answers_health(port: u16) -> bool {
     let ask = || -> std::io::Result<String> {
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
         let mut stream = TcpStream::connect_timeout(&address, HEALTH_WAIT)?;

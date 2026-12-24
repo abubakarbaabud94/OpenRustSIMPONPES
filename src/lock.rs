@@ -39,6 +39,20 @@ impl std::error::Error for LockError {
     }
 }
 
+/// Whether a program holds the data folder. Creates nothing in it.
+pub fn is_held(data_dir: &DataDir) -> io::Result<bool> {
+    let file = match File::options().write(true).open(data_dir.root.join(FILE)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(false),
+        Err(TryLockError::WouldBlock) => Ok(true),
+        Err(TryLockError::Error(error)) => Err(error),
+    }
+}
+
 /// Locks the data folder, which must exist.
 pub fn acquire(data_dir: &DataDir) -> Result<DataLock, LockError> {
     let file = File::options()

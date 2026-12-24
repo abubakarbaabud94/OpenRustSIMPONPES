@@ -45,3 +45,7 @@ rust_xlsxwriter = "0.107.0"
 tempfile = "3.27.0"
 time = { version = "0.3.55", features = ["macros"] }
 tower = { version = "0.5.3", features = ["util"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-service = "0.8.1"
+windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_System_Services", "Win32_System_SystemInformation"] }

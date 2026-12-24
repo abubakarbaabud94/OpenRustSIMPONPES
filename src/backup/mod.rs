@@ -316,6 +316,19 @@ async fn second_folder(pool: &SqlitePool) -> anyhow::Result<Option<Second>> {
     }))
 }
 
+/// The second folder as set in the database of the data folder, if there is one.
+/// For a program that is not the server: the database is only read, whatever its
+/// version.
+pub async fn configured_second_folder(data_dir: &DataDir) -> anyhow::Result<Option<PathBuf>> {
+    if !data_dir.db_path.exists() {
+        return Ok(None);
+    }
+    let pool = db::open_read_only(data_dir).await?;
+    let second = second_folder(&pool).await;
+    pool.close().await;
+    Ok(second?.map(|second| second.folder))
+}
+
 fn unreadable_setting(error: anyhow::Error) -> String {
     format!("Pengaturan folder backup kedua tidak bisa dibaca: {error:#}")
 }

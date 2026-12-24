@@ -17,6 +17,7 @@ pub mod master;
 pub mod quran;
 pub mod santri;
 pub mod server;
+pub mod service;
 pub mod setup;
 pub mod users;
 pub mod wa;

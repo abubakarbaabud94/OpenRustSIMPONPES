@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use anyhow::Context;
 use clap::{Args, Parser, Subcommand};
 use openrustsimponpes::server::{self, ServeOptions};
+use openrustsimponpes::service;
 use tokio_util::sync::CancellationToken;
 
 /// Sistem informasi pesantren.
@@ -21,6 +22,14 @@ struct Cli {
 enum Command {
     /// Menjalankan server (perintah bawaan)
     Serve,
+    /// Memasang program sebagai layanan, supaya menyala sendiri bersama PC
+    InstallService,
+    /// Menghapus layanan; folder data tidak diubah
+    UninstallService,
+    /// Dijalankan oleh Windows, bukan oleh pengguna
+    #[cfg(windows)]
+    #[command(hide = true)]
+    RunService,
 }
 
 #[derive(Args)]
@@ -36,19 +45,27 @@ struct ServeArgs {
     no_browser: bool,
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     match cli.command.unwrap_or(Command::Serve) {
-        Command::Serve => serve(cli.serve).await,
+        Command::Serve => serve(cli.serve),
+        Command::InstallService => service::install(&data_dir(cli.serve.data_dir)?, cli.serve.port),
+        Command::UninstallService => service::uninstall(),
+        #[cfg(windows)]
+        Command::RunService => service::windows::scm::run(data_dir(cli.serve.data_dir)?),
     }
 }
 
+fn data_dir(given: Option<PathBuf>) -> anyhow::Result<PathBuf> {
+    match given {
+        Some(path) => Ok(path),
+        None => default_data_dir(),
+    }
+}
+
+#[tokio::main]
 async fn serve(args: ServeArgs) -> anyhow::Result<()> {
-    let data_dir = match args.data_dir {
-        Some(path) => path,
-        None => default_data_dir()?,
-    };
+    let data_dir = data_dir(args.data_dir)?;
     let options = ServeOptions {
         data_dir,
         port: args.port,

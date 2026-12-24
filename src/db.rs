@@ -88,6 +88,20 @@ pub async fn open_unmigrated(data_dir: &DataDir) -> anyhow::Result<SqlitePool> {
     open(data_dir, options(data_dir)).await
 }
 
+/// Opens the existing database for reading only, and leaves all its files as
+/// they are.
+pub(crate) async fn open_read_only(data_dir: &DataDir) -> anyhow::Result<SqlitePool> {
+    let mut log = data_dir.db_path.clone().into_os_string();
+    log.push("-wal");
+    // Without a log nothing else is needed, and SQLite would make a new one.
+    let has_log = std::fs::metadata(log).is_ok_and(|log| log.len() > 0);
+    open(
+        data_dir,
+        options(data_dir).read_only(true).immutable(!has_log),
+    )
+    .await
+}
+
 fn options(data_dir: &DataDir) -> SqliteConnectOptions {
     SqliteConnectOptions::new()
         .filename(&data_dir.db_path)

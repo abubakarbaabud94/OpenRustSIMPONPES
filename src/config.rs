@@ -69,14 +69,22 @@ impl Default for Config {
     }
 }
 
+/// Reads `config.toml`; the default one if it does not exist.
+pub fn load(data_dir: &DataDir) -> anyhow::Result<Config> {
+    let path = &data_dir.config_file;
+    if !path.exists() {
+        return Ok(Config::default());
+    }
+    let text =
+        fs::read_to_string(path).with_context(|| format!("gagal membaca {}", path.display()))?;
+    toml::from_str(&text).with_context(|| format!("isi {} tidak valid", path.display()))
+}
+
 /// Reads `config.toml`, writing the default one first if it does not exist.
 pub fn load_or_create(data_dir: &DataDir) -> anyhow::Result<Config> {
     let path = &data_dir.config_file;
     if path.exists() {
-        let text = fs::read_to_string(path)
-            .with_context(|| format!("gagal membaca {}", path.display()))?;
-        return toml::from_str(&text)
-            .with_context(|| format!("isi {} tidak valid", path.display()));
+        return load(data_dir);
     }
     let config = Config::default();
     fs::write(path, toml::to_string(&config)?)
