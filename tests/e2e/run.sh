@@ -13,11 +13,14 @@ binary="${CARGO_TARGET_DIR:-target}/release/openrustsimponpes"
 
 data_dir="$(mktemp -d)"
 server_pid=""
+stub_pid=""
 cleanup() {
-  if [ -n "$server_pid" ]; then
-    kill "$server_pid" 2>/dev/null || true
-    wait "$server_pid" 2>/dev/null || true
-  fi
+  for pid in "$server_pid" "$stub_pid"; do
+    if [ -n "$pid" ]; then
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+    fi
+  done
   rm -rf "$data_dir"
 }
 trap cleanup EXIT
@@ -26,7 +29,21 @@ trap 'exit 130' INT TERM
 port="$(node -e 'const s = require("net").createServer(); s.listen(0, () => { console.log(s.address().port); s.close(); });')"
 url="http://127.0.0.1:$port"
 
-"$binary" --data-dir "$data_dir" --port "$port" --no-browser > "$data_dir/server.log" 2>&1 &
+# A stand-in for Meta: the server must never reach the real one from a test.
+node tests/e2e/stub.mjs > "$data_dir/stub.port" &
+stub_pid=$!
+for _ in $(seq 100); do
+  [ -s "$data_dir/stub.port" ] && break
+  sleep 0.1
+done
+stub_url="http://127.0.0.1:$(cat "$data_dir/stub.port")"
+
+# The stub is also the proxy, so that it sees any request meant for elsewhere.
+OPENRUSTSIMPONPES_GRAPH_URL="$stub_url" \
+  HTTP_PROXY="$stub_url" HTTPS_PROXY="$stub_url" ALL_PROXY="$stub_url" \
+  http_proxy="$stub_url" https_proxy="$stub_url" all_proxy="$stub_url" \
+  NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost \
+  "$binary" --data-dir "$data_dir" --port "$port" --no-browser > "$data_dir/server.log" 2>&1 &
 server_pid=$!
 
 ready=""
@@ -49,7 +66,7 @@ if [ -z "$ready" ]; then
   exit 1
 fi
 
-if ! BASE_URL="$url" node tests/e2e/smoke.mjs; then
+if ! BASE_URL="$url" STUB_URL="$stub_url" node tests/e2e/smoke.mjs; then
   echo "--- Log server ---" >&2
   cat "$data_dir/server.log" >&2
   exit 1

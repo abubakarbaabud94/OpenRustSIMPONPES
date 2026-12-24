@@ -1,11 +1,13 @@
 // Browser test of a fresh installation on a phone-sized screen: setup wizard,
 // users, master data, import, guardians, the finance pages as the treasurer,
-// what an ustadz may see and the hafalan pages.
+// what an ustadz may see, the hafalan pages and WhatsApp.
 //
-// Run with tests/e2e/run.sh. To run against a server started by hand (with an
-// empty data folder): BASE_URL=http://127.0.0.1:8080 node tests/e2e/smoke.mjs
+// Run with tests/e2e/run.sh. It also starts tests/e2e/stub.mjs in the place of
+// Meta; a server started by hand must be given that stub too, see run.sh, and
+// this script its address in STUB_URL.
 
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +16,8 @@ import { fileURLToPath } from 'node:url';
 const { chromium } = createRequire(import.meta.url)('playwright');
 
 const BASE_URL = (process.env.BASE_URL ?? 'http://127.0.0.1:8080').replace(/\/$/, '');
+const STUB_URL = process.env.STUB_URL;
+assert.ok(STUB_URL, 'STUB_URL is not set: run tests/e2e/run.sh');
 const WIDTH = 360;
 const SCREENSHOTS = fileURLToPath(new URL('../../target/screenshots/', import.meta.url));
 const FIXTURE = fileURLToPath(new URL('../fixtures/santri_titikkoma_bom.csv', import.meta.url));
@@ -122,6 +126,24 @@ async function expectText(...parts) {
   const shown = await text();
   for (const part of parts) {
     assert.ok(shown.includes(part), `"${part}" is missing on ${page.url()}:\n${shown}`);
+  }
+}
+
+/** What the stand-in for Meta has recorded. */
+const stubLog = async () => (await fetch(`${STUB_URL}/_log`)).json();
+
+/** Waits until a message that `wanted` accepts has reached the stand-in. The server sends every 15 s. */
+async function sentToMeta(description, wanted) {
+  const deadline = Date.now() + 45_000;
+  for (;;) {
+    const { sent, outside } = await stubLog();
+    const found = sent.find(({ message }) => wanted(message));
+    if (found) {
+      console.log(`ok terkirim: ${description}`);
+      return found;
+    }
+    assert.ok(Date.now() < deadline, `never sent: ${description}; asked elsewhere: ${outside.join(', ') || 'nothing'}`);
+    await new Promise((resolve) => setTimeout(resolve, 500));
   }
 }
 
@@ -583,6 +605,195 @@ try {
   await login(ADMIN);
   await open('/hafalan/halaqah', 'hafalan-rekap-halaqah-admin');
   await expectText('1 santri belum setor', 'Siti Aminah', 'belum pernah setor');
+
+  // 15. WhatsApp settings. The API keys are stored and shown masked; then back
+  // to manual mode.
+  const TOKEN = 'EAAGtokenpalsu1234567890WXYZ';
+  const APP_SECRET = 'rahasiaaplikasipalsu5678';
+  const PHONE_ID = '111222333444555';
+  const save = () => Promise.all([page.waitForNavigation(), button('Simpan').click()]);
+  await follow(link('WhatsApp'), '/wa/pengaturan');
+  await capture('wa-pengaturan-manual');
+  await page.getByLabel('API resmi').check();
+  await page.getByLabel('Token akses').fill(TOKEN);
+  await page.getByLabel('Phone Number ID').fill(PHONE_ID);
+  await page.getByLabel('WABA ID').fill('999888777666555');
+  await page.getByLabel('App Secret').fill(APP_SECRET);
+  await save();
+  await expectText('Tersimpan: ••••WXYZ', 'Tersimpan: ••••5678');
+  const settingsHtml = await page.content();
+  assert.ok(!settingsHtml.includes(TOKEN) && !settingsHtml.includes(APP_SECRET), 'a secret is shown');
+  assert.match(await page.getByLabel('Verify token').inputValue(), /^[0-9a-f]{32}$/);
+  await capture('wa-pengaturan-api');
+  await page.getByLabel('Manual', { exact: true }).check();
+  await save();
+  assert.ok(await page.getByLabel('Manual', { exact: true }).isChecked());
+  await expectText('Tersimpan: ••••WXYZ');
+
+  // 16. The consent of a wali, recorded by hand on their edit form.
+  await open(own, 'wa-santri-sebelum-optin');
+  await follow(link('Ubah wali'), /^\/wali\/\d+\/ubah$/);
+  await page.getByLabel('Wali sudah setuju menerima pesan WhatsApp').check();
+  await page.getByLabel('Cara persetujuan').fill('formulir kertas 2026-12-01');
+  await capture('wa-wali-optin');
+  await follow(button('Simpan'), own);
+  await expectText('WA 6281234567890 · Terdaftar');
+
+  // 17. The treasurer makes a bill; its message is sent by hand.
+  await logout();
+  await login(BENDAHARA);
+  await open('/keuangan/jenis/baru', 'wa-jenis-sekali');
+  await page.getByLabel('Nama', { exact: true }).fill('Uang Gedung');
+  await page.getByLabel('Nominal (Rp)').fill('500.000');
+  await page.getByLabel('Pengulangan').selectOption('sekali');
+  await follow(button('Simpan'), '/keuangan/jenis');
+  await open('/keuangan/tagihan/baru', 'wa-tagihan-baru');
+  await page.getByLabel('Jenis tagihan').selectOption({ index: 2 });
+  assert.match(await page.locator('[name=fee_type_id] option:checked').innerText(), /Uang Gedung/);
+  await page.getByLabel('NIS atau nama santri (untuk satu santri)').fill('00123');
+  await follow(button('Buat tagihan'), '/keuangan/tagihan');
+  await expectText('1 tagihan dibuat');
+
+  // A reminder of everything still open, from the santri's page.
+  await open(own, 'wa-santri-kirim-tagihan');
+  await follow(button('Kirim pesan tagihan ke wali'), own);
+  await expectText('Pesan tagihan masuk antrean');
+  await capture('wa-santri-tagihan-antre');
+
+  const rows = page.locator('main ul.items > li');
+  await follow(link('Keuangan'), '/keuangan');
+  await follow(link('Kirim pesan'), '/wa/kirim');
+  await expectText('2 pesan', 'Tekan Buka WhatsApp');
+  const href = await rows.first().getByRole('link', { name: 'Buka WhatsApp' }).getAttribute('href');
+  assert.match(href, /^https:\/\/wa\.me\/6281234567890\?text=Assalamu%27alaikum%20/);
+  await capture('wa-kirim');
+  await Promise.all([page.waitForNavigation(), rows.first().getByRole('button', { name: 'Sudah dikirim' }).click()]);
+  await expectText('1 pesan');
+
+  // A payment in part makes the other message out of date: it is blocked.
+  await page.waitForTimeout(1100); // the times compared are whole seconds
+  await open('/bayar?q=Ahmad', 'wa-bayar-cari');
+  await follow(link('Ahmad Fauzi'), /^\/bayar\/santri\/\d+$/);
+  await follow(link('Bayar').first(), /^\/bayar\/tagihan\/\d+$/);
+  await page.getByLabel('Nominal', { exact: true }).fill('50000');
+  await follow(button('Simpan'), /^\/pembayaran\/\d+$/);
+  await open('/wa/kirim', 'wa-kirim-diblokir');
+  await expectText('2 pesan', 'Tagihan sudah dibayar sebagian', 'Konfirmasi pembayaran');
+  assert.equal(await button('Keluarkan dari daftar').count(), 1);
+
+  // 18. API mode, with the template of one message filled in: the waiting
+  // confirmation goes out, the blocked reminder fails.
+  await logout();
+  await login(ADMIN);
+  await open('/wa/pengaturan', 'wa-pengaturan-api-lagi');
+  await page.getByLabel('API resmi').check();
+  await page.locator('[name=meta_konfirmasi]').fill('konfirmasi_pembayaran');
+  await save();
+  assert.ok(await page.getByLabel('API resmi').isChecked());
+  const verifyToken = await page.getByLabel('Verify token').inputValue();
+  const handshake = await fetch(
+    `${BASE_URL}/wa/webhook?hub.mode=subscribe&hub.verify_token=${verifyToken}&hub.challenge=12345`,
+  );
+  assert.equal(await handshake.text(), '12345');
+
+  let incoming = 0;
+  async function webhook(from, body, secret = APP_SECRET) {
+    const message = {
+      id: `wamid.e2e-${++incoming}`,
+      from,
+      timestamp: String(Math.floor(Date.now() / 1000)),
+      type: 'text',
+      text: { body },
+    };
+    const payload = JSON.stringify({
+      object: 'whatsapp_business_account',
+      entry: [{ changes: [{ value: { metadata: { phone_number_id: PHONE_ID }, messages: [message] } }] }],
+    });
+    const signature = createHmac('sha256', secret).update(payload).digest('hex');
+    const response = await fetch(`${BASE_URL}/wa/webhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Hub-Signature-256': `sha256=${signature}` },
+      body: payload,
+    });
+    return response.status;
+  }
+  assert.equal(await webhook('6289876543210', 'DAFTAR 00124', 'bukan-rahasianya'), 401);
+  // Ahmad's father registers for Siti too, and so does a number nobody knows.
+  assert.equal(await webhook('6281234567890', 'DAFTAR 00124'), 200);
+  assert.equal(await webhook('6289876543210', 'DAFTAR 00124'), 200);
+
+  await open('/', 'wa-beranda-pendaftaran');
+  await follow(link('2 permintaan pendaftaran WhatsApp menunggu'), '/wa/pendaftaran');
+  await expectText('6281234567890 mendaftar untuk NIS 00124', 'Akses mencakup juga: Ahmad Fauzi (00123)');
+  await capture('wa-pendaftaran');
+
+  // An approval that is refused: the relation is left out, past the browser's own check.
+  const known = rows.filter({ hasText: '6281234567890 mendaftar' }).first();
+  await known.locator('select[name=relation]').first().evaluate((select) => select.removeAttribute('required'));
+  await Promise.all([
+    page.waitForNavigation(),
+    known.getByRole('button', { name: 'Hubungkan Bapak Slamet Riyadi' }).click(),
+  ]);
+  await expectText('Hubungan wajib dipilih', 'Akses mencakup juga: Ahmad Fauzi (00123)');
+  await capture('wa-pendaftaran-galat');
+  await known.locator('select[name=relation]').first().selectOption('Ayah');
+  await Promise.all([
+    page.waitForNavigation(),
+    known.getByRole('button', { name: 'Hubungkan Bapak Slamet Riyadi' }).click(),
+  ]);
+  await expectText('Pendaftaran disetujui');
+
+  const unknown = rows.filter({ hasText: '6289876543210 mendaftar' }).first();
+  await unknown.getByText('Wali baru', { exact: true }).click();
+  await unknown.getByLabel('Nama wali').fill('Ibu Khadijah');
+  await unknown.locator('details select[name=relation]').selectOption('Ibu');
+  await capture('wa-pendaftaran-wali-baru');
+  await Promise.all([
+    page.waitForNavigation(),
+    unknown.getByRole('button', { name: 'Setujui sebagai wali baru' }).click(),
+  ]);
+  await expectText('Pendaftaran disetujui', 'Tidak ada permintaan yang menunggu.');
+
+  // 19. A free message of a wali, and the admin's answer.
+  assert.equal(await webhook('6281234567890', 'Ustadz, kapan libur semester?'), 200);
+  await open('/wa/masuk', 'wa-masuk');
+  await expectText('Bapak Slamet Riyadi', 'Ustadz, kapan libur semester?');
+  await page.getByLabel('Balasan').fill('Libur mulai tanggal 19 Juni, insya Allah.');
+  await Promise.all([page.waitForNavigation(), button('Kirim balasan').click()]);
+  await expectText('Kotak masuk kosong.');
+  await capture('wa-masuk-terjawab');
+
+  // What has reached Meta by now, through the stand-in.
+  const text_ = (to, part) => (message) =>
+    message.to === to && message.type === 'text' && message.text.body.includes(part);
+  const welcome = await sentToMeta('sambutan', text_('6289876543210', 'Pendaftaran disetujui.'));
+  assert.equal(welcome.authorization, `Bearer ${TOKEN}`);
+  assert.equal(welcome.path, `/v26.0/${PHONE_ID}/messages`);
+  await sentToMeta('jawaban DAFTAR', text_('6289876543210', 'sudah kami terima'));
+  await sentToMeta('balasan admin', text_('6281234567890', 'Libur mulai tanggal 19 Juni'));
+  const confirmation = await sentToMeta(
+    'konfirmasi pembayaran',
+    (message) => message.type === 'template' && message.template.name === 'konfirmasi_pembayaran',
+  );
+  assert.equal(confirmation.message.template.language.code, 'id');
+  assert.equal(confirmation.message.template.components[0].parameters.length, 6);
+  const { outside, unknown: unexpected } = await stubLog();
+  assert.deepEqual(outside, [], 'a request left for another host');
+  assert.deepEqual(unexpected, [], 'the stand-in got an unknown request');
+
+  await open('/wa/kirim', 'wa-kirim-api');
+  await expectText('Pesan yang gagal terkirim otomatis.', 'Tagihan sudah dibayar sebagian');
+  await follow(button('Keluarkan dari daftar'), '/wa/kirim');
+  await expectText('Tidak ada pesan yang perlu dikirim.');
+  await open('/wa/antrean', 'wa-antrean');
+  await expectText('Terkirim', 'Ditandai manual');
+
+  // 20. An ustadz may not open the WhatsApp settings.
+  await logout();
+  await login(USTADZ);
+  assert.equal(await link('WhatsApp').count(), 0, 'no WhatsApp menu for an ustadz');
+  await openRefused('/wa/pengaturan', 403, 'wa-pengaturan-ustadz-ditolak');
+  await expectText('Akses ditolak');
 
   console.log(`Lulus: ${shots} halaman, tangkapan layar di ${SCREENSHOTS}`);
 } catch (error) {

@@ -29,13 +29,22 @@ pembatalan, rekap santri (total ayat, perkiraan halaman dan juz, grafik mingguan
 santri yang belum setor. Cara pakainya:
 [Panduan Hafalan untuk Ustadz dan Admin](docs/hafalan.md).
 
+## WhatsApp
+
+Pesan tagihan, konfirmasi pembayaran, bukti ditolak, dan rekap hafalan ke wali, dikirim manual
+lewat tautan wa.me atau otomatis lewat WhatsApp Cloud API resmi. Di mode API, wali mendaftar
+dengan `DAFTAR <NIS>`, bisa menanyakan `SPP` dan `HAFALAN`, mengirim foto bukti transfer, dan
+berhenti dengan `BERHENTI`. Cara pakainya:
+[Panduan WhatsApp untuk Admin dan Bendahara](docs/whatsapp.md).
+
 ## Ukuran program
 
-Program hasil `cargo build --release` (Linux x86_64) berukuran 14,3 MB. Target: ≤ 25 MB.
+Program hasil `cargo build --release` (Linux x86_64) berukuran 20,0 MB. Target: ≤ 25 MB.
 
 ## Uji browser
 
-Uji menyeluruh di layar selebar 360 px, termasuk alur keuangan bendahara dan hafalan. Butuh Node.js serta paket `playwright` dan Chromium-nya
+Uji menyeluruh di layar selebar 360 px, termasuk alur keuangan bendahara, hafalan, dan WhatsApp
+(memakai tiruan server Meta, jadi tidak ada yang dikirim ke Meta). Butuh Node.js serta paket `playwright` dan Chromium-nya
 yang dipasang di luar repositori ini. Untuk pemasangan global, `run.sh` mengisi `NODE_PATH`
 dengan `npm root -g` kalau belum diisi; kalau menjalankan `smoke.mjs` langsung, awali dengan
 `NODE_PATH="$(npm root -g)"`.
