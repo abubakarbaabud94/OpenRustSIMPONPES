@@ -173,6 +173,8 @@ async fn run(app: &TestApp, now: OffsetDateTime) -> TickReport {
         .unwrap()
 }
 
+/// Take it after queueing the messages a tick should find: times are stored in
+/// whole seconds, so one queued later may be due only in the next second.
 fn now() -> OffsetDateTime {
     OffsetDateTime::now_utc()
 }
@@ -290,7 +292,6 @@ async fn retry_backoff() {
 #[tokio::test]
 async fn backoff_is_at_most_an_hour() {
     let f = fixture().await;
-    let start = now();
     for (before, minutes) in [(5, 32), (6, 60), (200, 60)] {
         let id = enqueue(&f.app, MsgKind::Tagihan, f.ani, ANI, "a").await;
         sqlx::query("UPDATE wa_outbox SET attempts = ? WHERE id = ?")
@@ -300,6 +301,7 @@ async fn backoff_is_at_most_an_hour() {
             .await
             .unwrap();
         f.app.wa.fail_next(1, retry_error());
+        let start = now();
         run(&f.app, start).await;
         assert_eq!(
             stored(&f.app, id).await.next_attempt_at,
@@ -362,12 +364,13 @@ async fn daily_limit() {
 
     // A reply is not held by the limit, even to a number not yet counted.
     enqueue(&f.app, MsgKind::Balasan, f.cici, CICI, "balas cici").await;
-    assert_eq!(run(&f.app, start).await, report(1, 0, 0, 1));
+    assert_eq!(run(&f.app, now()).await, report(1, 0, 0, 1));
     // And it did not count: the third is still held. A counted number is not.
     enqueue(&f.app, MsgKind::Konfirmasi, f.budi, BUDI, "budi lagi").await;
-    assert_eq!(run(&f.app, start).await, report(1, 0, 0, 1));
+    let last = now();
+    assert_eq!(run(&f.app, last).await, report(1, 0, 0, 1));
 
-    let later = start + Duration::hours(24) + Duration::minutes(1);
+    let later = last + Duration::hours(24) + Duration::minutes(1);
     assert_eq!(run(&f.app, later).await, report(1, 0, 0, 0));
     assert_eq!(stored(&f.app, third).await.status, "terkirim");
 }
@@ -387,8 +390,7 @@ async fn held_messages_do_not_use_up_the_tick() {
     let f = fixture().await;
     save(&f.app, f.admin, |form| form.daily_limit = "1".to_owned()).await;
     enqueue(&f.app, MsgKind::Tagihan, f.ani, ANI, "pertama").await;
-    let start = now();
-    run(&f.app, start).await;
+    run(&f.app, now()).await;
     for n in 0..55 {
         enqueue(
             &f.app,
@@ -400,7 +402,7 @@ async fn held_messages_do_not_use_up_the_tick() {
         .await;
     }
     enqueue(&f.app, MsgKind::Tagihan, f.ani, ANI, "di belakang").await;
-    assert_eq!(run(&f.app, start).await, report(1, 0, 0, 55));
+    assert_eq!(run(&f.app, now()).await, report(1, 0, 0, 55));
     assert_eq!(all_said(&f.app), ["pertama", "di belakang"]);
 }
 
@@ -637,7 +639,6 @@ impl Transport for MarkedMeanwhile {
 #[tokio::test]
 async fn marked_manual_during_a_send() {
     let f = fixture().await;
-    let start = now();
     for (answer, message_id) in [
         (Ok("wamid.ok".to_owned()), Some("wamid.ok")),
         (Err(retry_error()), None),
@@ -651,6 +652,7 @@ async fn marked_manual_during_a_send() {
             answer,
             claimed_until: Arc::default(),
         };
+        let start = now();
         worker::tick(&f.app.state.pool, &transport, start)
             .await
             .unwrap();

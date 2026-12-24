@@ -625,7 +625,7 @@ async fn a_recap_being_sent_is_left_alone() {
     set(&f.app, "wa_meta_hafalan", "rekap").await;
     // The first one was tried before, so it has an error; the second waits for
     // its next attempt and is replaced.
-    let now = OffsetDateTime::now_utc();
+    let soon = OffsetDateTime::now_utc() + time::Duration::minutes(8);
     execute(
         &f.app,
         "UPDATE wa_outbox SET status = 'menunggu', attempts = 1, last_error = 'x', \
@@ -638,18 +638,24 @@ async fn a_recap_being_sent_is_left_alone() {
         format!(
             "UPDATE wa_outbox SET attempts = 4, last_error = 'x', next_attempt_at = '{}' \
              WHERE id = 2",
-            openrustsimponpes::db::timestamp(now + time::Duration::minutes(8)).unwrap()
+            openrustsimponpes::db::timestamp(soon).unwrap()
         ),
     )
     .await;
     let transport = RecapWhileSending {
         pool: f.app.state.pool.clone(),
     };
-    let report = worker::tick(&f.app.state.pool, &transport, now)
-        .await
-        .unwrap();
+    let mut sent = 0;
+    // The new one is queued during the first tick, after its time was taken. If
+    // a second has passed by then, it is due only for the next tick.
+    for _ in 0..2 {
+        sent += worker::tick(&f.app.state.pool, &transport, OffsetDateTime::now_utc())
+            .await
+            .unwrap()
+            .sent;
+    }
     // The first and the new one; the first was not replaced while on its way.
-    assert_eq!(report.sent, 2);
+    assert_eq!(sent, 2);
     assert_eq!(statuses(&f.app).await, ["terkirim", "manual", "terkirim"]);
 }
 
