@@ -1,6 +1,6 @@
 //! The backup page under `/backup`, for admins.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
@@ -8,7 +8,7 @@ use anyhow::Context as _;
 use askama::Template;
 use axum::body::{Body, Bytes};
 use axum::extract::{Path as UrlPath, Query, State};
-use axum::http::{HeaderMap, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Form, Router};
@@ -18,11 +18,11 @@ use serde_json::json;
 use sqlx::SqlitePool;
 use time::{OffsetDateTime, PrimitiveDateTime};
 use tokio::fs::File;
-use tokio::sync::oneshot;
+use tokio::sync::{OwnedMutexGuard, oneshot};
 use tokio_util::io::ReaderStream;
 
 use super::archive::Scratch;
-use super::{FolderError, Kind, Status};
+use super::{Entry, FolderError, Kind, Status};
 use crate::app::AppState;
 use crate::auth::CurrentUser;
 use crate::error::AppError;
@@ -30,18 +30,26 @@ use crate::finance::date_label;
 use crate::{audit, csrf};
 
 const PAGE_PATH: &str = "/backup";
+const FULL_BUSY: &str = "Backup lengkap sedang dibuat. Tunggu sampai selesai.";
 
 pub fn router() -> Router<AppState> {
     Router::new()
         .route(PAGE_PATH, get(index))
-        .route("/backup/lengkap", get(download_full))
+        // Without its own handler HEAD would run the GET one, and make a file.
+        .route(
+            "/backup/lengkap",
+            get(download_full).head(|| async { StatusCode::METHOD_NOT_ALLOWED }),
+        )
         .route("/backup/file/{name}", get(download_file))
         .route("/backup/sekarang", post(make_now))
         .route("/backup/folder", post(save_folder))
 }
 
 /// What is wrong with the backups, for the home page and this one.
+#[derive(Default)]
 pub struct Health {
+    /// The status, or part of it, could not be read.
+    pub unreadable: bool,
     pub overdue_since: Option<String>,
     pub clock_wrong: bool,
     pub last_error: Option<String>,
@@ -50,12 +58,27 @@ pub struct Health {
 }
 
 impl Health {
-    pub async fn read(pool: &SqlitePool) -> anyhow::Result<Health> {
-        Ok(Health::of(super::status(pool).await?))
+    /// Never fails: the pages that warn must still open.
+    pub async fn read(pool: &SqlitePool) -> Health {
+        Health::from_read(super::status(pool).await)
+    }
+
+    fn from_read(read: anyhow::Result<Status>) -> Health {
+        match read {
+            Ok(status) => Health::of(status),
+            Err(error) => {
+                eprintln!("failed to read the backup status: {error:?}");
+                Health {
+                    unreadable: true,
+                    ..Health::default()
+                }
+            }
+        }
     }
 
     fn of(status: Status) -> Health {
         Health {
+            unreadable: status.unreadable,
             overdue_since: status
                 .overdue_since
                 .map(|date| date_label(&date.to_string())),
@@ -67,7 +90,8 @@ impl Health {
     }
 
     pub fn has_warnings(&self) -> bool {
-        self.overdue_since.is_some()
+        self.unreadable
+            || self.overdue_since.is_some()
             || self.clock_wrong
             || self.last_error.is_some()
             || self.second_error.is_some()
@@ -93,7 +117,8 @@ struct Page<'a> {
     last_ok: Option<String>,
     /// The second folder, as saved or as just typed.
     folder: &'a str,
-    files: Vec<Line>,
+    /// `None` if the backups could not be listed.
+    files: Option<Vec<Line>>,
     error: Option<&'a str>,
     notice: Option<&'a str>,
 }
@@ -133,45 +158,63 @@ fn kind_label(kind: Kind) -> &'static str {
     }
 }
 
-/// The page. `typed` is a folder that was refused, shown again in its field.
-async fn page(
-    state: &AppState,
-    user: &CurrentUser,
-    typed: Option<&str>,
-    error: Option<&str>,
-    notice: Option<&str>,
-) -> Result<Response, AppError> {
-    let status = super::status(&state.pool).await?;
-    let data_dir = state.data_dir.clone();
-    // A folder that cannot be listed is told by the status.
-    let entries = tokio::task::spawn_blocking(move || super::list(&data_dir))
-        .await
-        .map_err(anyhow::Error::from)?
+/// What a page says about the request that led to it.
+#[derive(Default)]
+struct Said<'a> {
+    /// A folder that was refused, shown again in its field.
+    typed: Option<&'a str>,
+    error: Option<&'a str>,
+    notice: Option<&'a str>,
+    /// The backup just asked for has failed and `error` says so: the status
+    /// must not tell the same failure again.
+    just_failed: bool,
+}
+
+/// The page, with what of the status and the list can be read.
+async fn page(state: &AppState, user: &CurrentUser, said: Said<'_>) -> Result<Response, AppError> {
+    let status = super::status(&state.pool).await;
+    let (last_ok, saved) = status
+        .as_ref()
+        .map(|status| (status.last_ok, status.second_folder.clone()))
         .unwrap_or_default();
-    let files = entries
-        .into_iter()
-        .map(|entry| Line {
-            name: entry.name,
-            made: time_label(entry.created),
-            kind: kind_label(entry.kind),
-            size: size_label(entry.bytes),
-            automatic: entry.kind != Kind::Lengkap,
-        })
-        .collect();
-    let last_ok = status.last_ok.map(time_label);
-    let saved = status.second_folder.clone().unwrap_or_default();
+    let mut backup = Health::from_read(status);
+    if said.just_failed {
+        backup.last_error = None;
+    }
+    let data_dir = state.data_dir.clone();
+    let listed = tokio::task::spawn_blocking(move || super::list(&data_dir))
+        .await
+        .map_err(anyhow::Error::from)?;
+    let files = match listed {
+        Ok(entries) => Some(entries.into_iter().map(line).collect()),
+        Err(error) => {
+            eprintln!("failed to list the backups: {error:?}");
+            None
+        }
+    };
+    let saved = saved.unwrap_or_default();
     let html = Page {
         user: Some(user),
-        backup: Health::of(status),
-        last_ok,
-        folder: typed.unwrap_or(&saved),
+        backup,
+        last_ok: last_ok.map(time_label),
+        folder: said.typed.unwrap_or(&saved),
         files,
-        error,
-        notice,
+        error: said.error,
+        notice: said.notice,
     }
     .render()
     .map_err(anyhow::Error::from)?;
     Ok(Html(html).into_response())
+}
+
+fn line(entry: Entry) -> Line {
+    Line {
+        name: entry.name,
+        made: time_label(entry.created),
+        kind: kind_label(entry.kind),
+        size: size_label(entry.bytes),
+        automatic: entry.kind != Kind::Lengkap,
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -195,23 +238,23 @@ async fn index(
     } else {
         None
     };
-    page(&state, &user, None, None, notice).await
+    let said = Said {
+        notice,
+        ..Said::default()
+    };
+    page(&state, &user, said).await
 }
 
-/// [`super::create`] as work of its own, which goes on if the browser gives up.
-/// `keep` turns the path into what is handed back; if nobody waits for that
-/// any more, it is dropped.
-async fn create<T: Send + 'static>(
+/// Makes a backup as work of its own, which goes on if the browser gives up.
+/// If nobody waits for the result any more, it is dropped.
+async fn in_background<T: Send + 'static>(
     state: &AppState,
-    kind: Kind,
-    keep: fn(PathBuf) -> T,
+    make: impl Future<Output = anyhow::Result<T>> + Send + 'static,
 ) -> anyhow::Result<T> {
     let (sender, receiver) = oneshot::channel();
-    let (pool, data_dir) = (state.pool.clone(), state.data_dir.clone());
     state.lifecycle.spawn(async move {
-        let made = super::create(&pool, &data_dir, kind, OffsetDateTime::now_utc()).await;
         // Refused when the request is gone; what was made is dropped with it.
-        let _ = sender.send(made.map(keep));
+        let _ = sender.send(make.await);
     });
     receiver.await.context("pembuatan backup terhenti")?
 }
@@ -220,17 +263,30 @@ async fn failed(
     state: &AppState,
     user: &CurrentUser,
     error: anyhow::Error,
+    just_failed: bool,
 ) -> Result<Response, AppError> {
     eprintln!("failed to make a backup: {error:?}");
     let message = format!("Backup gagal dibuat: {error:#}");
-    page(state, user, None, Some(&message), None).await
+    let said = Said {
+        error: Some(&message),
+        just_failed,
+        ..Said::default()
+    };
+    page(state, user, said).await
 }
 
 async fn make_now(State(state): State<AppState>, user: CurrentUser) -> Result<Response, AppError> {
     require_admin(&user)?;
-    match create(&state, Kind::Harian, drop).await {
+    let (pool, data_dir) = (state.pool.clone(), state.data_dir.clone());
+    let make = async move {
+        let now = OffsetDateTime::now_utc();
+        super::create(&pool, &data_dir, Kind::Harian, now)
+            .await
+            .map(drop)
+    };
+    match in_background(&state, make).await {
         Ok(()) => Ok(Redirect::to("/backup?dibuat=1").into_response()),
-        Err(error) => failed(&state, &user, error).await,
+        Err(error) => failed(&state, &user, error, true).await,
     }
 }
 
@@ -247,10 +303,18 @@ async fn save_folder(
     require_admin(&user)?;
     let error = match super::set_second_folder(&state.pool, user.id, &form.folder).await {
         Ok(()) => return Ok(Redirect::to("/backup?folder=1").into_response()),
-        Err(FolderError::Internal(error)) => return Err(error.into()),
-        Err(error) => error.to_string(),
+        Err(error) => error,
     };
-    page(&state, &user, Some(&form.folder), Some(&error), None).await
+    if let FolderError::Internal(cause) = &error {
+        eprintln!("failed to save the second backup folder: {cause:?}");
+    }
+    let message = error.to_string();
+    let said = Said {
+        typed: Some(&form.folder),
+        error: Some(&message),
+        ..Said::default()
+    };
+    page(&state, &user, said).await
 }
 
 /// The bytes of a file, and what is to be removed once they are sent or the
@@ -258,7 +322,14 @@ async fn save_folder(
 struct Download {
     // Before `scratch`: Windows cannot remove a file that is still open.
     bytes: ReaderStream<File>,
-    _scratch: Option<Scratch>,
+    _full: Option<Full>,
+}
+
+/// What a full backup holds until it is sent: its file, and the one place for
+/// making such a file, so that they do not fill the disk together.
+struct Full {
+    scratch: Scratch,
+    _slot: OwnedMutexGuard<()>,
 }
 
 impl Stream for Download {
@@ -276,7 +347,7 @@ async fn attachment(
     user: &CurrentUser,
     path: &Path,
     name: &str,
-    scratch: Option<Scratch>,
+    full: Option<Full>,
 ) -> Result<Response, AppError> {
     let file = match File::open(path).await {
         Ok(file) => file,
@@ -308,7 +379,7 @@ async fn attachment(
     ];
     let body = Body::from_stream(Download {
         bytes: ReaderStream::new(file),
-        _scratch: scratch,
+        _full: full,
     });
     Ok((headers, body).into_response())
 }
@@ -324,18 +395,32 @@ async fn download_full(
     if csrf::is_cross_site(&headers) {
         return Err(AppError::CrossSite);
     }
-    // Removed when dropped, from the moment it is made.
-    let made = create(&state, Kind::Lengkap, Scratch).await;
-    let scratch = match made {
-        Ok(scratch) => scratch,
-        Err(error) => return failed(&state, &user, error).await,
+    let Ok(slot) = state.full_backup.clone().try_lock_owned() else {
+        let said = Said {
+            error: Some(FULL_BUSY),
+            ..Said::default()
+        };
+        return page(&state, &user, said).await;
     };
-    let path = scratch.0.clone();
+    let (pool, data_dir) = (state.pool.clone(), state.data_dir.clone());
+    // Removed, and the slot freed, when this is dropped.
+    let make = async move {
+        let scratch = super::create_full(&pool, &data_dir, OffsetDateTime::now_utc()).await?;
+        Ok(Full {
+            scratch,
+            _slot: slot,
+        })
+    };
+    let full = match in_background(&state, make).await {
+        Ok(full) => full,
+        Err(error) => return failed(&state, &user, error, false).await,
+    };
+    let path = full.scratch.0.clone();
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
         .context("nama file backup tidak diketahui")?;
-    attachment(&state, &user, &path, name, Some(scratch)).await
+    attachment(&state, &user, &path, name, Some(full)).await
 }
 
 async fn download_file(

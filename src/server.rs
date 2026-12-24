@@ -175,6 +175,7 @@ async fn cycle(
         port,
         setup_code: Arc::new(setup_code),
         lifecycle: lifecycle.clone(),
+        full_backup: Arc::default(),
     };
     // Sends the WhatsApp queue while the mode is API.
     let worker = worker::spawn(state.clone());

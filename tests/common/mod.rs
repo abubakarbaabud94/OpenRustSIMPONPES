@@ -71,6 +71,7 @@ impl TestApp {
             setup_code: Arc::new(setup_code),
             wa: wa.clone(),
             lifecycle: Lifecycle::default(),
+            full_backup: Arc::default(),
         };
         Self {
             router: build_router(state.clone()),

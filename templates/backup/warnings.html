@@ -1,3 +1,6 @@
+{% if backup.unreadable %}
+<p class="error">Status backup tidak bisa dibaca. Buka halaman Backup.</p>
+{% endif %}
 {% if let Some(since) = backup.overdue_since %}
 <p class="error">Backup belum berhasil sejak {{ since }}.</p>
 {% endif %}
@@ -5,7 +8,7 @@
 <p class="error">Jam PC sepertinya salah. Backup harian bisa terlewat. Periksa tanggal dan jam PC.</p>
 {% endif %}
 {% if let Some(error) = backup.last_error %}
-<p class="error">Backup otomatis terakhir gagal: {{ error }}</p>
+<p class="error">Backup terakhir gagal: {{ error }}</p>
 {% endif %}
 {% if backup.second_error.is_some() %}
 <p class="error">Folder backup kedua tidak bisa ditulis.</p>

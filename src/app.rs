@@ -7,6 +7,7 @@ use axum::extract::DefaultBodyLimit;
 use axum::middleware;
 use axum::routing::{get, post};
 use sqlx::SqlitePool;
+use tokio::sync::Mutex;
 
 use crate::assets;
 use crate::auth::routes as auth_routes;
@@ -37,6 +38,8 @@ pub struct AppState {
     pub setup_code: Arc<SetupCode>,
     /// Sends the WhatsApp messages in API mode.
     pub wa: Arc<dyn Transport>,
+    /// Held while a full backup is made and downloaded.
+    pub full_backup: Arc<Mutex<()>>,
     /// Tells the server cycle that serves this state to stop or restart.
     pub lifecycle: Lifecycle,
 }

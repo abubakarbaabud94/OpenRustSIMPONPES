@@ -17,6 +17,9 @@ const SECRET_WARNING: &str =
 const NO_PHOTOS: &str = "Tanpa foto bukti transfer. Foto ada di folder backups/uploads.";
 const OVERDUE: &str = "Backup belum berhasil sejak";
 const SECOND_FAILED: &str = "Folder backup kedua tidak bisa ditulis";
+const UNREADABLE: &str = "Status backup tidak bisa dibaca. Buka halaman Backup.";
+const BUSY: &str = "Backup lengkap sedang dibuat. Tunggu sampai selesai.";
+const HOME_LINK: &str = r#"<a href="/backup">Buka halaman Backup</a>"#;
 const CLOCK_WRONG: &str = "Jam PC sepertinya salah. Backup harian bisa terlewat. \
                            Periksa tanggal dan jam PC.";
 
@@ -120,9 +123,40 @@ async fn only_admin() {
         }
         assert_eq!(backup::list(&app.state.data_dir).unwrap().len(), 1);
         assert_eq!(audited(&app).await, []);
+    }
+}
+
+#[tokio::test]
+async fn only_admins_are_warned_on_the_home_page() {
+    let app = logged_in("admin").await;
+    installed(&app, Duration::days(30)).await;
+    put_daily(&app, Duration::days(5));
+    put_daily(&app, -Duration::days(2));
+    set_setting(&app, "backup_second_error", "flashdisk dicabut").await;
+    set_setting(&app, "backup_photo_error", "2 foto tidak bisa dibackup").await;
+    let warnings = [
+        OVERDUE,
+        CLOCK_WRONG,
+        SECOND_FAILED,
+        "2 foto tidak bisa dibackup",
+        HOME_LINK,
+    ];
+    let home = app.get("/").await;
+    for warning in warnings {
+        assert_shows(&home, warning);
+    }
+    for role in ["bendahara", "ustadz"] {
+        app.create_user(role, PASSWORD, &[role]).await;
+        app.swap_cookies(Default::default());
+        assert_eq!(
+            app.login(role, PASSWORD).await.status,
+            StatusCode::SEE_OTHER
+        );
         let home = app.get("/").await;
-        assert!(!home.body.contains(NAV_LINK), "{role}");
-        assert!(!home.body.contains(OVERDUE), "{role}");
+        assert_eq!(home.status, StatusCode::OK);
+        for warning in warnings.into_iter().chain([NAV_LINK, "flashdisk"]) {
+            assert!(!home.body.contains(warning), "{role} {warning}");
+        }
     }
 }
 
@@ -199,6 +233,9 @@ async fn download_is_a_valid_zip() {
     assert!(audit[0].1.contains("-lengkap.zip"), "{}", audit[0].1);
     // It is not kept with the backups.
     assert_eq!(backup::list(&app.state.data_dir).unwrap().len(), 0);
+    // And the next one may be made.
+    let next = app.respond(get("/backup/lengkap")).await;
+    assert!(next.headers().contains_key(header::CONTENT_DISPOSITION));
 }
 
 #[tokio::test]
@@ -209,6 +246,8 @@ async fn a_download_that_is_cut_off_leaves_nothing() {
     assert_eq!(tmp_files(&app), 1, "streamed from a file");
     drop(res);
     assert_tmp_empties(&app).await;
+    let next = app.respond(get("/backup/lengkap")).await;
+    assert!(next.headers().contains_key(header::CONTENT_DISPOSITION));
 }
 
 /// The browser gives up while the backup is still being made.
@@ -234,6 +273,55 @@ async fn a_download_abandoned_before_it_starts_leaves_nothing() {
     // The work goes on, and its result is thrown away.
     app.state.lifecycle.finish_tasks().await;
     assert_eq!(tmp_files(&app), 0);
+    let next = app.respond(get("/backup/lengkap")).await;
+    assert!(next.headers().contains_key(header::CONTENT_DISPOSITION));
+}
+
+#[tokio::test]
+async fn one_full_backup_at_a_time() {
+    let app = logged_in("admin").await;
+    let first = app.respond(get("/backup/lengkap")).await;
+    assert_eq!(first.status(), StatusCode::OK);
+
+    // While the first one is being downloaded.
+    let second = app.get("/backup/lengkap").await;
+    assert!(!second.headers.contains_key(header::CONTENT_DISPOSITION));
+    assert_shows(&second, BUSY);
+    assert_shows(&second, SECRET_WARNING);
+    assert_eq!(tmp_files(&app), 1, "no second zip");
+    assert_eq!(audited(&app).await.len(), 1);
+
+    drop(first);
+    assert_tmp_empties(&app).await;
+}
+
+/// Also while the first one is still being made.
+#[tokio::test]
+async fn a_second_request_during_the_making_is_turned_back() {
+    let app = logged_in("admin").await;
+    let big = vec![7u8; 40 * 1024 * 1024];
+    fs::write(app.state.data_dir.uploads.join("besar.jpg"), big).unwrap();
+    let first = app.respond(get("/backup/lengkap"));
+    let second = async {
+        while tmp_files(&app) == 0 {
+            tokio::time::sleep(StdDuration::from_millis(1)).await;
+        }
+        app.get("/backup/lengkap").await
+    };
+    let (first, second) = tokio::join!(first, second);
+    assert!(first.headers().contains_key(header::CONTENT_DISPOSITION));
+    assert_shows(&second, BUSY);
+}
+
+#[tokio::test]
+async fn head_makes_nothing() {
+    let app = logged_in("admin").await;
+    let req = Request::head("/backup/lengkap")
+        .body(Body::empty())
+        .unwrap();
+    let res = app.send(req).await;
+    assert_eq!(res.status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(audited(&app).await, []);
 }
 
 #[tokio::test]
@@ -301,17 +389,88 @@ async fn a_backup_that_fails_is_told_on_the_page() {
     let res = app.post_form("/backup/sekarang", &[]).await;
     assert_shows(&res, "Backup gagal dibuat");
     assert_shows(&res, SECRET_WARNING);
+    // Told once, and it was not an automatic one.
+    assert!(!res.body.contains("terakhir gagal"), "{}", res.body);
+    assert!(!res.body.contains("otomatis terakhir"), "{}", res.body);
     // And it is still told afterwards, on both pages.
     for path in ["/backup", "/"] {
-        assert_shows(&app.get(path).await, "Backup otomatis terakhir gagal");
+        let res = app.get(path).await;
+        assert_shows(&res, "Backup terakhir gagal:");
+        assert!(!res.body.contains("otomatis terakhir"), "{path}");
     }
 
     fs::remove_dir_all(&data_dir.tmp).unwrap();
     fs::write(&data_dir.tmp, "x").unwrap();
-    let res = app.get("/backup/lengkap").await;
-    assert_shows(&res, "Backup gagal dibuat");
-    assert!(!res.headers.contains_key(header::CONTENT_DISPOSITION));
+    // Twice: a failed one does not keep the next one waiting.
+    for _ in 0..2 {
+        let res = app.get("/backup/lengkap").await;
+        assert_shows(&res, "Backup gagal dibuat");
+        assert!(!res.headers.contains_key(header::CONTENT_DISPOSITION));
+    }
     assert_eq!(audited(&app).await, []);
+}
+
+#[tokio::test]
+async fn a_list_that_cannot_be_read_is_told() {
+    let app = logged_in("admin").await;
+    fs::remove_dir_all(&app.state.data_dir.backups).unwrap();
+    fs::write(&app.state.data_dir.backups, "x").unwrap();
+    let res = app.get("/backup").await;
+    assert_shows(&res, "Daftar backup tidak bisa dibaca.");
+    assert!(!res.body.contains("Belum ada file backup."), "{}", res.body);
+}
+
+#[tokio::test]
+async fn a_folder_that_fails_to_save_is_told() {
+    let app = logged_in("admin").await;
+    sqlx::query(
+        "CREATE TRIGGER rusak BEFORE INSERT ON audit_log \
+         BEGIN SELECT RAISE(ABORT, 'uji'); END",
+    )
+    .execute(&app.state.pool)
+    .await
+    .unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let folder = outside.path().to_str().unwrap();
+    let res = app.post_form("/backup/folder", &[("folder", folder)]).await;
+    assert_shows(&res, "Folder gagal disimpan.");
+    assert_shows(&res, &format!(r#"value="{folder}""#));
+}
+
+/// A damaged setting must not take the home page, or this one, with it.
+#[tokio::test]
+async fn a_status_that_cannot_be_read_breaks_no_page() {
+    let app = logged_in("admin").await;
+    installed(&app, Duration::days(30)).await;
+    let name = put_daily(&app, Duration::days(5));
+    sqlx::query(
+        "INSERT INTO app_settings(key, value) \
+         VALUES ('backup_second_folder', CAST(X'FF' AS TEXT))",
+    )
+    .execute(&app.state.pool)
+    .await
+    .unwrap();
+
+    let home = app.get("/").await;
+    assert_shows(&home, UNREADABLE);
+    assert_shows(&home, HOME_LINK);
+    assert_shows(&home, "Buka dari HP");
+    let page = app.get("/backup").await;
+    assert_shows(&page, UNREADABLE);
+    // What can be read still works.
+    assert_shows(&page, OVERDUE);
+    assert_shows(&page, "Backup harian terakhir:");
+    assert_shows(&page, &name);
+    assert_shows(&page, "Simpan folder");
+
+    let outside = tempfile::tempdir().unwrap();
+    let folder = outside.path().to_str().unwrap();
+    let res = app.post_form("/backup/folder", &[("folder", folder)]).await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER, "{}", res.body);
+    for path in ["/", "/backup"] {
+        let res = app.get(path).await;
+        assert!(!res.body.contains(UNREADABLE), "{path}: {}", res.body);
+    }
 }
 
 #[tokio::test]
@@ -391,7 +550,7 @@ async fn stored_errors_are_shown_in_plain_words() {
     set_setting(&app, "backup_photo_error", "2 foto tidak bisa dibackup").await;
     for path in ["/", "/backup"] {
         let res = app.get(path).await;
-        assert_shows(&res, "Backup otomatis terakhir gagal: disk penuh");
+        assert_shows(&res, "Backup terakhir gagal: disk penuh");
         assert_shows(&res, SECOND_FAILED);
         assert_shows(&res, "2 foto tidak bisa dibackup");
     }
@@ -402,10 +561,13 @@ async fn stored_errors_are_shown_in_plain_words() {
 async fn a_clock_that_is_behind_is_told() {
     for (ahead, warned) in [(Duration::hours(12), false), (Duration::days(2), true)] {
         let app = logged_in("admin").await;
+        // Long ago, yet there is no day to say the backups stopped.
+        installed(&app, Duration::days(30)).await;
         put_daily(&app, -ahead);
         for path in ["/", "/backup"] {
             let res = app.get(path).await;
             assert_eq!(res.body.contains(CLOCK_WRONG), warned, "{ahead} {path}");
+            assert!(!res.body.contains(OVERDUE), "{ahead} {path}: {}", res.body);
         }
     }
 }

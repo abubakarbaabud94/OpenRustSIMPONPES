@@ -178,7 +178,7 @@ pub async fn home(State(state): State<AppState>, user: CurrentUser) -> Result<Re
         0
     };
     let backup = if user.is_admin() {
-        Some(Health::read(&state.pool).await?)
+        Some(Health::read(&state.pool).await)
     } else {
         None
     };

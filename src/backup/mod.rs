@@ -98,6 +98,8 @@ pub struct Status {
     pub overdue_since: Option<Date>,
     /// Daily backups are dated well ahead of the clock, so the clock is behind.
     pub clock_wrong: bool,
+    /// Part of the above could not be read, and is left empty.
+    pub unreadable: bool,
 }
 
 /// Why a second folder is not accepted. The messages are shown to the admin.
@@ -147,7 +149,20 @@ pub async fn create(
     kind: Kind,
     now: OffsetDateTime,
 ) -> anyhow::Result<PathBuf> {
-    create_locked(pool, data_dir, kind, now, BUSY.lock().await).await
+    create_locked(pool, data_dir, kind, now, BUSY.lock().await)
+        .await
+        .map(Made::keep)
+}
+
+/// [`create`] of a full backup, which is removed when the result is dropped,
+/// also if nobody waits for it any more.
+async fn create_full(
+    pool: &SqlitePool,
+    data_dir: &DataDir,
+    now: OffsetDateTime,
+) -> anyhow::Result<archive::Scratch> {
+    let made = create_locked(pool, data_dir, Kind::Lengkap, now, BUSY.lock().await).await?;
+    made.scratch.context("backup lengkap tidak tersedia")
 }
 
 /// [`create`] for a database that may be older than this program: it is opened
@@ -192,7 +207,9 @@ pub async fn status(pool: &SqlitePool) -> anyhow::Result<Status> {
     let data_dir = data_dir_of(pool).await?;
     let zone = zone(pool).await;
     let local = local_time(OffsetDateTime::now_utc(), zone);
-    let mut last_error = settings::get(pool, LAST_ERROR_KEY).await?;
+    let mut unreadable = false;
+    let stored = settings::get(pool, LAST_ERROR_KEY).await;
+    let mut last_error = readable(stored, &mut unreadable);
     let entries = match list_in_background(&data_dir).await {
         Ok(entries) => entries,
         Err(error) => {
@@ -204,22 +221,40 @@ pub async fn status(pool: &SqlitePool) -> anyhow::Result<Status> {
     let clock_wrong = entries
         .iter()
         .any(|entry| entry.kind == Kind::Harian && entry.created > ahead);
+    let has_daily = entries.iter().any(|entry| entry.kind == Kind::Harian);
     let last_ok = newest_daily(entries, local).map(|entry| entry.created);
     let since = match last_ok {
         Some(made) => Some(made),
-        None => installed_at(pool, zone).await?,
+        // All are dated in the future: the clock is what is wrong, and no day
+        // can be told since which there was none.
+        None if has_daily => None,
+        None => readable(installed_at(pool, zone).await, &mut unreadable),
     };
     let overdue_since = since
         .filter(|since| local - *since > OVERDUE_AFTER)
         .map(PrimitiveDateTime::date);
+    let second_error = settings::get(pool, SECOND_ERROR_KEY).await;
+    let second_folder = settings::get(pool, SECOND_FOLDER_KEY).await;
+    let photo_error = settings::get(pool, PHOTO_ERROR_KEY).await;
     Ok(Status {
         last_ok,
         last_error,
-        second_error: settings::get(pool, SECOND_ERROR_KEY).await?,
-        second_folder: settings::get(pool, SECOND_FOLDER_KEY).await?,
-        photo_error: settings::get(pool, PHOTO_ERROR_KEY).await?,
+        second_error: readable(second_error, &mut unreadable),
+        second_folder: readable(second_folder, &mut unreadable),
+        photo_error: readable(photo_error, &mut unreadable),
         overdue_since,
         clock_wrong,
+        unreadable,
+    })
+}
+
+/// A value of the status. One that cannot be read, as when it is damaged, must
+/// not hide the others: it is logged and marked.
+fn readable<T>(read: anyhow::Result<Option<T>>, unreadable: &mut bool) -> Option<T> {
+    read.unwrap_or_else(|error| {
+        eprintln!("failed to read the backup status: {error:?}");
+        *unreadable = true;
+        None
     })
 }
 
@@ -451,7 +486,7 @@ async fn create_locked(
     kind: Kind,
     now: OffsetDateTime,
     guard: MutexGuard<'static, ()>,
-) -> anyhow::Result<PathBuf> {
+) -> anyhow::Result<Made> {
     let made = make(pool, data_dir, kind, now, guard).await;
     // A failed download is told to whoever asked for it, and a good one says
     // nothing about the backups that are kept.
@@ -461,14 +496,14 @@ async fn create_locked(
         if let Some(error) = &made.photo_error {
             record(pool, PHOTO_ERROR_KEY, Some(error)).await;
         }
-        return Ok(made.path);
+        return Ok(made);
     }
     match made {
         Ok(made) => {
             record(pool, LAST_ERROR_KEY, None).await;
             record(pool, SECOND_ERROR_KEY, made.second_error.as_deref()).await;
             record(pool, PHOTO_ERROR_KEY, made.photo_error.as_deref()).await;
-            Ok(made.path)
+            Ok(made)
         }
         Err(error) => {
             record(pool, LAST_ERROR_KEY, Some(&format!("{error:#}"))).await;
@@ -494,8 +529,22 @@ async fn record(pool: &SqlitePool, key: &str, error: Option<&str>) {
 
 struct Made {
     path: PathBuf,
+    /// Removes a full backup that is not kept. Made along with the file, so
+    /// that it is removed even if the result is never taken.
+    scratch: Option<archive::Scratch>,
     second_error: Option<String>,
     photo_error: Option<String>,
+}
+
+impl Made {
+    /// The path of a file that stays; the caller removes it if need be.
+    fn keep(mut self) -> PathBuf {
+        if let Some(mut scratch) = self.scratch.take() {
+            // Removing no path does nothing.
+            scratch.0 = PathBuf::new();
+        }
+        self.path
+    }
 }
 
 async fn make(
@@ -587,6 +636,7 @@ fn store(
     let photo_error = problems.message();
     if full {
         return Ok(Made {
+            scratch: Some(archive::Scratch(path.clone())),
             path,
             second_error: None,
             photo_error,
@@ -603,6 +653,7 @@ fn store(
     });
     Ok(Made {
         path,
+        scratch: None,
         second_error,
         photo_error,
     })
@@ -799,5 +850,22 @@ mod tests {
         assert_eq!(listed, old);
         let files = fs::read_dir(&data_dir.backups).unwrap().count();
         assert_eq!(files, 31, "the 30 backups and uploads/");
+    }
+
+    /// So that a stop while the zip is written, after which nobody takes the
+    /// result, leaves no file.
+    #[tokio::test]
+    async fn a_full_backup_that_nobody_takes_is_removed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = DataDir::new(tmp.path().join("data"));
+        data_dir.ensure().unwrap();
+        let database = data_dir.root.join("salinan.db");
+        fs::write(&database, "isi").unwrap();
+        let at = time::macros::datetime!(2026-03-01 10:00);
+
+        let made = store(&data_dir, Kind::Lengkap, at, &database, b"{}", None).unwrap();
+        drop(made);
+
+        assert_eq!(fs::read_dir(&data_dir.tmp).unwrap().count(), 0);
     }
 }
