@@ -238,7 +238,12 @@ async fn round_trip() {
     // The session of before is in the backup too, but no longer counts.
     assert_goes_to(&app.get("/").await, "/login");
     assert_goes_to(&app.login("admin", PASSWORD).await, "/");
-    assert_shows(&app.get("/").await, RESTORED);
+    let home = app.get("/").await;
+    assert_shows(&home, RESTORED);
+    assert_shows(
+        &home,
+        "Akun, password, dan status berhenti wali juga kembali",
+    );
 }
 
 #[tokio::test]
