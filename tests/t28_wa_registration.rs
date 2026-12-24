@@ -841,9 +841,7 @@ async fn a_replaced_number_gets_no_more_replies() {
         guardian_id: Some(f.ani),
         to_number: ANI.to_owned(),
         body: "tagihan".to_owned(),
-        params: None,
-        dedupe_key: None,
-        bill_ids: None,
+        ..NewMessage::default()
     };
     let bill = outbox::enqueue_in(&mut conn, bill).await.unwrap().unwrap();
     drop(conn);
@@ -964,4 +962,72 @@ async fn the_santri_page_names_the_wa_status() {
             page.body
         );
     }
+}
+
+/// Withdrawn consent may mean a lost phone, so what was queued for it stops.
+#[tokio::test]
+async fn unticking_stops_the_replies_to_the_number() {
+    const NOT_REGISTERED: &str = "Wali belum terdaftar WhatsApp";
+    let f = fixture().await;
+    set_status(&f, "terdaftar", Some("kertas")).await;
+    let pool = &f.app.state.pool;
+    say(&f.app, "a", ANI, "SPP").await;
+    sqlx::query("UPDATE wa_outbox SET status = 'gagal', last_error = 'Lain'")
+        .execute(pool)
+        .await
+        .unwrap();
+    say(&f.app, "b", ANI, "SPP").await;
+    say(&f.app, "c", CICI, "SPP").await;
+    location(&untick(&f, ANI).await);
+    assert_eq!(opt_in(&f, f.ani).await.0, "belum");
+    let rows: Vec<(i64, String, Option<String>)> =
+        sqlx::query_as("SELECT id, status, last_error FROM wa_outbox ORDER BY id")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    let failed = |id| (id, "gagal".to_owned(), Some(NOT_REGISTERED.to_owned()));
+    assert_eq!(
+        rows,
+        [failed(1), failed(2), (3, "menunggu".to_owned(), None)]
+    );
+    assert!(!outbox::retry(pool, f.admin, 2).await.unwrap());
+    assert_eq!(outbox::retry_all(pool, f.admin, false).await.unwrap(), 0);
+    let page = f.app.get("/wa/kirim").await.body;
+    assert!(page.contains(NOT_REGISTERED), "{page}");
+
+    // What is said to the number from now on goes out.
+    say(&f.app, "d", ANI, "halo").await;
+    let mut conn = pool.acquire().await.unwrap();
+    assert_eq!(outbox::blocked_reason_in(&mut conn, 4).await.unwrap(), None);
+    drop(conn);
+
+    // Registered again, the wali may have the old ones after all.
+    location(&tick(&f, ANI, "kertas baru").await);
+    assert!(outbox::retry(pool, f.admin, 2).await.unwrap());
+
+    // A new number is another matter: the old phone never gets them.
+    location(&untick(&f, ANI).await);
+    location(&tick(&f, "085711112222", "kertas lagi").await);
+    let mut conn = pool.acquire().await.unwrap();
+    assert_eq!(
+        outbox::blocked_reason_in(&mut conn, 2).await.unwrap(),
+        Some("Nomor wali sudah diganti")
+    );
+}
+
+/// The replies are failed in the transaction of the form.
+#[tokio::test]
+async fn unticking_and_failing_the_replies_is_one_step() {
+    let f = fixture().await;
+    set_status(&f, "terdaftar", Some("kertas")).await;
+    say(&f.app, "a", ANI, "SPP").await;
+    sqlx::query(
+        "CREATE TRIGGER rusak BEFORE UPDATE ON wa_outbox BEGIN SELECT RAISE(ABORT, 'x'); END",
+    )
+    .execute(&f.app.state.pool)
+    .await
+    .unwrap();
+    let res = untick(&f, ANI).await;
+    assert_eq!(res.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(opt_in(&f, f.ani).await.0, "terdaftar");
 }

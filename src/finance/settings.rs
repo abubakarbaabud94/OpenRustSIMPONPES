@@ -6,6 +6,7 @@ use sqlx::{SqliteConnection, SqlitePool};
 use time::OffsetDateTime;
 
 use super::clock::Zone;
+use crate::wa::notify;
 use crate::{audit, db};
 
 const DEFAULT_BILLING_DAY: u8 = 1;
@@ -258,6 +259,7 @@ pub async fn save_account(
             id
         }
     };
+    notify::account_changed_in(&mut tx).await?;
     tx.commit().await?;
     Ok(Some(id))
 }
@@ -292,6 +294,7 @@ pub async fn set_account_active(
         detail,
     )
     .await?;
+    notify::account_changed_in(&mut tx).await?;
     tx.commit().await?;
     Ok(true)
 }

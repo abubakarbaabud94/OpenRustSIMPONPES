@@ -16,6 +16,7 @@ use sqlx::SqliteConnection;
 use time::{Duration, OffsetDateTime};
 use tokio::sync::oneshot;
 
+use super::notify;
 use super::outbox::{self, MsgKind, NewMessage};
 use super::registration::{self, COMMANDS};
 use super::settings::{self, Mode};
@@ -44,7 +45,6 @@ const FOREIGN: &str = "Nomor luar negeri belum didukung. Silakan hubungi admin p
 const FORWARDED: &str = "Pesan Anda sudah diteruskan ke admin pondok.";
 const NO_BILLS: &str = "Tidak ada tagihan yang belum lunas.";
 const NO_ACTIVE_CHILD: &str = "Tidak ada santri aktif yang terhubung ke nomor ini.";
-const NO_ACCOUNT: &str = "rekening pondok (hubungi bendahara)";
 const PHOTO_RECEIVED: &str = "Bukti diterima, menunggu verifikasi bendahara.";
 const PHOTO_REFUSED: &str = "Foto belum bisa kami terima. Coba kirim ulang.";
 const FAILED_AT_META: &str = "Gagal dikirim menurut Meta";
@@ -222,9 +222,7 @@ async fn reply(
         guardian_id,
         to_number: to.to_owned(),
         body: cut(body, MAX_TEXT_CHARS),
-        params: None,
-        dedupe_key: None,
-        bill_ids: None,
+        ..NewMessage::default()
     };
     let id = outbox::enqueue_in(&mut *conn, new).await?;
     if stranger {
@@ -261,12 +259,16 @@ async fn answered_enough(
     number: &str,
     now: OffsetDateTime,
 ) -> anyhow::Result<bool> {
+    // Replies made while the PC clock was ahead are left out. Those to earlier
+    // messages of the same payload are dated after `now`, but not in the future.
+    let latest = OffsetDateTime::now_utc().max(now);
     let count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM wa_outbox \
-         WHERE to_stranger = 1 AND to_number = ? AND created_at > ?",
+         WHERE to_stranger = 1 AND to_number = ? AND created_at > ? AND created_at <= ?",
     )
     .bind(number)
     .bind(db::timestamp(now - Duration::hours(24))?)
+    .bind(db::timestamp(latest)?)
     .fetch_one(conn)
     .await?;
     Ok(count >= MAX_STRANGER_REPLIES)
@@ -411,17 +413,7 @@ async fn spp(conn: &mut SqliteConnection, guardian_id: i64) -> anyhow::Result<St
     if lines.is_empty() {
         return Ok(NO_BILLS.to_owned());
     }
-    let account = app_settings::first_active_account_in(conn)
-        .await?
-        .map_or_else(
-            || NO_ACCOUNT.to_owned(),
-            |a| {
-                format!(
-                    "{} {} a.n. {}",
-                    a.bank_name, a.account_number, a.account_holder
-                )
-            },
-        );
+    let account = notify::account_in(conn).await?;
     Ok(join_bills(&lines, &account))
 }
 
@@ -486,18 +478,23 @@ async fn note_status(state: &AppState, status: &Value) -> anyhow::Result<()> {
     let error = status["errors"][0]["title"]
         .as_str()
         .unwrap_or(FAILED_AT_META);
+    let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
     let found = sqlx::query(
         "UPDATE wa_outbox SET status = 'gagal', last_error = ? \
          WHERE wa_message_id = ? AND status = 'terkirim'",
     )
     .bind(cut(error, MAX_ERROR_CHARS))
     .bind(id)
-    .execute(&state.pool)
+    .execute(&mut *tx)
     .await?
     .rows_affected();
     if found == 0 {
         eprintln!("a WhatsApp delivery failure matched no sent message");
+        return Ok(());
     }
+    // It can be sent again now, and the account may have changed since.
+    notify::account_changed_in(&mut tx).await?;
+    tx.commit().await?;
     Ok(())
 }
 

@@ -135,9 +135,7 @@ pub async fn reply(
         guardian_id,
         to_number: number,
         body: text.to_owned(),
-        params: None,
-        dedupe_key: None,
-        bill_ids: None,
+        ..NewMessage::default()
     };
     outbox::enqueue_in(&mut tx, new).await?;
     sqlx::query("UPDATE wa_inbox SET handled_at = ? WHERE id = ?")

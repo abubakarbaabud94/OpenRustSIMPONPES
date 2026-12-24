@@ -13,7 +13,7 @@ use serde_json::json;
 use sqlx::{AssertSqlSafe, SqliteConnection, SqlitePool};
 use time::OffsetDateTime;
 
-use crate::wa::outbox;
+use crate::wa::outbox::{self, NoReplies};
 use crate::{audit, db};
 
 const ENTITY: &str = "guardian";
@@ -548,8 +548,14 @@ pub async fn update_with_consent(
     .bind(id)
     .execute(&mut *tx)
     .await?;
-    if let Some(old) = old_number.as_deref().filter(|_| changed) {
-        outbox::fail_replies_to_in(&mut tx, old).await?;
+    let withdrawn = before == "terdaftar" && status != "terdaftar";
+    if let Some(old) = old_number.as_deref().filter(|_| changed || withdrawn) {
+        let why = if changed {
+            NoReplies::NumberReplaced
+        } else {
+            NoReplies::NotRegistered
+        };
+        outbox::fail_replies_to_in(&mut tx, old, why).await?;
     }
     let mut detail = json!({ "full_name": full_name, "wa_number": wa_number });
     if before != status {

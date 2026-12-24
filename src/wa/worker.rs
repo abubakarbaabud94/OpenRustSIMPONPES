@@ -317,9 +317,11 @@ async fn content(
     }))
 }
 
-/// What counts towards the limit: sent through the API, also when an admin then
-/// marked it, or sent by the worker or by hand. `?1` is 24 hours ago.
-const COUNTED: &str = "kind <> 'balasan' AND sent_at > ?1 \
+/// What counts towards the limit: whatever Meta took in the last 24 hours, also
+/// when an admin marked it during the send or Meta later could not deliver it.
+/// What was only sent by hand does not count. `?1` is 24 hours ago; `?2` is now,
+/// so that what was sent while the PC clock was ahead does not count for longer.
+const COUNTED: &str = "kind <> 'balasan' AND sent_at > ?1 AND sent_at <= ?2 \
     AND (status = 'terkirim' OR wa_message_id IS NOT NULL)";
 
 /// Whether the daily limit keeps a message to `to` waiting: the limit is on
@@ -332,10 +334,13 @@ async fn held(
     limit: &mut Limit,
 ) -> anyhow::Result<bool> {
     let since = db::timestamp(now - WINDOW)?;
+    // `now` runs up to a second behind the clock that dates an admin's mark.
+    let until = db::timestamp(now + Duration::seconds(1))?;
     let counted: bool = sqlx::query_scalar(AssertSqlSafe(format!(
-        "SELECT EXISTS(SELECT 1 FROM wa_outbox WHERE {COUNTED} AND to_number = ?2)"
+        "SELECT EXISTS(SELECT 1 FROM wa_outbox WHERE {COUNTED} AND to_number = ?3)"
     )))
     .bind(&since)
+    .bind(&until)
     .bind(to)
     .fetch_one(&mut *conn)
     .await?;
@@ -347,6 +352,7 @@ async fn held(
             "SELECT COUNT(DISTINCT to_number) FROM wa_outbox WHERE {COUNTED}"
         )))
         .bind(&since)
+        .bind(&until)
         .fetch_one(conn)
         .await?;
         limit.full = numbers >= i64::from(limit.numbers);

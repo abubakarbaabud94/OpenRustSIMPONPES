@@ -51,15 +51,15 @@ fn join_bills(lines: &[String]) -> String {
 }
 
 /// Queues a message written from a template; `values` are in the order of the
-/// placeholders of `kind`.
+/// placeholders of `kind`. `about` holds its key and what it is about; the rest
+/// is filled in here.
 async fn queue(
     conn: &mut SqliteConnection,
     kind: Kind,
     text: &str,
     to: Recipient,
     values: Vec<String>,
-    dedupe_key: Option<String>,
-    bill_ids: Option<Vec<i64>>,
+    about: NewMessage,
 ) -> anyhow::Result<Option<i64>> {
     let named: Vec<(&str, String)> = kind
         .placeholders()
@@ -78,10 +78,30 @@ async fn queue(
         to_number: to.wa_number,
         body: template::render(text, &named),
         params: Some(values.iter().map(|value| template::param(value)).collect()),
-        dedupe_key,
-        bill_ids,
+        ..about
     };
     outbox::enqueue_in(conn, new).await
+}
+
+/// The account to transfer to, as messages name it, in the form of a template
+/// parameter: the text and the parameters of a message then hold the same.
+pub(super) async fn account_in(conn: &mut SqliteConnection) -> anyhow::Result<String> {
+    Ok(settings::first_active_account_in(conn).await?.map_or_else(
+        || NO_ACCOUNT.to_owned(),
+        |a| {
+            template::param(&format!(
+                "{} {} a.n. {}",
+                a.bank_name, a.account_number, a.account_holder
+            ))
+        },
+    ))
+}
+
+/// Makes the unsent bill messages name the account of now. Called after every
+/// change of a bank account, in its transaction.
+pub async fn account_changed_in(conn: &mut SqliteConnection) -> anyhow::Result<()> {
+    let account = account_in(conn).await?;
+    outbox::rename_account_in(conn, &account).await
 }
 
 /// What the message about new bills says once for every santri.
@@ -92,18 +112,9 @@ struct BillText {
 
 impl BillText {
     async fn read(conn: &mut SqliteConnection) -> anyhow::Result<Self> {
-        let account = settings::first_active_account_in(conn).await?.map_or_else(
-            || NO_ACCOUNT.to_owned(),
-            |a| {
-                format!(
-                    "{} {} a.n. {}",
-                    a.bank_name, a.account_number, a.account_holder
-                )
-            },
-        );
         Ok(Self {
             text: template::text_in(conn, Kind::Tagihan).await?,
-            account,
+            account: account_in(conn).await?,
         })
     }
 
@@ -139,8 +150,12 @@ impl BillText {
             &self.text,
             to,
             values,
-            dedupe_key,
-            Some(ids),
+            NewMessage {
+                dedupe_key,
+                bill_ids: Some(ids),
+                santri_id: Some(bills[0].santri_id),
+                ..NewMessage::default()
+            },
         )
         .await
     }
@@ -204,8 +219,13 @@ pub async fn payment_recorded_in(
         date_label(&paid_on),
         receipt,
     ];
-    let key = format!("konfirmasi:{payment_id}");
-    queue(conn, Kind::Konfirmasi, &text, to, values, Some(key), None).await?;
+    let about = NewMessage {
+        dedupe_key: Some(format!("konfirmasi:{payment_id}")),
+        santri_id: Some(santri_id),
+        payment_id: Some(payment_id),
+        ..NewMessage::default()
+    };
+    queue(conn, Kind::Konfirmasi, &text, to, values, about).await?;
     Ok(())
 }
 
@@ -245,8 +265,13 @@ pub async fn proof_rejected_in(conn: &mut SqliteConnection, proof_id: i64) -> an
     let zone = settings::zone_in(conn).await?;
     let sent_on = clock::local_date_of(OffsetDateTime::parse(&created_at, &Rfc3339)?, zone);
     let values = vec![to.name.clone(), date_label(&sent_on.to_string()), reason];
-    let key = format!("ditolak:{proof_id}");
-    queue(conn, Kind::Ditolak, &text, to, values, Some(key), None).await?;
+    let about = NewMessage {
+        dedupe_key: Some(format!("ditolak:{proof_id}")),
+        santri_id,
+        proof_id: Some(proof_id),
+        ..NewMessage::default()
+    };
+    queue(conn, Kind::Ditolak, &text, to, values, about).await?;
     Ok(())
 }
 
@@ -402,20 +427,15 @@ pub async fn hafalan_due(pool: &SqlitePool, today: Date) -> anyhow::Result<u32> 
             money::format_number(summary.new_ayat.into()),
             summary.total.label(),
         ];
-        let key = format!(
-            "hafalan:{}:{}{}",
-            one.santri_id, period.from, period.key_suffix
-        );
-        let id = queue(
-            &mut tx,
-            Kind::Hafalan,
-            &text,
-            one.to,
-            values,
-            Some(key),
-            None,
-        )
-        .await?;
+        let about = NewMessage {
+            dedupe_key: Some(format!(
+                "hafalan:{}:{}{}",
+                one.santri_id, period.from, period.key_suffix
+            )),
+            santri_id: Some(one.santri_id),
+            ..NewMessage::default()
+        };
+        let id = queue(&mut tx, Kind::Hafalan, &text, one.to, values, about).await?;
         if let Some(id) = id {
             queued.push(one.santri_id);
             first_new.get_or_insert(id);

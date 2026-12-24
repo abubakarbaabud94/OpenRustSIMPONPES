@@ -5,8 +5,10 @@ use axum::http::{Request, StatusCode, header};
 use common::{TestApp, TestResponse};
 use hmac::{Hmac, KeyInit, Mac};
 use openrustsimponpes::db;
+use openrustsimponpes::finance::settings::AccountInput;
 use openrustsimponpes::finance::{clock, settings as app_settings};
 use openrustsimponpes::hafalan::settings::{self as hafalan_settings, Preset};
+use openrustsimponpes::wa::notify;
 use openrustsimponpes::wa::outbox::{self, MsgKind, NewMessage};
 use openrustsimponpes::wa::settings::{self, SettingsForm};
 use openrustsimponpes::wa::webhook;
@@ -960,14 +962,20 @@ async fn a_failed_message_tried_again_is_a_new_send() {
 
 async fn bill_message(f: &Fixture, guardian_id: i64, to: &str) -> i64 {
     let mut conn = f.app.state.pool.acquire().await.unwrap();
+    let santri_id =
+        sqlx::query_scalar("SELECT santri_id FROM santri_guardians WHERE guardian_id = ?")
+            .bind(guardian_id)
+            .fetch_optional(&mut *conn)
+            .await
+            .unwrap();
     let new = NewMessage {
+        santri_id,
         kind: MsgKind::Tagihan,
         guardian_id: Some(guardian_id),
         to_number: to.to_owned(),
         body: "tagihan".to_owned(),
         params: Some(vec!["a".to_owned()]),
-        dedupe_key: None,
-        bill_ids: None,
+        ..NewMessage::default()
     };
     outbox::enqueue_in(&mut conn, new).await.unwrap().unwrap()
 }
@@ -1292,4 +1300,62 @@ async fn berhenti_past_the_cap_still_closes_the_requests() {
         .await,
         0
     );
+}
+
+/// Replies made while the PC clock was ahead do not silence a number until that
+/// time comes.
+#[tokio::test]
+async fn replies_dated_in_the_future_do_not_fill_the_cap() {
+    let f = fixture().await;
+    for i in 0..10 {
+        say(&f.app, &format!("w{i}"), STRANGER, "halo").await;
+    }
+    let ahead = OffsetDateTime::now_utc() + Duration::days(3);
+    sqlx::query("UPDATE wa_outbox SET created_at = ?")
+        .bind(db::timestamp(ahead).unwrap())
+        .execute(&f.app.state.pool)
+        .await
+        .unwrap();
+    say(&f.app, "w10", STRANGER, "DAFTAR 001").await;
+    assert_eq!(replies(&f.app, STRANGER).await.len(), 11);
+    let requests = "SELECT COUNT(*) FROM wa_registrations";
+    assert_eq!(number(&f.app, requests).await, 1);
+}
+
+/// The replies are dated after the moment the payload came in.
+#[tokio::test]
+async fn the_cap_holds_within_one_payload() {
+    let f = fixture().await;
+    let many = (0..12).map(|i| text(&format!("w{i}"), STRANGER, "halo"));
+    let arrived = OffsetDateTime::now_utc() - Duration::seconds(5);
+    handle_at(&f.app, &messages(many.collect()), arrived).await;
+    assert_eq!(replies(&f.app, STRANGER).await.len(), 10);
+}
+
+/// A bill message that Meta reports as failed after the account was corrected
+/// is offered again, so it must name the new one.
+#[tokio::test]
+async fn a_late_failure_gets_the_account_of_now() {
+    let f = fixture().await;
+    bank_account(&f).await;
+    bills_for(&f, f.citra).await;
+    notify::bills_reminder(&f.app.state.pool, f.admin, f.citra)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE wa_outbox SET status = 'terkirim', wa_message_id = 'x1'")
+        .execute(&f.app.state.pool)
+        .await
+        .unwrap();
+    let account = AccountInput::new("BNI", "99887766", "Pondok Baru").unwrap();
+    app_settings::save_account(&f.app.state.pool, f.admin, Some(1), &account)
+        .await
+        .unwrap();
+    let body = "SELECT body FROM wa_outbox";
+    assert!(!string(&f.app, body).await.contains("99887766"));
+    let report = wrap(json!({ "statuses": [{ "id": "x1", "status": "failed" }] }));
+    handle_at(&f.app, &report, OffsetDateTime::now_utc()).await;
+    let body = string(&f.app, body).await;
+    assert!(body.contains("BNI 99887766 a.n. Pondok Baru"), "{body}");
+    let param = "SELECT json_extract(params, '$[3]') FROM wa_outbox";
+    assert_eq!(string(&f.app, param).await, "BNI 99887766 a.n. Pondok Baru");
 }

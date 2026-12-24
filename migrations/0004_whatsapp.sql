@@ -8,6 +8,12 @@ CREATE TABLE wa_outbox (
                     CHECK (kind IN ('balasan','konfirmasi','ditolak','tagihan','hafalan')),
     priority        INTEGER NOT NULL CHECK (priority BETWEEN 1 AND 4), -- lowest first
     guardian_id     INTEGER REFERENCES guardians(id) ON DELETE SET NULL,
+    -- What it is about: the santri for every kind but balasan (none for a photo
+    -- whose santri is not known), the payment for konfirmasi, the proof for
+    -- ditolak.
+    santri_id       INTEGER REFERENCES santri(id) ON DELETE SET NULL,
+    payment_id      INTEGER REFERENCES payments(id) ON DELETE SET NULL,
+    proof_id        INTEGER REFERENCES transfer_proofs(id) ON DELETE SET NULL,
     to_number       TEXT NOT NULL,
     body            TEXT NOT NULL,
     params          TEXT, -- JSON array of strings, for templates

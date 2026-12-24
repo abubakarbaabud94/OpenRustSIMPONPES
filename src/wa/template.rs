@@ -75,7 +75,7 @@ impl Kind {
             }
             Kind::Hafalan => {
                 "Assalamu'alaikum {wali}. Rekap hafalan {santri} {periode}: {setoran} setoran, \
-                 {ayat} ayat disetor. Total hafalan {total}."
+                 {ayat} ayat disetor. Total hafalan {total}. Jazakumullah khairan."
             }
         }
     }

@@ -8,6 +8,7 @@ use openrustsimponpes::finance::payments::{self, Method, NewPayment};
 use openrustsimponpes::finance::transfers;
 use openrustsimponpes::finance::{clock, settings};
 use openrustsimponpes::wa::outbox::{self, MsgKind, NewMessage};
+use openrustsimponpes::wali;
 
 const PHOTO: &[u8] = include_bytes!("fixtures/bukti.jpg");
 const BUTTON: &str = "/keuangan/tagihan/buat-bulan-ini";
@@ -137,6 +138,7 @@ struct Message {
     status: String,
     dedupe_key: Option<String>,
     bill_ids: Option<String>,
+    santri_id: Option<i64>,
 }
 
 impl Message {
@@ -148,7 +150,7 @@ impl Message {
 async fn messages(app: &TestApp) -> Vec<Message> {
     sqlx::query_as(
         "SELECT id, kind, priority, guardian_id, to_number, body, params, status, dedupe_key, \
-         bill_ids FROM wa_outbox ORDER BY id",
+         bill_ids, santri_id FROM wa_outbox ORDER BY id",
     )
     .fetch_all(&app.state.pool)
     .await
@@ -172,16 +174,21 @@ async fn number(app: &TestApp, sql: &'static str) -> i64 {
 
 async fn enqueue(app: &TestApp, kind: MsgKind, guardian: Option<i64>, body: &str) -> i64 {
     let mut conn = app.state.pool.acquire().await.unwrap();
+    let santri_id =
+        sqlx::query_scalar("SELECT santri_id FROM santri_guardians WHERE guardian_id = ?")
+            .bind(guardian)
+            .fetch_optional(&mut *conn)
+            .await
+            .unwrap();
     outbox::enqueue_in(
         &mut conn,
         NewMessage {
+            santri_id,
             kind,
             guardian_id: guardian,
             to_number: ANI.to_owned(),
             body: body.to_owned(),
-            params: None,
-            dedupe_key: None,
-            bill_ids: None,
+            ..NewMessage::default()
         },
     )
     .await
@@ -241,7 +248,7 @@ async fn enqueue_skips_a_known_dedupe_key() {
         body: "a".to_owned(),
         params: None,
         dedupe_key: Some("x".to_owned()),
-        bill_ids: None,
+        ..NewMessage::default()
     };
     assert!(
         outbox::enqueue_in(&mut conn, new())
@@ -910,4 +917,222 @@ async fn reminder_button() {
         f.app.post_form(&path, &[]).await.status,
         StatusCode::FORBIDDEN
     );
+}
+
+const CONTACT_REPLACED: &str = "Kontak utama santri sudah diganti";
+
+async fn remind(f: &Fixture) {
+    let path = format!("/keuangan/santri/{}/kirim-tagihan", f.ahmad);
+    location(&f.app.post_form(&path, &[]).await);
+}
+
+async fn reject(app: &TestApp, proof: i64) {
+    let path = format!("/keuangan/transfer/{proof}/tolak");
+    location(&app.post_form(&path, &[("reason", "Foto buram")]).await);
+}
+
+/// A bill, a confirmation and a proof uploaded by the treasurer all go to the
+/// primary contact, and to nobody who is that no longer.
+#[tokio::test]
+async fn blocked_when_the_contact_is_replaced() {
+    for detach in [true, false] {
+        let f = fixture().await;
+        let pool = &f.app.state.pool;
+        let paid = new_bill(&f.app, f.ahmad, "Kitab").await;
+        location(&pay(&f.app, paid, "300000").await);
+        new_bill(&f.app, f.ahmad, "SPP").await;
+        remind(&f).await;
+        let state = &f.app.state;
+        let proof = transfers::store_proof(state, None, Some(f.ahmad), None, "manual", PHOTO)
+            .await
+            .unwrap();
+        reject(&f.app, proof).await;
+        let sent = messages(&f.app).await;
+        let kinds: Vec<&str> = sent.iter().map(|m| m.kind.as_str()).collect();
+        assert_eq!(kinds, ["konfirmasi", "tagihan", "ditolak"]);
+        for m in &sent {
+            assert_eq!(m.santri_id, Some(f.ahmad), "{m:?}");
+            assert_eq!(blocked(&f.app, m.id).await, None, "{m:?}");
+        }
+        if detach {
+            wali::detach(pool, f.user, f.ahmad, f.ani).await.unwrap();
+        } else {
+            wali::set_primary(pool, f.user, f.ahmad, f.budi)
+                .await
+                .unwrap();
+        }
+        // The guardian's own state is told first.
+        let status = "UPDATE guardians SET wa_status = 'berhenti' WHERE id = ?";
+        exec(&f.app, status, f.ani).await;
+        assert_eq!(blocked(&f.app, sent[0].id).await, Some(STOPPED));
+        let status = "UPDATE guardians SET wa_status = 'terdaftar' WHERE id = ?";
+        exec(&f.app, status, f.ani).await;
+        for m in &sent {
+            assert_blocked(&f, m.id, CONTACT_REPLACED).await;
+        }
+        // The new contact can be told.
+        remind(&f).await;
+        let m = &messages(&f.app).await[3];
+        assert_eq!(m.guardian_id, Some(f.budi));
+        assert_eq!(blocked(&f.app, m.id).await, None);
+    }
+}
+
+/// Whoever sent a photo over WhatsApp hears about it, primary contact or not.
+#[tokio::test]
+async fn the_sender_of_a_photo_need_not_be_the_contact() {
+    let f = fixture().await;
+    for santri in [Some(f.ahmad), None] {
+        let proof = transfers::store_proof(&f.app.state, None, santri, Some(f.budi), "wa", PHOTO)
+            .await
+            .unwrap();
+        reject(&f.app, proof).await;
+        let m = messages(&f.app).await.pop().unwrap();
+        assert_eq!((m.guardian_id, m.santri_id), (Some(f.budi), santri));
+        assert_eq!(blocked(&f.app, m.id).await, None);
+        wali::detach(&f.app.state.pool, f.user, f.ahmad, f.budi)
+            .await
+            .ok();
+        assert_eq!(blocked(&f.app, m.id).await, None);
+    }
+}
+
+#[tokio::test]
+async fn a_cancelled_payment_is_not_confirmed() {
+    const CANCELLED: &str = "Pembayaran sudah dibatalkan";
+    let f = fixture().await;
+    let bill = new_bill(&f.app, f.ahmad, "SPP").await;
+    let mut payments = Vec::new();
+    for amount in ["100000", "200000"] {
+        let res = pay(&f.app, bill, amount).await;
+        payments.push(location(&res).rsplit('/').next().unwrap().to_owned());
+    }
+    let sent = messages(&f.app).await;
+    let path = format!("/pembayaran/{}/batalkan", payments[0]);
+    location(&f.app.post_form(&path, &[("reason", "salah")]).await);
+    assert_eq!(blocked(&f.app, sent[0].id).await, Some(CANCELLED));
+    // Only the payment it is about matters.
+    assert_eq!(blocked(&f.app, sent[1].id).await, None);
+    // A failed one cannot be tried again.
+    let failed = "UPDATE wa_outbox SET status = 'gagal', last_error = 'x' WHERE id = ?";
+    exec(&f.app, failed, sent[0].id).await;
+    let pool = &f.app.state.pool;
+    assert!(!outbox::retry(pool, f.user, sent[0].id).await.unwrap());
+    exec(&f.app, "DELETE FROM wa_outbox WHERE id = ?", sent[1].id).await;
+    assert_blocked(&f, sent[0].id, CANCELLED).await;
+}
+
+const OLD_ACCOUNT: &str = "BSI 7001234567 a.n. Pondok Uji";
+const NO_ACCOUNT: &str = "rekening pondok (hubungi bendahara)";
+
+async fn save_account(f: &Fixture, id: Option<i64>, bank: &str, number: &str, holder: &str) {
+    let input = settings::AccountInput::new(bank, number, holder).unwrap();
+    settings::save_account(&f.app.state.pool, f.user, id, &input)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+async fn activate(f: &Fixture, id: i64, active: bool) {
+    let found = settings::set_account_active(&f.app.state.pool, f.user, id, active).await;
+    assert!(found.unwrap());
+}
+
+async fn set_text(app: &TestApp, text: &str) {
+    sqlx::query(
+        "INSERT INTO app_settings(key, value) VALUES ('wa_text_tagihan', ?) \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+    .bind(text)
+    .execute(&app.state.pool)
+    .await
+    .unwrap();
+}
+
+/// Bill messages that did not go out yet name the account of now.
+#[tokio::test]
+async fn unsent_bill_messages_follow_the_account() {
+    let f = fixture().await;
+    new_bill(&f.app, f.ahmad, "SPP 7001234567").await;
+    // The pondok's own wording, which is another one by the time of the change.
+    set_text(
+        &f.app,
+        "{daftar} ke {rekening}, sekali lagi {rekening}. BSI 7!",
+    )
+    .await;
+    for _ in 0..4 {
+        remind(&f).await;
+    }
+    set_text(&f.app, "lain").await;
+    for (id, status) in [(2, "gagal"), (3, "terkirim"), (4, "manual")] {
+        sqlx::query("UPDATE wa_outbox SET status = ? WHERE id = ?")
+            .bind(status)
+            .bind(id)
+            .execute(&f.app.state.pool)
+            .await
+            .unwrap();
+    }
+    let other = enqueue(&f.app, MsgKind::Balasan, Some(f.ani), OLD_ACCOUNT).await;
+    let before = messages(&f.app).await;
+    let check = async |account: &str| {
+        for (m, old) in messages(&f.app).await.iter().zip(&before) {
+            if m.id > 2 {
+                assert_eq!((&m.body, &m.params), (&old.body, &old.params));
+                continue;
+            }
+            assert_eq!(m.body, old.body.replace(OLD_ACCOUNT, account));
+            assert_eq!(m.params()[..3], old.params()[..3]);
+            assert_eq!(m.params()[3..], [account]);
+        }
+    };
+    assert_eq!(before[0].body.matches(OLD_ACCOUNT).count(), 2);
+    check(OLD_ACCOUNT).await;
+
+    save_account(
+        &f,
+        Some(1),
+        "Bank \"Syariah\"  X",
+        "7001234568",
+        "Pondok 'Uji'",
+    )
+    .await;
+    check("Bank \"Syariah\" X 7001234568 a.n. Pondok 'Uji'").await;
+    // Another account is not the one in the messages, until the first is off.
+    save_account(&f, None, "BNI", "1122334455", "Yayasan").await;
+    check("Bank \"Syariah\" X 7001234568 a.n. Pondok 'Uji'").await;
+    save_account(&f, Some(2), "BNI", "1122334466", "Yayasan").await;
+    check("Bank \"Syariah\" X 7001234568 a.n. Pondok 'Uji'").await;
+    activate(&f, 1, false).await;
+    check("BNI 1122334466 a.n. Yayasan").await;
+    activate(&f, 2, false).await;
+    check(NO_ACCOUNT).await;
+    save_account(&f, None, "BRI", "5566778899", "Bendahara").await;
+    check("BRI 5566778899 a.n. Bendahara").await;
+    activate(&f, 1, true).await;
+    check("Bank \"Syariah\" X 7001234568 a.n. Pondok 'Uji'").await;
+    assert_eq!(status_of(&f.app, other).await, "menunggu");
+}
+
+#[tokio::test]
+async fn the_account_and_the_messages_change_together() {
+    let f = fixture().await;
+    new_bill(&f.app, f.ahmad, "SPP").await;
+    remind(&f).await;
+    sqlx::query(
+        "CREATE TRIGGER rusak BEFORE UPDATE ON wa_outbox BEGIN SELECT RAISE(ABORT, 'x'); END",
+    )
+    .execute(&f.app.state.pool)
+    .await
+    .unwrap();
+    let input = settings::AccountInput::new("BNI", "1122334455", "Yayasan").unwrap();
+    let pool = &f.app.state.pool;
+    let saved = settings::save_account(pool, f.user, Some(1), &input).await;
+    assert!(saved.is_err());
+    assert!(
+        settings::set_account_active(pool, f.user, 1, false)
+            .await
+            .is_err()
+    );
+    let account = settings::find_account(pool, 1).await.unwrap().unwrap();
+    assert_eq!((account.bank_name.as_str(), account.active), ("BSI", true));
 }

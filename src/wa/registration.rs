@@ -7,7 +7,7 @@ use serde_json::json;
 use sqlx::{SqliteConnection, SqlitePool};
 use time::OffsetDateTime;
 
-use super::outbox::{self, MsgKind, NewMessage};
+use super::outbox::{self, MsgKind, NewMessage, NoReplies};
 use crate::santri::{self, Santri};
 use crate::{audit, db, wali};
 
@@ -506,7 +506,7 @@ pub async fn approve(
         "wa_number": number,
     });
     if let Some(old) = old_number.filter(|old| *old != number) {
-        outbox::fail_replies_to_in(&mut tx, &old).await?;
+        outbox::fail_replies_to_in(&mut tx, &old, NoReplies::NumberReplaced).await?;
         detail["old_wa_number"] = json!(old);
     }
     audit::log(&mut *tx, Some(actor), "approve", ENTITY, Some(id), detail).await?;
@@ -515,9 +515,7 @@ pub async fn approve(
         guardian_id: Some(guardian_id),
         to_number: number,
         body: welcome(),
-        params: None,
-        dedupe_key: None,
-        bill_ids: None,
+        ..NewMessage::default()
     };
     outbox::enqueue_in(&mut tx, welcome).await?;
     tx.commit().await?;

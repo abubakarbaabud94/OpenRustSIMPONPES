@@ -97,7 +97,7 @@ async fn defaults() {
         ),
         (
             Kind::Hafalan,
-            "Assalamu'alaikum {wali}. Rekap hafalan {santri} {periode}: {setoran} setoran, {ayat} ayat disetor. Total hafalan {total}.",
+            "Assalamu'alaikum {wali}. Rekap hafalan {santri} {periode}: {setoran} setoran, {ayat} ayat disetor. Total hafalan {total}. Jazakumullah khairan.",
         ),
     ] {
         assert_eq!(template::text(pool, kind).await.unwrap(), text);

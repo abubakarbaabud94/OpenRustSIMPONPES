@@ -1,6 +1,7 @@
 //! The queue of outgoing messages. A message is put in it in the same
 //! transaction as the event that causes it.
 
+use anyhow::Context;
 use serde_json::json;
 use sqlx::{AssertSqlSafe, SqliteConnection, SqlitePool};
 use time::{Date, OffsetDateTime};
@@ -14,6 +15,8 @@ use crate::{audit, db};
 const ENTITY: &str = "wa_outbox";
 /// Why a message to a number the guardian no longer has is not sent.
 const NUMBER_REPLACED: &str = "Nomor wali sudah diganti";
+/// Why a message to a guardian who has not agreed to any is not sent.
+const NOT_REGISTERED: &str = "Wali belum terdaftar WhatsApp";
 /// Why an unsent recap is taken off the queue.
 const RECAP_REPLACED: &str = "Diganti rekap yang lebih baru";
 /// What makes `g` the guardian to write to about the santri of the link `sg`.
@@ -21,9 +24,10 @@ const PRIMARY_CONTACT: &str =
     "sg.is_primary = 1 AND g.wa_status = 'terdaftar' AND g.wa_number <> ''";
 
 /// What a queued message is about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum MsgKind {
     /// Anything said to someone who wrote first.
+    #[default]
     Balasan,
     Konfirmasi,
     Ditolak,
@@ -97,7 +101,7 @@ impl MsgKind {
 }
 
 /// A message to be queued.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct NewMessage {
     pub kind: MsgKind,
     pub guardian_id: Option<i64>,
@@ -110,6 +114,13 @@ pub struct NewMessage {
     pub dedupe_key: Option<String>,
     /// The bills a message of kind tagihan asks to pay; `None` for the others.
     pub bill_ids: Option<Vec<i64>>,
+    /// The santri it is about; `None` for a reply, and for a rejected photo
+    /// whose santri is not known.
+    pub santri_id: Option<i64>,
+    /// The payment a message of kind konfirmasi is about.
+    pub payment_id: Option<i64>,
+    /// The proof a message of kind ditolak is about.
+    pub proof_id: Option<i64>,
 }
 
 /// Queues a message and returns its id, or `None` if its `dedupe_key` was
@@ -129,8 +140,9 @@ pub async fn enqueue_in(
         .transpose()?;
     let result = sqlx::query(
         "INSERT INTO wa_outbox(kind, priority, guardian_id, to_number, body, params, \
-         next_attempt_at, queued_at, dedupe_key, created_at, bill_ids) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?7, ?9) \
+         next_attempt_at, queued_at, dedupe_key, created_at, bill_ids, santri_id, payment_id, \
+         proof_id) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?7, ?9, ?10, ?11, ?12) \
          ON CONFLICT(dedupe_key) DO NOTHING",
     )
     .bind(new.kind.as_str())
@@ -142,20 +154,68 @@ pub async fn enqueue_in(
     .bind(now)
     .bind(new.dedupe_key)
     .bind(bill_ids)
+    .bind(new.santri_id)
+    .bind(new.payment_id)
+    .bind(new.proof_id)
     .execute(conn)
     .await?;
     Ok((result.rows_affected() == 1).then(|| result.last_insert_rowid()))
 }
 
-/// Gives up on the unsent replies, waiting or failed, to a number that a
-/// guardian no longer has, so that none can be tried again.
-pub async fn fail_replies_to_in(conn: &mut SqliteConnection, number: &str) -> anyhow::Result<()> {
+/// Why the unsent replies to a number are given up on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoReplies {
+    /// Its guardian has another number now. For good.
+    NumberReplaced,
+    /// Its guardian's consent was withdrawn. Until a guardian with that number
+    /// is registered again.
+    NotRegistered,
+}
+
+/// Gives up on the unsent replies, waiting or failed, to a number, so that none
+/// can be tried again, see [`Row::blocked_reason`].
+pub async fn fail_replies_to_in(
+    conn: &mut SqliteConnection,
+    number: &str,
+    why: NoReplies,
+) -> anyhow::Result<()> {
     sqlx::query(
         "UPDATE wa_outbox SET status = 'gagal', last_error = ? \
          WHERE to_number = ? AND kind = 'balasan' AND status IN ('menunggu','gagal')",
     )
-    .bind(NUMBER_REPLACED)
+    .bind(match why {
+        NoReplies::NumberReplaced => NUMBER_REPLACED,
+        NoReplies::NotRegistered => NOT_REGISTERED,
+    })
     .bind(number)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Puts `account` in place of the account that each unsent bill message names,
+/// in its text and in its parameters. The account it names now is its own
+/// parameter, so the text is found whatever the template said; `account` must
+/// be written as [`super::template::param`] does.
+///
+/// A message on its way right now is changed too: that send goes out as it was,
+/// but trying it again does not repeat the old account.
+pub async fn rename_account_in(conn: &mut SqliteConnection, account: &str) -> anyhow::Result<()> {
+    let at = Kind::Tagihan
+        .placeholders()
+        .iter()
+        .position(|name| *name == "rekening")
+        .context("no account in the bill message")?;
+    // The priority lets the index on status find them.
+    sqlx::query(
+        "UPDATE wa_outbox SET body = replace(body, json_extract(params, ?1), ?2), \
+         params = json_set(params, ?1, ?2) \
+         WHERE status IN ('menunggu','gagal') AND priority = ?3 AND kind = 'tagihan' \
+         AND CASE WHEN json_valid(params) THEN json_extract(params, ?1) END <> ?2",
+    )
+    .bind(format!("$[{at}]"))
+    .bind(account)
+    .bind(MsgKind::Tagihan.priority())
     .execute(conn)
     .await?;
     Ok(())
@@ -214,8 +274,7 @@ pub async fn active_recipients_in(
 /// new ones are those from `first_new` on. A recap the worker is sending right
 /// now is left alone.
 ///
-/// The santri, the first day and the kind of period of a recap are read from
-/// its dedupe key, `hafalan:<santri>:<first day>[:bulanan]`.
+/// The first day and the kind of period of a recap are read from its dedupe key, `hafalan:<santri>:<first day>[:bulanan]`.
 pub async fn replace_recaps_in(
     conn: &mut SqliteConnection,
     santri_ids: &[i64],
@@ -228,7 +287,7 @@ pub async fn replace_recaps_in(
         "UPDATE wa_outbox SET status = 'manual', last_error = ?1 \
          WHERE status IN ('menunggu','gagal') AND priority = ?2 AND kind = 'hafalan' \
          AND id < ?3 \
-         AND CAST(substr(dedupe_key, 9) AS INTEGER) IN (SELECT value FROM json_each(?4)) \
+         AND santri_id IN (SELECT value FROM json_each(?4)) \
          AND date(substr(dedupe_key, 9 + instr(substr(dedupe_key, 9), ':'), 10), \
              CASE WHEN dedupe_key LIKE '%:bulanan' THEN '+1 month' ELSE '+7 days' END, \
              '-1 day') <= ?5 \
@@ -263,6 +322,13 @@ pub struct Row {
     pub wa_status: Option<String>,
     /// The guardian's number now.
     pub wa_number: Option<String>,
+    /// Whether the number written to is that of a registered guardian.
+    pub number_registered: bool,
+    /// Whether the guardian is not, or no longer, the one to hear about the
+    /// santri: their primary contact or, for a rejected photo, whoever sent it.
+    pub contact_replaced: bool,
+    /// Whether the payment it confirms was cancelled.
+    pub payment_cancelled: bool,
     /// Whether one of its bills is paid in full or cancelled.
     pub bill_closed: bool,
     /// Whether something was paid on one of its bills after it was written, so
@@ -273,6 +339,15 @@ pub struct Row {
 /// Every message with what [`Row::blocked_reason`] needs to know about it.
 const SELECT: &str = "SELECT o.id, o.kind, o.status, o.to_number, o.body, o.last_error, \
     o.created_at, g.full_name AS guardian_name, g.wa_status, g.wa_number, \
+    EXISTS(SELECT 1 FROM guardians n WHERE n.wa_number = o.to_number \
+        AND n.wa_status = 'terdaftar') AS number_registered, \
+    o.kind <> 'balasan' \
+        AND NOT EXISTS(SELECT 1 FROM santri_guardians sg WHERE sg.santri_id = o.santri_id \
+            AND sg.guardian_id = o.guardian_id AND sg.is_primary = 1) \
+        AND NOT EXISTS(SELECT 1 FROM transfer_proofs t WHERE t.id = o.proof_id \
+            AND t.source = 'wa') AS contact_replaced, \
+    EXISTS(SELECT 1 FROM payments p WHERE p.id = o.payment_id \
+        AND p.status = 'batal') AS payment_cancelled, \
     EXISTS(SELECT 1 FROM json_each(o.bill_ids) j JOIN bills b ON b.id = j.value \
         WHERE b.status IN ('lunas','batal')) AS bill_closed, \
     EXISTS(SELECT 1 FROM json_each(o.bill_ids) j JOIN payments p ON p.bill_id = j.value \
@@ -289,18 +364,23 @@ impl Row {
     }
 
     /// Why this message must not go out any more, however it was to be sent.
-    /// Replies answer whoever wrote, and are only held back once their number
-    /// has been replaced, see [`fail_replies_to_in`].
+    /// Replies answer whoever wrote, and are only held back once
+    /// [`fail_replies_to_in`] gave up on them.
     pub fn blocked_reason(&self) -> Option<&'static str> {
         if self.kind == MsgKind::Balasan.as_str() {
-            let replaced = self.last_error.as_deref() == Some(NUMBER_REPLACED);
-            return replaced.then_some(NUMBER_REPLACED);
+            return match self.last_error.as_deref() {
+                Some(NUMBER_REPLACED) => Some(NUMBER_REPLACED),
+                Some(NOT_REGISTERED) if !self.number_registered => Some(NOT_REGISTERED),
+                _ => None,
+            };
         }
         match self.wa_status.as_deref() {
             Some("berhenti") => Some("Wali sudah berhenti berlangganan"),
             Some("terdaftar") if self.wa_number.as_deref() != Some(self.to_number.as_str()) => {
                 Some(NUMBER_REPLACED)
             }
+            Some("terdaftar") if self.contact_replaced => Some("Kontak utama santri sudah diganti"),
+            Some("terdaftar") if self.payment_cancelled => Some("Pembayaran sudah dibatalkan"),
             Some("terdaftar") if self.kind == MsgKind::Tagihan.as_str() && self.bill_closed => {
                 Some("Tagihan sudah lunas atau dibatalkan")
             }
@@ -308,7 +388,7 @@ impl Row {
                 Some("Tagihan sudah dibayar sebagian")
             }
             Some("terdaftar") => None,
-            _ => Some("Wali belum terdaftar WhatsApp"),
+            _ => Some(NOT_REGISTERED),
         }
     }
 }

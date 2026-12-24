@@ -124,6 +124,7 @@ struct Message {
     body: String,
     params: String,
     dedupe_key: String,
+    santri_id: Option<i64>,
 }
 
 impl Message {
@@ -134,7 +135,7 @@ impl Message {
 
 async fn messages(app: &TestApp) -> Vec<Message> {
     sqlx::query_as(
-        "SELECT kind, priority, status, to_number, body, params, dedupe_key \
+        "SELECT kind, priority, status, to_number, body, params, dedupe_key, santri_id \
          FROM wa_outbox ORDER BY id",
     )
     .fetch_all(&app.state.pool)
@@ -198,7 +199,8 @@ async fn weekly_on_monday() {
         message.body,
         format!(
             "Assalamu'alaikum Ani. Rekap hafalan Ahmad minggu 5 Januari – 11 Januari 2026: \
-             1 setoran, 5 ayat disetor. Total hafalan {total}."
+             1 setoran, 5 ayat disetor. Total hafalan {total}. \
+             Jazakumullah khairan."
         )
     );
     assert_eq!(run(&f, january(12)).await, 0);
@@ -707,6 +709,8 @@ async fn a_guardian_of_two_children_gets_two_messages() {
     assert_eq!(run(&f, january(12)).await, 2);
     let found = messages(&f.app).await;
     let children: Vec<String> = found.iter().map(|m| m.params()[1].clone()).collect();
+    let about: Vec<Option<i64>> = found.iter().map(|m| m.santri_id).collect();
+    assert_eq!(about, [Some(f.ahmad), Some(budi)]);
     assert_eq!(children, ["Ahmad", "Budi"]);
     assert!(found.iter().all(|message| message.to_number == ANI));
 }

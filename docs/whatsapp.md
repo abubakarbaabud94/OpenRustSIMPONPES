@@ -80,16 +80,23 @@ Perhatikan:
 Program tidak tahu apakah pesan benar-benar terkirim. Ia hanya mencatat bahwa Anda menekan
 **Sudah dikirim**.
 
-Kalau ada pesan yang **tidak ingin dikirim** (misalnya konfirmasi untuk pembayaran yang lalu
-dibatalkan), tekan **Sudah dikirim** tanpa mengirimnya, supaya hilang dari daftar. Pesan itu
-tetap tercatat sebagai **Ditandai manual**. Membatalkan pembayaran **tidak** otomatis menghapus
-konfirmasinya.
+Kalau ada pesan yang **tidak ingin dikirim**, tekan **Sudah dikirim** tanpa mengirimnya, supaya
+hilang dari daftar. Pesan itu tetap tercatat sebagai **Ditandai manual**.
+
+**Kalau pembayaran dibatalkan**, konfirmasinya yang belum terkirim otomatis ditahan (lihat
+"Pesan yang ditahan"). Konfirmasi yang **sudah terkirim tidak bisa ditarik**: bendahara harus
+memberi tahu wali sendiri bahwa pembayarannya dibatalkan.
 
 ### Pesan tagihan
 
 Pesan tagihan dibuat otomatis saat tagihan dibuat (satu pesan per santri). Untuk mengingatkan
 lagi, buka halaman santri, bagian **Keuangan**, tekan **Kirim pesan tagihan ke wali**. Pesan itu
 berisi **semua** tagihan santri yang belum lunas, sebesar sisanya.
+
+**Kalau rekening pondok diubah** (diganti, ditambah, atau dinonaktifkan di **Keuangan** →
+**Pengaturan**), nomor rekening di pesan tagihan yang masih **Menunggu** atau **Gagal** ikut
+diperbarui. Muat ulang halaman **Kirim pesan** sebelum mengirim lagi. Pesan yang sudah terkirim,
+atau sedang dikirim tepat saat itu, tetap memuat rekening lama: beri tahu walinya.
 
 ### Pesan yang ditahan
 
@@ -101,12 +108,18 @@ Kadang tombol **Buka WhatsApp** tidak ada, diganti tulisan merah dan tombol
 | **Wali sudah berhenti berlangganan** | Wali sudah mengirim `BERHENTI` |
 | **Wali belum terdaftar WhatsApp** | Persetujuan wali sudah dicabut atau belum ada |
 | **Nomor wali sudah diganti** | Pesan ditujukan ke nomor lama |
+| **Kontak utama santri sudah diganti** | Penerimanya bukan lagi kontak utama santri itu, atau sudah dilepas dari santri itu |
+| **Pembayaran sudah dibatalkan** | Pesan konfirmasi untuk pembayaran yang lalu dibatalkan |
 | **Tagihan sudah lunas atau dibatalkan** | Salah satu tagihan di pesan itu sudah lunas atau dibatalkan |
 | **Tagihan sudah dibayar sebagian** | Ada pembayaran setelah pesan dibuat, jadi angkanya sudah salah |
 
+Pesan **bukti ditolak** untuk foto yang dikirim lewat WhatsApp tetap boleh dikirim ke pengirim
+fotonya, walaupun ia bukan kontak utama.
+
 Tekan **Keluarkan dari daftar**. Kalau masih ada sisa tagihan (juga kalau pesan itu memuat dua
-tagihan dan baru satu yang lunas), buat pesan baru dari halaman santri dengan
-**Kirim pesan tagihan ke wali**.
+tagihan dan baru satu yang lunas, atau kalau kontak utamanya diganti), buat pesan baru dari
+halaman santri dengan **Kirim pesan tagihan ke wali**. Konfirmasi dan rekap tidak dibuat ulang
+untuk kontak yang baru.
 
 ## 4. Mode API: persiapan
 
@@ -120,7 +133,9 @@ Siapkan:
 - **nomor HP baru khusus pondok** yang bisa menerima SMS atau telepon;
 - cara pembayaran (kartu atau yang lain yang diterima Meta);
 - sebuah **domain** yang dikelola di Cloudflare;
-- halaman **kebijakan privasi** pondok di internet (diminta Meta saat menerbitkan aplikasi);
+- untuk menerbitkan aplikasi, Meta meminta: halaman **kebijakan privasi** pondok di internet,
+  halaman yang menjelaskan **cara meminta penghapusan data** (boleh di situs yang sama), dan
+  **ikon aplikasi** (gambar persegi 512 sampai 1024 piksel, di bawah 5 MB);
 - komputer server yang selalu menyala dan tersambung internet.
 
 Kerjakan berurutan.
@@ -148,21 +163,28 @@ dan [Register a business phone number](https://developers.facebook.com/documenta
 **Pakai nomor baru.** Menurut Meta, nomor yang sedang dipakai di WhatsApp tidak bisa
 didaftarkan, kecuali akun WhatsApp-nya dihapus lebih dulu.
 
-1. Di **API Setup**, tambahkan nomor pondok dan verifikasi dengan SMS atau telepon.
+1. Di **API Setup**, tambahkan nomor pondok dan verifikasi dengan SMS atau telepon. Meta juga
+   meminta **nama tampilan** (display name), yaitu nama yang dilihat wali. Pakai nama pondok.
 2. Catat **Phone Number ID** dan **WABA ID** (Messaging account ID) yang tampil di sana. Pakai
    ID nomor pondok, **bukan** ID nomor uji (test number).
 3. **Nomor itu masih harus didaftarkan ke Cloud API.** Menurut Meta, menambahkan dan
    memverifikasi nomor di dashboard belum cukup, dan pendaftaran hanya bisa lewat API. Program
    ini belum melakukannya. Setelah punya token (4.3), jalankan **sekali** di Command Prompt
    Windows (bukan PowerShell) atau terminal Linux. Ganti `PHONE_NUMBER_ID`, `TOKEN`, dan
-   `123456` (PIN 6 angka pilihan Anda; **catat PIN itu**):
+   `123456` (PIN 6 angka; **catat PIN itu**). Untuk nomor baru, PIN-nya bebas Anda pilih. Kalau
+   nomor itu **sudah punya verifikasi dua langkah** (two-step verification), isi PIN **yang sudah
+   ada**, jangan menebak: tiap PIN yang salah memakai satu dari 10 percobaan di bawah. PIN diatur
+   di **WhatsApp Manager** → **Account tools** → **Phone numbers** → pilih nomornya →
+   **Two-step verification**. Kalau PIN-nya lupa, ikuti
+   [panduan Meta](https://developers.facebook.com/documentation/business-messaging/whatsapp/business-phone-numbers/phone-numbers).
 
    ```sh
    curl "https://graph.facebook.com/v26.0/PHONE_NUMBER_ID/register" -H "Authorization: Bearer TOKEN" -H "Content-Type: application/json" -d "{\"messaging_product\":\"whatsapp\",\"pin\":\"123456\"}"
    ```
 
    Jangan mengulang-ulang kalau gagal: Meta membatasi 10 percobaan per nomor dalam 72 jam. Kalau
-   langkah ini terlewat, pesan gagal dengan kode `(#133010)`.
+   langkah ini terlewat, pengiriman **berhenti sementara** dengan kode `(#133010)` dan pesannya
+   tetap **Menunggu** (lihat bagian 9).
 
 ### 4.3. Membuat token tetap (System User)
 
@@ -271,9 +293,8 @@ Assalamu'alaikum {{1}}. Rekap hafalan {{2}} {{3}}: {{4}} setoran, {{5}} ayat dis
 | `{{5}}` | ayat disetor | 40 |
 | `{{6}}` | total hafalan | ± 1,2 juz · ± 24 halaman · 320 ayat |
 
-Teks rekap di atas diberi penutup `Jazakumullah khairan.` karena Meta menolak template yang
-diawali atau diakhiri variabel, dan titik saja di belakang variabel mungkin tidak cukup. Tambahkan kalimat yang sama di **Teks** **Rekap hafalan** di **Pengaturan
-WhatsApp**, supaya sama dengan yang diterima wali.
+Keempat teks di atas sama dengan teks bawaan program. Kalau Anda mengubah teksnya di Meta,
+jangan mengawali atau mengakhirinya dengan variabel, karena Meta menolak template seperti itu.
 
 Menurut [aturan peninjauan Meta](https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/template-review/),
 peninjauan bisa sampai 24 jam, dan template juga bisa ditolak kalau variabelnya terlalu banyak
@@ -290,23 +311,94 @@ tidak mengubahnya; teks di program dipakai untuk mode manual dan untuk tampilan 
 Meta mengirim pesan dari wali ke **URL webhook** program, jadi program harus punya alamat
 `https://` yang tetap. Alamat sementara yang berubah-ubah tidak cukup.
 
-**Sebelum membuka tunnel:** selesaikan pengaturan awal program, dan pastikan semua akun memakai
-password yang kuat. Lewat tunnel, halaman masuk program bisa dibuka siapa saja dari internet.
+**Yang dibuka ke internet cukup satu alamat: `/wa/webhook`.** Halaman masuk, data santri, dan
+keuangan tetap hanya bisa dibuka dari jaringan pondok. Langkah di bawah mengatur seperti itu.
 
-Sumber: [Set up Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/setup/).
+Sebelum mulai:
+
+- **Selesaikan dulu pengaturan awal program** (membuat akun admin).
+- Pasang tunnel **di komputer server itu sendiri**, dan pakai **hanya `cloudflared`** dari
+  Cloudflare, bukan program tunnel lain.
+
+Sumber: [Set up Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/setup/) dan
+[Create a tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/get-started/create-remote-tunnel/)
+(diperiksa 24 Desember 2026).
 
 1. Di dashboard Cloudflare: **Networking** → **Tunnels** → **Create Tunnel**, beri nama.
 2. Pilih sistem operasi komputer server, lalu jalankan perintah **Install and Run** yang
    ditampilkan di komputer itu. Jaga token tunnel: siapa pun yang memilikinya bisa menjalankan
    tunnel Anda.
-3. Setelah statusnya **Healthy**, buka tunnel itu → **Routes** → **Add route** →
+3. Setelah tunnel tersambung, buka tunnel itu → **Routes** → **Add route** →
    **Published application**.
 4. Isi subdomain (misalnya `wa`) dan pilih domain Anda.
-5. **Service URL**: `http://localhost:8080` (sesuaikan kalau port program diubah).
-6. Tekan **Add route**.
+5. Pada isian path, tulis persis:
 
-URL webhook Anda menjadi `https://wa.domainanda.com/wa/webhook`. Jangan memasang halaman login
-Cloudflare Access di depan alamat `/wa/webhook`, karena Meta tidak bisa melewatinya.
+   ```
+   ^/wa/webhook$
+   ```
+
+   **Jangan dikosongkan.** Menurut
+   [dokumentasi Cloudflare](https://developers.cloudflare.com/tunnel/advanced/local-management/configuration-file/)
+   (diperiksa 24 Desember 2026), path dibaca sebagai regular expression, dan aturan tanpa path
+   cocok dengan **semua** alamat. Tanda `^` dan `$` berarti "persis alamat ini". Dokumentasi itu
+   menjelaskan file konfigurasi `cloudflared`; aturan isian di dashboard tidak ditulis terpisah,
+   jadi **pemeriksaan di bawah wajib dilakukan**.
+6. **Service URL**: `http://localhost:8080` (sesuaikan kalau port program diubah).
+7. Tekan **Add route**.
+
+URL webhook Anda menjadi `https://wa.domainanda.com/wa/webhook`.
+
+**Periksa dari HP dengan data seluler** (bukan Wi-Fi pondok):
+
+- `https://wa.domainanda.com/login` dan `https://wa.domainanda.com/` harus **tidak ditemukan**
+  (404). Kalau halaman masuk program muncul, path belum benar: betulkan sebelum lanjut.
+- Alamat webhook-nya sendiri diuji Meta saat Anda menyimpannya di bagian 4.9. Kalau Meta tidak
+  bisa memverifikasi padahal program sudah di mode **API resmi** dan verify token-nya sama,
+  periksa lagi isian path.
+
+Jangan memasang halaman login Cloudflare Access di depan `/wa/webhook`, karena Meta tidak bisa
+melewatinya.
+
+#### Pilihan terpisah: membuka seluruh program dari luar pondok
+
+WhatsApp **tidak membutuhkan ini**. Lakukan hanya kalau pengurus memang harus bekerja dari luar
+pondok, dan **hanya dengan Cloudflare Access di depannya**. Access meminta pengunjung masuk
+dengan email yang Anda izinkan sebelum halaman program terbuka.
+
+Sebelum membuka:
+
+1. **Pengaturan awal program harus sudah selesai.** Kalau belum, orang luar bisa membuka halaman
+   pengaturan awal.
+2. **Semua akun memakai password kuat dan username yang sulit ditebak** (bukan `admin` atau
+   `bendahara`), dan **akun yang tidak dipakai dinonaktifkan** di **Pengguna**. Username tidak bisa
+   diubah: buat akun baru, lalu nonaktifkan yang lama.
+3. **`cloudflared` berjalan di komputer server itu sendiri, dan hanya `cloudflared`.** Kalau
+   dipasang di komputer lain, program melihat semua pengunjung internet sebagai satu alamat, jadi
+   20 kali salah password oleh siapa pun mengunci semuanya. Program tunnel lain bisa membuat
+   pengunjung tampak seperti komputer server sendiri, sehingga pengaturan awal tidak meminta kode
+   dan pembatasan login bisa dikelabui.
+4. **Nyalakan Always Use HTTPS** di Cloudflare: **SSL/TLS** → **Edge Certificates**
+   ([panduan](https://developers.cloudflare.com/ssl/edge-certificates/additional-options/always-use-https/)).
+   Tanpa itu, tanda masuk (cookie) bisa terkirim lewat `http://` yang tidak terenkripsi.
+
+**Arti penguncian login.** Lima kali salah password mengunci username itu selama 15 menit, untuk
+**semua orang**, termasuk pemiliknya yang memakai password benar dari dalam pondok. Orang luar
+yang tahu username bisa mengulanginya terus, sehingga pemiliknya tidak bisa masuk. Cloudflare
+Access mencegahnya, karena orang luar tidak sampai ke halaman masuk program.
+
+Langkahnya, dengan urutan ini
+([panduan Cloudflare](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/),
+diperiksa 24 Desember 2026):
+
+1. **Buat aplikasi Access dulu**: **Zero Trust** → **Access controls** → **Applications** →
+   **Create new application** → **Self-hosted and private** → **Add public hostname**. Isi
+   subdomain dan domain yang sama, kosongkan path. Di **Access policies**, izinkan hanya email
+   pengurus yang perlu.
+2. Buka aplikasi itu lagi (**Edit**) → **Destinations** → **Public path overrides** →
+   **Manage public paths**, tambahkan `/wa/webhook` saja. Tanpa ini, pesan dari wali tidak masuk.
+3. **Baru setelah itu** ubah route di tunnel: kosongkan path.
+4. Periksa dari HP dengan data seluler: `https://wa.domainanda.com/login` harus menampilkan
+   halaman Cloudflare Access, bukan halaman masuk program.
 
 ### 4.8. Mengisi pengaturan di program
 
@@ -314,6 +406,9 @@ Cloudflare Access di depan alamat `/wa/webhook`, karena Meta tidak bisa melewati
 masih **Menunggu** dan dibuat dalam 14 hari terakhir akan langsung dikirim program. Yang tidak
 ingin dikirim: tekan **Sudah dikirim** atau **Keluarkan dari daftar**. Pesan yang lebih lama
 menjadi **Gagal** dengan "Tidak terkirim dalam 14 hari".
+
+**Tunggu sampai keempat template disetujui Meta** (bagian 4.6) sebelum memilih **API resmi**.
+Kalau belum, pesan yang memakai template itu menjadi **Gagal**.
 
 Di **Pengaturan WhatsApp**:
 
@@ -346,9 +441,22 @@ Sumber: [Create a webhook endpoint](https://developers.facebook.com/documentatio
 
 ### 4.10. Uji coba
 
-1. Daftarkan HP Anda sendiri sebagai wali: kirim `DAFTAR <NIS>` ke nomor pondok, lalu setujui di
-   **Pendaftaran** (bagian 6). Balasan biasanya datang dalam setengah menit.
-2. Buat pesan tagihan dari halaman santri, lalu lihat statusnya di **Semua pesan**.
+**Jangan memakai NIS santri sungguhan.** Pesan uji bisa sampai ke wali yang sebenarnya, dan
+menyetujui HP Anda bisa mengganti nomor wali itu. Pakai HP yang nomornya belum tercatat di program.
+
+1. **Santri** → **Tambah santri**: buat santri uji, misalnya `Santri Uji` dengan NIS yang belum
+   dipakai, misalnya `99999`. **Jangan menambahkan wali.**
+2. **Keuangan** → **Tagihan** → **Buat tagihan**: pilih jenis tagihan, **Satu santri**,
+   NIS `99999`, dan nominal kecil, misalnya `1000`.
+3. Dari HP Anda, kirim `DAFTAR 99999` ke nomor pondok. Balasan biasanya datang dalam setengah
+   menit.
+4. Di **Pendaftaran**, buka **Wali baru** pada permintaan itu. Isi nama dan **Hubungan**, centang
+   **Jadikan kontak utama**, lalu tekan **Setujui sebagai wali baru**.
+5. Di halaman santri uji, bagian **Keuangan**, tekan **Kirim pesan tagihan ke wali** (tombolnya
+   hanya ada kalau masih ada tagihan yang belum lunas). Lihat statusnya di **Semua pesan**.
+6. **Setelah selesai**: di halaman santri uji tekan **Lepas wali**, buka semua tagihannya
+   dan tekan **Batalkan tagihan**, lalu di **Ubah data santri** ganti statusnya dari `aktif`
+   supaya tidak ikut ditagih bulan depan.
 
 Kalau pesan uji dari dashboard Meta masuk tetapi pesan dari HP tidak, daftarkan aplikasi ke akun
 WhatsApp Business Anda, sekali saja (`WABA_ID` dan `TOKEN` diganti):
@@ -431,6 +539,11 @@ yang sudah tercatat (label **cocok** kalau nomornya sama).
 Centang **Jadikan kontak utama** kalau wali ini yang harus menerima tagihan dan rekap. Setelah
 disetujui, wali mendapat pesan sambutan berisi daftar perintah.
 
+**Setujui dalam 24 jam sejak wali mengirim `DAFTAR`.** Lewat dari itu (misalnya setelah libur),
+WhatsApp tidak lagi mengizinkan pesan sambutan: pesannya **Gagal** dengan "Jendela 24 jam sudah
+lewat". Wali tetap **Terdaftar** dan tetap mendapat tagihan, tetapi beri tahu dia sendiri bahwa
+pendaftarannya sudah disetujui.
+
 ### Hati-hati: menyetujui berarti membuka data
 
 Menyetujui sebuah nomor membuka **tagihan dan hafalan semua anak** wali tersebut kepada pemegang
@@ -452,9 +565,13 @@ Segera buka **Ubah wali**:
 - kalau sudah ada nomor baru, ganti **Nomor WA** dan catat persetujuannya;
 - kalau belum, **kosongkan Nomor WA** (atau hilangkan centang persetujuan), lalu **Simpan**.
 
-Nomor lama tidak bisa lagi membaca `SPP` dan `HAFALAN`, dan pesan yang masih antre untuknya
-tidak dikirim. Tolak permintaan `DAFTAR` yang datang dari nomor lama. Wali juga bisa mendaftar
-sendiri dengan `DAFTAR <NIS>` dari nomor barunya, lalu Anda setujui.
+Nomor lama tidak bisa lagi membaca `SPP` dan `HAFALAN`, dan pesan yang masih antre untuknya,
+termasuk jawaban `SPP`, tidak dikirim. Kecuali yang sedang dikirim tepat saat Anda menyimpan. Kalau
+yang dihilangkan hanya centangnya, jawaban yang ditahan bisa dicoba lagi setelah nomor yang sama
+terdaftar lagi; kalau nomornya diganti atau dikosongkan, tidak bisa.
+
+Tolak permintaan `DAFTAR` yang datang dari nomor lama. Wali juga bisa mendaftar sendiri dengan
+`DAFTAR <NIS>` dari nomor barunya, lalu Anda setujui.
 
 ### BERHENTI dan mendaftar lagi
 
@@ -496,9 +613,9 @@ Di **Pengaturan WhatsApp**, **Rekap hafalan**: **Mati** (bawaan), **Mingguan**, 
 
 - **Mingguan**: rekap Senin sampai Minggu yang lalu.
 - **Bulanan**: rekap bulan lalu, hanya dibuat pada tanggal 1 sampai 7.
-- **Saat dinyalakan, rekap periode terakhir langsung dibuat** (dalam satu jam) untuk **semua**
-  santri aktif yang walinya terdaftar (untuk **Bulanan**, hanya kalau hari itu tanggal 1 sampai
-  7; kalau tidak, menunggu bulan depan). Di mode API pesan itu langsung terkirim dan dikenai
+- **Saat dinyalakan, rekap periode terakhir langsung dibuat bila belum pernah dibuat** (dalam satu
+  jam) untuk **semua** santri aktif yang walinya terdaftar (untuk **Bulanan**, hanya kalau hari
+  itu tanggal 1 sampai 7; kalau tidak, menunggu bulan depan). Di mode API pesan itu langsung terkirim dan dikenai
   biaya.
 - **"Ayat disetor" ikut menghitung ulangan.**
 - Rekap baru **menggantikan** rekap lama santri itu yang belum terkirim; yang lama menjadi
@@ -525,18 +642,20 @@ Di mode API:
 - pesan **Gagal** muncul di **Kirim pesan**. Setelah penyebabnya diperbaiki, tekan **Coba lagi**
   atau **Coba lagi semua**. Bisa juga dikirim sendiri dengan **Buka WhatsApp** lalu
   **Sudah dikirim**;
-- **pesan bisa terkirim dua kali**, jarang sekali, kalau program dimatikan atau listrik padam
-  tepat saat sedang mengirim.
+- **pesan bisa terkirim dua kali**, jarang sekali: kalau program dimatikan, listrik padam, atau
+  internet lambat atau putus tepat saat sedang mengirim. Meta mungkin sudah menerima pesannya
+  sebelum jawabannya sampai ke program, lalu program mengirim lagi.
 
 ### "Pengiriman WhatsApp berhenti sementara"
 
 Muncul kalau masalahnya ada di akun, bukan di satu pesan: token habis atau dicabut, izin kurang,
-masalah pembayaran, atau akun dibatasi Meta. Selama itu **tidak ada** pesan yang dikirim,
-termasuk balasan. Pesannya tetap **Menunggu**.
+masalah pembayaran, nomor belum didaftarkan, atau akun dibatasi Meta. Selama itu **tidak ada**
+pesan yang dikirim, termasuk balasan. Pesannya tetap **Menunggu**.
 
 1. Baca keterangan di pesan tersebut.
 2. Token (biasanya kode 190): buat token baru (4.3). Pembayaran (kode 131042): periksa cara
-   pembayaran. Akun dibatasi (368 atau 131031): periksa pemberitahuan di akun Meta.
+   pembayaran. Nomor belum didaftarkan ke Cloud API (kode 133010): jalankan langkah 3 di bagian
+   4.2. Akun dibatasi (368 atau 131031): periksa pemberitahuan di akun Meta.
 3. Buka **Pengaturan WhatsApp**, isi yang perlu diganti, tekan **Simpan**. Program langsung
    mencoba lagi. Tanpa disimpan pun program mencoba lagi setiap 15 menit.
 
@@ -544,6 +663,8 @@ Daftar kode: [WhatsApp error codes](https://developers.facebook.com/documentatio
 
 ## 10. Keamanan
 
+- **Buka hanya `/wa/webhook` ke internet** (bagian 4.7). Membuka seluruh program adalah pilihan
+  terpisah, dengan Cloudflare Access di depannya.
 - **Token akses dan App Secret tersimpan di file database** (`data.db` di folder data). Siapa pun
   yang punya salinan folder data atau cadangannya memiliki keduanya.
 - Simpan cadangan di tempat yang aman, dan jangan mengirimnya lewat grup.

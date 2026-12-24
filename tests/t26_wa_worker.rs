@@ -32,8 +32,12 @@ struct Fixture {
     cici: i64,
 }
 
+/// A registered guardian, the primary contact of a santri of their own.
 async fn guardian(app: &TestApp, name: &str, number: &str) -> i64 {
-    sqlx::query(
+    let santri = app
+        .create_santri(&format!("A{number}"), &format!("Anak {name}"), "L", None)
+        .await;
+    let id = sqlx::query(
         "INSERT INTO guardians(full_name, wa_number, wa_status, created_at) \
          VALUES (?, ?, 'terdaftar', '2026-01-01T00:00:00Z')",
     )
@@ -42,7 +46,17 @@ async fn guardian(app: &TestApp, name: &str, number: &str) -> i64 {
     .execute(&app.state.pool)
     .await
     .unwrap()
-    .last_insert_rowid()
+    .last_insert_rowid();
+    sqlx::query(
+        "INSERT INTO santri_guardians(santri_id, guardian_id, relation, is_primary) \
+         VALUES (?, ?, 'ibu', 1)",
+    )
+    .bind(santri)
+    .bind(id)
+    .execute(&app.state.pool)
+    .await
+    .unwrap();
+    id
 }
 
 async fn save(app: &TestApp, admin: i64, change: impl FnOnce(&mut SettingsForm)) {
@@ -85,13 +99,21 @@ fn message(kind: MsgKind, guardian: Option<i64>, to: &str, body: &str) -> NewMes
         to_number: to.to_owned(),
         body: body.to_owned(),
         params,
-        dedupe_key: None,
-        bill_ids: None,
+        ..NewMessage::default()
     }
 }
 
-async fn add(app: &TestApp, new: NewMessage) -> i64 {
+/// Queues a message; one the pondok starts is about the guardian's santri.
+async fn add(app: &TestApp, mut new: NewMessage) -> i64 {
     let mut conn = app.state.pool.acquire().await.unwrap();
+    if new.kind != MsgKind::Balasan {
+        new.santri_id =
+            sqlx::query_scalar("SELECT santri_id FROM santri_guardians WHERE guardian_id = ?")
+                .bind(new.guardian_id)
+                .fetch_optional(&mut *conn)
+                .await
+                .unwrap();
+    }
     outbox::enqueue_in(&mut conn, new).await.unwrap().unwrap()
 }
 
@@ -871,7 +893,7 @@ async fn graph_tells_retry_from_fatal() {
         SendError::Account("(#190) Invalid token".to_owned())
     );
     assert!(matches!(send(401, "").await, SendError::Account(_)));
-    for code in [190, 10, 200, 299, 368, 131031, 131042] {
+    for code in [190, 10, 200, 299, 368, 131031, 131042, 133010] {
         for status in [400, 403, 500] {
             assert!(
                 matches!(
@@ -1311,4 +1333,51 @@ async fn a_send_cut_off_is_sent_again_after_ten_minutes() {
     }
     let after = start + Duration::minutes(10);
     assert_eq!(run(&f.app, after).await, report(1, 0, 0, 0));
+}
+
+/// Someone who is no longer the primary contact gets nothing about the santri,
+/// not even what was queued before.
+#[tokio::test]
+async fn a_replaced_contact_gets_nothing_more() {
+    const REPLACED: &str = "Kontak utama santri sudah diganti";
+    for change in [
+        "DELETE FROM santri_guardians WHERE guardian_id = ?",
+        "UPDATE santri_guardians SET is_primary = 0 WHERE guardian_id = ?",
+    ] {
+        let f = fixture().await;
+        let bill = enqueue(&f.app, MsgKind::Tagihan, f.ani, ANI, "tagihan").await;
+        let recap = enqueue(&f.app, MsgKind::Hafalan, f.ani, ANI, "hafalan").await;
+        enqueue(&f.app, MsgKind::Tagihan, f.budi, BUDI, "budi").await;
+        sqlx::query(change)
+            .bind(f.ani)
+            .execute(&f.app.state.pool)
+            .await
+            .unwrap();
+        assert_eq!(run(&f.app, now()).await, report(1, 0, 2, 0));
+        assert_eq!(all_said(&f.app), ["budi"]);
+        assert_failed(&f.app, bill, REPLACED).await;
+        assert_failed(&f.app, recap, REPLACED).await;
+        let retried = outbox::retry_all(&f.app.state.pool, f.admin, false).await;
+        assert_eq!(retried.unwrap(), 0);
+    }
+}
+
+/// What was sent while the PC clock was ahead does not fill the limit until
+/// that time comes.
+#[tokio::test]
+async fn sends_dated_in_the_future_do_not_fill_the_limit() {
+    let f = fixture().await;
+    save(&f.app, f.admin, |form| form.daily_limit = "1".to_owned()).await;
+    enqueue(&f.app, MsgKind::Tagihan, f.budi, BUDI, "budi").await;
+    assert_eq!(run(&f.app, now()).await, report(1, 0, 0, 0));
+    sqlx::query("UPDATE wa_outbox SET sent_at = ?")
+        .bind(db::timestamp(now() + Duration::days(3)).unwrap())
+        .execute(&f.app.state.pool)
+        .await
+        .unwrap();
+    enqueue(&f.app, MsgKind::Tagihan, f.ani, ANI, "ani").await;
+    assert_eq!(run(&f.app, now()).await, report(1, 0, 0, 0));
+    // That one does count.
+    enqueue(&f.app, MsgKind::Tagihan, f.cici, CICI, "cici").await;
+    assert_eq!(run(&f.app, now()).await, report(0, 0, 0, 1));
 }

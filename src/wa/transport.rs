@@ -29,9 +29,10 @@ const MAX_ERROR_CHARS: usize = 300;
 const RATE_LIMIT_CODES: [i64; 4] = [130429, 131048, 131056, 80007];
 /// Meta's codes that concern the account or the token, not the message: 10 and
 /// 200 to 299 are permissions, 190 the token, 368 a block for breaking policy,
-/// 131031 a locked account, 131042 a payment problem.
+/// 131031 a locked account, 131042 a payment problem, 133010 a number of ours
+/// that is not registered with the API.
 fn account_code(code: i64) -> bool {
-    matches!(code, 10 | 190 | 368 | 131031 | 131042 | 200..=299)
+    matches!(code, 10 | 190 | 368 | 131031 | 131042 | 133010 | 200..=299)
 }
 const INCOMPLETE: &str = "Pengaturan API belum lengkap";
 
