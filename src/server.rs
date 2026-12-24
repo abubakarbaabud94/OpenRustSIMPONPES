@@ -122,13 +122,13 @@ pub async fn run_observed(
             ..Lifecycle::default()
         };
         let open_browser = first && options.open_browser;
-        // Whatever goes wrong here, the database in place is a whole one: the
-        // old one or the restored one.
+        // The database in place is a whole one after this, the old one or the
+        // restored one. If it fails, a restore may still come later and replace
+        // what is entered until then, so nothing is served.
         let now = OffsetDateTime::now_utc();
-        match restore::apply_after(&data_dir, now, old_pool.as_ref()).await {
-            Ok(Some(_)) => println!("Backup sudah dipulihkan."),
-            Ok(None) => {}
-            Err(error) => eprintln!("failed to look for a restore: {error:?}"),
+        let applied = restore::apply_after(&data_dir, now, old_pool.as_ref()).await?;
+        if applied.is_some() {
+            println!("Backup sudah dipulihkan.");
         }
         let pool = cycle(
             &data_dir,

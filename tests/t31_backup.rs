@@ -374,6 +374,34 @@ async fn second_folder_gets_the_same_files() {
     );
 }
 
+/// It is made before the program starts: a drive that hangs must not keep it
+/// from starting.
+#[tokio::test]
+async fn the_backup_before_a_restore_stays_here() {
+    let app = TestApp::new().await;
+    let admin = app.create_user("admin", "rahasia123", &["admin"]).await;
+    let (pool, data_dir) = (&app.state.pool, &app.state.data_dir);
+    let second = tempfile::tempdir().unwrap();
+    let folder = second.path().to_str().unwrap();
+    backup::set_second_folder(pool, admin, folder)
+        .await
+        .unwrap();
+    // What is known of the folder stays known.
+    sqlx::query("INSERT INTO app_settings(key, value) VALUES ('backup_second_error', 'penuh')")
+        .execute(pool)
+        .await
+        .unwrap();
+    let files = || std::fs::read_dir(second.path()).unwrap().count();
+    let before = files();
+    let made = backup::create(pool, data_dir, Kind::Pemulihan, MORNING)
+        .await
+        .unwrap();
+    assert!(made.exists());
+    assert_eq!(files(), before);
+    let status = backup::status(pool).await.unwrap();
+    assert_eq!(status.second_error.as_deref(), Some("penuh"));
+}
+
 #[tokio::test]
 async fn missing_second_folder_does_not_stop_the_main_backup() {
     let app = TestApp::new().await;

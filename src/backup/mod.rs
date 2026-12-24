@@ -142,8 +142,9 @@ impl std::error::Error for FolderError {
 }
 
 /// Makes a backup and returns its path. The automatic kinds are stored in
-/// `backups/`, copied to the second folder and the old ones removed; a full
-/// backup is written to the temporary folder for the caller to remove.
+/// `backups/` and the old ones removed; all but the one before a restore are
+/// copied to the second folder. A full backup is written to the temporary folder
+/// for the caller to remove.
 pub async fn create(
     pool: &SqlitePool,
     data_dir: &DataDir,
@@ -502,7 +503,10 @@ async fn create_locked(
     match made {
         Ok(made) => {
             record(pool, LAST_ERROR_KEY, None).await;
-            record(pool, SECOND_ERROR_KEY, made.second_error.as_deref()).await;
+            // This one did not go there, so nothing new is known of it.
+            if kind != Kind::Pemulihan {
+                record(pool, SECOND_ERROR_KEY, made.second_error.as_deref()).await;
+            }
             record(pool, PHOTO_ERROR_KEY, made.photo_error.as_deref()).await;
             Ok(made)
         }
@@ -557,7 +561,9 @@ async fn make(
 ) -> anyhow::Result<Made> {
     let local = local_time(now, zone(pool).await);
     let (second, unreadable) = match kind {
-        Kind::Lengkap => (None, None),
+        // The one before a restore is made before the program starts, and a drive
+        // that hangs must not keep it from starting.
+        Kind::Lengkap | Kind::Pemulihan => (None, None),
         _ => match second_folder(pool).await {
             Ok(second) => (second, None),
             Err(error) => (None, Some(unreadable_setting(error))),

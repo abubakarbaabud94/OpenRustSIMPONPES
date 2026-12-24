@@ -860,7 +860,10 @@ async fn a_replaced_number_gets_no_more_replies() {
     drop(conn);
     // Nor can the failed reply be put back.
     let pool = &f.app.state.pool;
-    assert_eq!(outbox::retry_all(pool, f.admin, false).await.unwrap(), 0);
+    assert_eq!(
+        outbox::retry_all(pool, f.admin, false).await.unwrap().again,
+        0
+    );
 
     // The edit form replaces a number too.
     say(&f.app, "t", STRANGER, "halo").await;
@@ -883,7 +886,10 @@ async fn a_reply_that_failed_before_the_number_changed_stays_failed() {
         .unwrap();
     let id = register(&f, STRANGER, "001").await;
     location(&approve_chosen(&f, id, f.ani, ANI).await);
-    assert_eq!(outbox::retry_all(pool, f.admin, false).await.unwrap(), 0);
+    assert_eq!(
+        outbox::retry_all(pool, f.admin, false).await.unwrap().again,
+        0
+    );
     let replaced = "SELECT COUNT(*) FROM wa_outbox WHERE to_number = '6281234567890' \
                     AND status = 'gagal' AND last_error = 'Nomor wali sudah diganti'";
     assert_eq!(count(&f, replaced).await, 1);
@@ -991,7 +997,10 @@ async fn unticking_stops_the_replies_to_the_number() {
         [failed(1), failed(2), (3, "menunggu".to_owned(), None)]
     );
     assert!(!outbox::retry(pool, f.admin, 2).await.unwrap());
-    assert_eq!(outbox::retry_all(pool, f.admin, false).await.unwrap(), 0);
+    assert_eq!(
+        outbox::retry_all(pool, f.admin, false).await.unwrap().again,
+        0
+    );
     let page = f.app.get("/wa/kirim").await.body;
     assert!(page.contains(NOT_REGISTERED), "{page}");
 

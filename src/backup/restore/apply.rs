@@ -8,14 +8,14 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
-use sqlx::sqlite::{SqliteConnectOptions, SqliteLockingMode};
+use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection, SqliteConnection, SqlitePool};
 use time::OffsetDateTime;
 use tokio::time::timeout;
 
 use super::{
-    DATABASE, ERROR, MARKER, PHOTOS, SIDES, WORK, archive, beside, clear, code, in_background,
-    is_busy, is_damage, staged, tell, write_file,
+    CANCELLED, DATABASE, ERROR, KEPT, MARKER, PHOTOS, SIDES, WORK, archive, beside, clear, code,
+    in_background, is_busy, is_damage, remove_if_there, staged, tell, write_file,
 };
 use crate::backup::archive::PhotoProblems;
 use crate::backup::{Kind, create_without_migrating, local_time, stamp};
@@ -24,8 +24,8 @@ use crate::config::DataDir;
 /// How long the old database may stay in use by work of before the restart.
 const RELEASE_WAIT: Duration = Duration::from_secs(30);
 const AGAIN_AFTER: Duration = Duration::from_millis(250);
-/// Names the backup made of the current database for this restore.
-const KEPT: &str = "cadangan";
+/// Why the restore is cancelled, for whoever finishes that.
+const REASON: &str = "alasan";
 /// What SQLite had next to the old database.
 const OLD: &str = "lama";
 const IN_USE: &str = "database masih dipakai pekerjaan lain. Tunggu beberapa menit, lalu coba lagi";
@@ -96,7 +96,9 @@ struct Run<'a> {
 ///
 /// `None` if there is nothing to restore, or if the restore was cancelled: then
 /// the old data is still there, the reason is kept for [`Notice`], and it is
-/// not tried again.
+/// not tried again. An error means that the restore could neither be done nor be
+/// cancelled for good: it may still come at a later start, and would then
+/// replace what was entered meanwhile. So the database must not be used.
 pub async fn apply_pending(
     data_dir: &DataDir,
     now: OffsetDateTime,
@@ -125,9 +127,17 @@ pub async fn apply_with(
     power_cut: Option<Moment>,
 ) -> anyhow::Result<Option<Applied>> {
     let _guard = WORK.lock().await;
-    if !data_dir.restore.join(MARKER).try_exists()? {
+    let marked = data_dir.restore.join(MARKER).try_exists();
+    if !marked.context("folder data/restore tidak bisa dibaca")? {
+        if data_dir.restore.join(CANCELLED).try_exists()? {
+            finish_cancelling(data_dir).await?;
+            return Ok(None);
+        }
         // Never confirmed, or a restore that was done but for the cleaning up.
-        clear(data_dir).await?;
+        // Without the marker it does nothing, so it may also stay.
+        if let Err(error) = clear(data_dir).await {
+            eprintln!("failed to remove what was staged: {error:?}");
+        }
         return Ok(None);
     }
     let run = Run {
@@ -201,6 +211,9 @@ impl Run<'_> {
         self.reach(Moment::PhotosBack)?;
 
         if !replaced {
+            if kept.starts_with(RAW_PREFIX) {
+                self.save_log().await?;
+            }
             // Emptying the log into the old database changes nothing in it, and
             // a second run finds the log empty.
             if self.release_old().await? == Release::Damaged && !kept.starts_with(RAW_PREFIX) {
@@ -209,6 +222,10 @@ impl Run<'_> {
             self.reach(Moment::OldDatabaseClosed)?;
             self.replace().await?;
         }
+
+        // Only now, as it replaces a file: a restore that is cancelled must
+        // leave the old one. A second run copies it again.
+        notice.extend(self.logo_back().await?);
 
         // From here on the restore is done and can no longer be cancelled: what
         // fails is only told. The marker goes first. Without it a new start
@@ -326,23 +343,50 @@ impl Run<'_> {
     /// not stop the restore, as they do not stop a backup.
     async fn photos_back(&self) -> Result<Option<String>, Ended> {
         let data_dir = self.data_dir.clone();
+        let logo = self.logo().await?;
         let cut = self.power_cut == Some(Moment::FirstPhotoBack);
         let most = if cut { 1 } else { usize::MAX };
         let problems = in_background(move || {
             let mut problems = PhotoProblems::default();
             let staged = data_dir.restore.join(PHOTOS);
-            archive::bring_back(&staged, &data_dir.uploads, true, most, &mut problems);
+            archive::bring_back(&staged, &data_dir.uploads, true, most, &logo, &mut problems);
             if !cut {
                 let mirror = data_dir.backups.join(PHOTOS);
-                archive::bring_back(&mirror, &data_dir.uploads, false, most, &mut problems);
+                archive::bring_back(
+                    &mirror,
+                    &data_dir.uploads,
+                    false,
+                    most,
+                    &logo,
+                    &mut problems,
+                );
             }
             Ok(problems)
         })
         .await?;
         self.reach(Moment::FirstPhotoBack)?;
-        Ok(problems.told("dikembalikan").map(|problem| {
-            format!("{problem}. Bereskan penyebabnya, lalu pulihkan lagi dari file yang sama.")
-        }))
+        Ok(photo_notice(&problems))
+    }
+
+    /// The logo of the restored profile, relative to `uploads`; may be empty.
+    async fn logo(&self) -> anyhow::Result<String> {
+        Ok(staged(self.data_dir).await?.unwrap_or_default().logo)
+    }
+
+    /// [`Run::photos_back`] for the logo.
+    async fn logo_back(&self) -> anyhow::Result<Option<String>> {
+        let (data_dir, logo) = (self.data_dir.clone(), self.logo().await?);
+        if logo.is_empty() {
+            return Ok(None);
+        }
+        in_background(move || {
+            let mut problems = PhotoProblems::default();
+            let sources = [&data_dir.restore, &data_dir.backups].map(|folder| folder.join(PHOTOS));
+            let sources = [sources[0].as_path(), &sources[1]];
+            archive::replace_logo(sources, &data_dir.uploads, &logo, &mut problems);
+            Ok(photo_notice(&problems))
+        })
+        .await
     }
 
     /// Waits until nothing uses the old database any more, and empties its log
@@ -373,21 +417,49 @@ impl Run<'_> {
         }
     }
 
-    /// Puts the staged database in the place of the old one, which nobody uses.
-    async fn replace(&self) -> Result<(), Ended> {
-        // First the old log goes, for good: if after a power cut it were still
-        // there next to the new database, SQLite would write it into that one.
-        // Put aside and not removed, for a restore that is cancelled after all.
-        // A second run finds nothing to put aside.
+    /// Copies the log of a damaged database aside. SQLite removes a log that it
+    /// cannot use as soon as the database is opened, and a restore that is
+    /// cancelled must bring it back. A second run keeps the first copy.
+    async fn save_log(&self) -> anyhow::Result<()> {
         let data_dir = self.data_dir.clone();
         in_background(move || {
             let aside = data_dir.restore.join(OLD);
             fs::create_dir_all(&aside)?;
             for side in SIDES {
-                move_if_there(
-                    &beside(&data_dir.db_path, side),
-                    &aside.join(format!("{DATABASE}{side}")),
-                )?;
+                let from = beside(&data_dir.db_path, side);
+                let to = aside.join(format!("{DATABASE}{side}"));
+                if from.try_exists()? && !to.try_exists()? {
+                    // Gets its name when it is complete.
+                    let temporary = aside.join("sementara");
+                    archive::write_synced(&from, &temporary)?;
+                    fs::rename(&temporary, &to)?;
+                }
+            }
+            archive::sync_folder(&aside)?;
+            archive::sync_folder(&data_dir.restore)
+        })
+        .await
+        .context("log database lama tidak bisa disalin")
+    }
+
+    /// Puts the staged database in the place of the old one, which nobody uses.
+    async fn replace(&self) -> Result<(), Ended> {
+        // First the old log goes, for good: if after a power cut it were still
+        // there next to the new database, SQLite would write it into that one.
+        // Put aside and not removed, for a restore that is cancelled after all,
+        // unless a copy is there already. A second run finds nothing to do.
+        let data_dir = self.data_dir.clone();
+        in_background(move || {
+            let aside = data_dir.restore.join(OLD);
+            fs::create_dir_all(&aside)?;
+            for side in SIDES {
+                let from = beside(&data_dir.db_path, side);
+                let to = aside.join(format!("{DATABASE}{side}"));
+                if to.try_exists()? {
+                    remove_if_there(&from)?;
+                } else {
+                    move_if_there(&from, &to)?;
+                }
             }
             archive::sync_folder(&aside)?;
             archive::sync_folder(&data_dir.restore)?;
@@ -420,6 +492,12 @@ impl Run<'_> {
         .await?;
         self.reach(Moment::DatabaseReplaced)
     }
+}
+
+fn photo_notice(problems: &PhotoProblems) -> Option<String> {
+    problems.told("dikembalikan").map(|problem| {
+        format!("{problem}. Bereskan penyebabnya, lalu pulihkan lagi dari file yang sama.")
+    })
 }
 
 fn raw_notice(folder: &str) -> String {
@@ -457,15 +535,9 @@ async fn is_damaged(database: &Path) -> bool {
             .filename(database)
             .read_only(true);
         let mut conn = SqliteConnection::connect_with(&options).await?;
-        let problems: Vec<String> = sqlx::query_scalar("PRAGMA quick_check")
-            .fetch_all(&mut conn)
-            .await?;
-        // Missing in an empty file, which is also what a bad disk may leave.
-        sqlx::query("SELECT MAX(version) FROM _sqlx_migrations")
-            .execute(&mut conn)
-            .await?;
+        let looked = look_for_damage(&mut conn).await;
         conn.close().await?;
-        Ok::<_, sqlx::Error>(problems != ["ok"])
+        looked
     };
     match check.await {
         Ok(damaged) => damaged,
@@ -476,70 +548,136 @@ async fn is_damaged(database: &Path) -> bool {
     }
 }
 
+async fn look_for_damage(conn: &mut SqliteConnection) -> Result<bool, sqlx::Error> {
+    let problems: Vec<String> = sqlx::query_scalar("PRAGMA quick_check")
+        .fetch_all(&mut *conn)
+        .await?;
+    // Missing in an empty file, which is also what a bad disk may leave.
+    sqlx::query("SELECT MAX(version) FROM _sqlx_migrations")
+        .execute(conn)
+        .await?;
+    Ok(problems != ["ok"])
+}
+
 /// Opens the database as its only user, empties the log into it, turns the log
 /// off and closes it. False, or a "busy" error, if somebody else has it open:
 /// with a log, whoever has the database open holds a lock on it all the time.
 /// The pools of before are closed for new connections, so none comes after.
+///
+/// Returns only when the connection is really closed, also after an error.
+/// Closing removes the file of the log, by its name: done later, that would be
+/// the log of the restored database. So nothing that reads the file, and could
+/// fail, may be among the options: then sqlx closes without telling when.
 async fn take_alone(database: &Path) -> Result<bool, sqlx::Error> {
     let options = SqliteConnectOptions::new()
         .filename(database)
-        .locking_mode(SqliteLockingMode::Exclusive)
         .busy_timeout(Duration::ZERO);
     let mut conn = SqliteConnection::connect_with(&options).await?;
-    sqlx::query("BEGIN EXCLUSIVE").execute(&mut conn).await?;
-    sqlx::query("COMMIT").execute(&mut conn).await?;
+    let emptied = empty_log(&mut conn).await;
+    conn.close().await?;
+    emptied
+}
+
+async fn empty_log(conn: &mut SqliteConnection) -> Result<bool, sqlx::Error> {
+    for sql in [
+        "PRAGMA locking_mode = EXCLUSIVE",
+        "BEGIN EXCLUSIVE",
+        "COMMIT",
+    ] {
+        sqlx::query(sql).execute(&mut *conn).await?;
+    }
     let (busy, _, _): (i64, i64, i64) = sqlx::query_as("PRAGMA wal_checkpoint(TRUNCATE)")
-        .fetch_one(&mut conn)
+        .fetch_one(&mut *conn)
         .await?;
     let mode: String = sqlx::query_scalar("PRAGMA journal_mode = DELETE")
-        .fetch_one(&mut conn)
+        .fetch_one(conn)
         .await?;
-    conn.close().await?;
     Ok(busy == 0 && mode == "delete")
 }
 
-/// Ends a restore that is not possible: the old data is as it was, and the
-/// marker is gone, so that the next start does not try the same again.
+/// Ends a restore that is not possible. An error means that it may still come.
 async fn cancel(data_dir: &DataDir, error: &anyhow::Error) -> anyhow::Result<()> {
-    let reason = format!("Pemulihan dibatalkan. Data lama tetap dipakai. Sebabnya: {error:#}.");
-    let lines = [reason];
-    let work = data_dir.clone();
-    let (told, lines) = in_background(move || {
-        // Too late to cancel: the restored database is in place, and the old
-        // log must not come next to it.
-        if !work.restore.join(DATABASE).try_exists()? {
-            remove_marker(&work)?;
-            return Ok((Ok(()), lines));
+    let (work, reason) = (data_dir.clone(), format!("{error:#}."));
+    let too_late = in_background(move || {
+        let folder = &work.restore;
+        if !folder.join(DATABASE).try_exists()? {
+            // Too late to cancel: the restored database is in place. If the
+            // marker stays, the next start finds that too, so that harms nothing.
+            if let Err(error) = remove_marker(&work) {
+                eprintln!("failed to finish the restore: {error:?}");
+            }
+            return Ok(true);
         }
+        // Shown only when it is true, so kept here until then. On a full disk
+        // the restore is cancelled without it.
+        if let Err(error) = write_file(folder, REASON, reason.as_bytes()) {
+            eprintln!("{error:?}");
+        }
+        // First of all the restore is made harmless, in one move: from then on
+        // no start does it any more, whatever fails after this.
+        fs::rename(folder.join(MARKER), folder.join(CANCELLED))?;
+        archive::sync_folder(folder)?;
+        Ok(false)
+    })
+    .await
+    .context(
+        "Pemulihan gagal dan belum bisa dibatalkan. Program tidak dijalankan, supaya data baru \
+         tidak hilang. Pastikan disk tidak penuh dan folder data/restore bisa ditulis, lalu \
+         jalankan program lagi",
+    )?;
+    if too_late {
+        return Ok(());
+    }
+    finish_cancelling(data_dir).await
+}
+
+/// Puts everything back as it was before the restore that was cancelled. Doing
+/// it a second time changes nothing.
+async fn finish_cancelling(data_dir: &DataDir) -> anyhow::Result<()> {
+    let work = data_dir.clone();
+    in_background(move || {
         for side in SIDES {
-            let (to, name) = (beside(&work.db_path, side), format!("{DATABASE}{side}"));
-            if !to.try_exists()? {
-                move_if_there(&work.restore.join(OLD).join(name), &to)?;
+            let to = beside(&work.db_path, side);
+            let aside = work.restore.join(OLD).join(format!("{DATABASE}{side}"));
+            // Moved, so that none stays: put back at a later start, it would be
+            // older than the database. Nobody used the database since it was put
+            // aside, so what may be in its place is worth nothing.
+            if aside.is_file() {
+                fs::rename(&aside, &to)?;
             }
         }
-        archive::sync_folder(&work.root)?;
-        // Before the marker is removed, so that a power cut does not hide it.
-        let told = tell(&work, &lines);
-        remove_marker(&work)?;
-        Ok((told, lines))
+        archive::sync_folder(&work.root)
     })
-    .await?;
+    .await
+    .context(
+        "Pemulihan dibatalkan, tetapi file database lama belum bisa dikembalikan dari folder \
+         data/restore/lama. Program tidak dijalankan. Pastikan folder data bisa ditulis, lalu \
+         jalankan program lagi",
+    )?;
+
+    // From here on the old data is in use again, and only telling it is left.
+    let reason = tokio::fs::read_to_string(data_dir.restore.join(REASON))
+        .await
+        .unwrap_or_else(|_| "sebabnya tidak tercatat.".to_owned());
+    let lines = [format!(
+        "Pemulihan dibatalkan. Data lama tetap dipakai. Sebabnya: {reason}"
+    )];
+    let (work, first) = (data_dir.clone(), lines.clone());
+    let told = in_background(move || tell(&work, &first)).await;
     if let Err(error) = clear(data_dir).await {
         eprintln!("failed to clean up after the restore: {error:?}");
     }
     if told.is_err() {
         // The disk may have been full until now.
-        let data_dir = data_dir.clone();
-        in_background(move || tell(&data_dir, &lines)).await?;
+        let work = data_dir.clone();
+        if let Err(error) = in_background(move || tell(&work, &lines)).await {
+            eprintln!("failed to keep why the restore was cancelled: {error:?}");
+        }
     }
     Ok(())
 }
 
 fn remove_marker(data_dir: &DataDir) -> anyhow::Result<()> {
-    match fs::remove_file(data_dir.restore.join(MARKER)) {
-        Err(error) if error.kind() != ErrorKind::NotFound => {
-            Err(error).context("penanda pemulihan tidak bisa dihapus")
-        }
-        _ => archive::sync_folder(&data_dir.restore),
-    }
+    remove_if_there(&data_dir.restore.join(MARKER))?;
+    archive::sync_folder(&data_dir.restore)
 }

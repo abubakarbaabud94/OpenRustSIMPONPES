@@ -689,9 +689,9 @@ try {
   await page.getByLabel('API resmi').check();
   await page.locator('[name=meta_konfirmasi]').fill('konfirmasi_pembayaran');
   await save();
-  // Messages wait, so sending them must be agreed to.
+  // Messages wait, so it must be chosen what to do with them.
   await expectText('Belum disimpan: ada pesan yang menunggu');
-  await capture('wa-pengaturan-centang');
+  await capture('wa-pengaturan-pilih');
   await page.getByLabel(/^Kirim \d+ pesan yang menunggu$/).check();
   await save();
   assert.ok(await page.getByLabel('API resmi').isChecked());

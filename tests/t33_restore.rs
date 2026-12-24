@@ -15,8 +15,9 @@ use openrustsimponpes::backup::restore::{self, Applied, Moment, RestoreError};
 use openrustsimponpes::backup::{self, Kind};
 use openrustsimponpes::config::DataDir;
 use openrustsimponpes::finance::{billing, settings as app_settings};
+use openrustsimponpes::hafalan::settings::{self as hafalan_settings, Preset};
 use openrustsimponpes::server::{self, Lifecycle, ServeOptions};
-use openrustsimponpes::wa::{settings, worker};
+use openrustsimponpes::wa::{notify, settings, worker};
 use openrustsimponpes::{db, lock};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions};
 use time::OffsetDateTime;
@@ -51,6 +52,15 @@ fn put_photo(data_dir: &DataDir, name: &str, content: &[u8]) {
     let path = data_dir.uploads.join(name);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, content).unwrap();
+}
+
+async fn with_logo(app: &TestApp, content: &[u8]) {
+    run(
+        &app.state.pool,
+        "UPDATE pondok_profile SET logo_path = 'uploads/logo.png'",
+    )
+    .await;
+    put_photo(&app.state.data_dir, "logo.png", content);
 }
 
 async fn full_backup(app: &TestApp) -> PathBuf {
@@ -261,10 +271,50 @@ async fn api_mode(pool: &SqlitePool) {
     }
 }
 
+/// The messages by kind that have this status.
+async fn messages(pool: &SqlitePool, status: &str) -> Vec<String> {
+    sqlx::query_scalar("SELECT kind FROM wa_outbox WHERE status = ? ORDER BY kind")
+        .bind(status)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 async fn nothing_is_sent_after_restore() {
     let mut app = pondok().await;
     api_mode(&app.state.pool).await;
+    // The program itself has something to say to a guardian: a monthly bill and
+    // a recap.
+    hafalan_settings::apply_preset(&app.state.pool, 1, Preset::Dua)
+        .await
+        .unwrap();
+    set(&app.state.pool, "wa_rekap", "mingguan").await;
+    let now = OffsetDateTime::now_utc();
+    run(
+        &app.state.pool,
+        "INSERT INTO guardians(full_name, wa_number, wa_status, created_at) \
+         VALUES ('Ani', '6281200000009', 'terdaftar', '2026-01-01T00:00:00Z'); \
+         INSERT INTO santri_guardians(santri_id, guardian_id, relation, is_primary) \
+         VALUES (1, 1, 'ibu', 1); \
+         INSERT INTO fee_types(name, default_amount, recurrence, created_at) \
+         VALUES ('SPP', 300000, 'bulanan', '2026-01-01T00:00:00Z')",
+    )
+    .await;
+    // On each day of last week.
+    for day in 1..=14 {
+        sqlx::query(
+            "INSERT INTO setoran(santri_id, recorded_on, ustadz_user_id, type_id, start_surah, \
+             start_ayah, end_surah, end_ayah, grade_id, created_at) \
+             SELECT 1, ?, 1, t.id, 2, 1, 2, 5, g.id, '2026-01-01T00:00:00Z' \
+             FROM setoran_types t, setoran_grades g \
+             WHERE t.adds = 1 AND g.name = 'Mumtaz' LIMIT 1",
+        )
+        .bind((now - time::Duration::days(day)).date().to_string())
+        .execute(&app.state.pool)
+        .await
+        .unwrap();
+    }
     for number in ["6281200000001", "6281200000002", "6281200000003"] {
         queue(&app.state.pool, number).await;
     }
@@ -287,13 +337,44 @@ async fn nothing_is_sent_after_restore() {
         .await
         .unwrap();
     assert_eq!(failed, vec![("gagal".into(), MAYBE_SENT.into()); 3]);
-    let now = OffsetDateTime::now_utc();
+
     billing::generate_due(pool, now.date()).await.unwrap();
-    worker::tick(pool, app.wa.as_ref(), now).await.unwrap();
-    // Not even if somebody turns the API on again.
-    set(pool, "wa_mode", "api").await;
-    worker::tick(pool, app.wa.as_ref(), now).await.unwrap();
+    notify::hafalan_due(pool, now.date()).await.unwrap();
+    // Made again, but only put in the queue.
+    assert_eq!(messages(pool, "menunggu").await, ["hafalan", "tagihan"]);
+    // Not `now`: they were queued after it.
+    let later = OffsetDateTime::now_utc();
+    worker::tick(pool, app.wa.as_ref(), later).await.unwrap();
     assert!(app.wa.sent().is_empty());
+    assert_eq!(messages(pool, "menunggu").await, ["hafalan", "tagihan"]);
+    // The API is not turned on without a word about them.
+    app.login("admin", PASSWORD).await;
+    let page = app.get("/wa/pengaturan").await;
+    assert_shows(&page, "Kirim 2 pesan yang menunggu");
+    assert_shows(&page, "Jangan kirim, tandai gagal");
+    let home = app.get("/").await;
+    assert_shows(
+        &home,
+        "Tagihan dan pesan setelah tanggal backup dibuat lagi oleh program. \
+         Wali mungkin sudah pernah menerimanya.",
+    );
+    // With it on, only those go out: not the ones of the backup.
+    set(pool, "wa_mode", "api").await;
+    for kind in ["tagihan", "hafalan"] {
+        set(pool, &format!("wa_meta_{kind}"), kind).await;
+    }
+    // Not `now`: they were queued after it.
+    let later = OffsetDateTime::now_utc();
+    worker::tick(pool, app.wa.as_ref(), later).await.unwrap();
+    assert_eq!(messages(pool, "gagal").await.len(), 3);
+    assert_eq!(app.wa.sent().len(), 2);
+    let numbers = app
+        .wa
+        .sent()
+        .iter()
+        .filter(|sent| sent.to != "6281200000009")
+        .count();
+    assert_eq!(numbers, 0);
 }
 
 #[tokio::test]
@@ -323,6 +404,8 @@ async fn bad_files_are_refused() {
     .await;
     let view = changed(&database, "CREATE VIEW v AS SELECT * FROM users").await;
     let orphan = changed(&database, "UPDATE santri SET class_id = 999").await;
+    let looser = changed(&database, "CREATE TABLE tambahan(x)").await;
+    let less = changed(&database, "ALTER TABLE santri RENAME COLUMN nis TO nomor").await;
     let not_set_up = changed(&database, "DELETE FROM pondok_profile").await;
     let foreign = changed(&database, "DROP TABLE _sqlx_migrations").await;
 
@@ -362,7 +445,37 @@ async fn bad_files_are_refused() {
     };
     let other_app = manifest_of("lain");
     type Case<'a> = (&'a str, &'a [(&'a str, &'a [u8])], &'a str);
-    let cases: [Case; 17] = [
+    let dated = |at: &str| {
+        format!(r#"{{"app":"openrustsimponpes","app_version":"1","created_at":"{at}"}}"#)
+    };
+    let (far, past) = (dated("9999-12-31T23:59:59Z"), dated("2019-12-31T23:59:59Z"));
+    let edge = dated("0000-01-01T00:00:00+23:59");
+    let cases: [Case; 22] = [
+        (
+            "dated far ahead",
+            &[("data.db", &database), ("manifest.json", far.as_bytes())],
+            "Tanggal di dalam backup ini",
+        ),
+        (
+            "dated before the program",
+            &[("data.db", &database), ("manifest.json", past.as_bytes())],
+            "Tanggal di dalam backup ini",
+        ),
+        (
+            "dated at the edge",
+            &[("data.db", &database), ("manifest.json", edge.as_bytes())],
+            "Tanggal di dalam backup ini",
+        ),
+        (
+            "a table more",
+            &[("data.db", &looser), ("manifest.json", &manifest)],
+            "Susunan database",
+        ),
+        (
+            "another column",
+            &[("data.db", &less), ("manifest.json", &manifest)],
+            "Susunan database",
+        ),
         ("empty", &[], "Tidak ada data.db"),
         (
             "no database",
@@ -476,6 +589,24 @@ async fn bad_files_are_refused() {
     zip.finish().unwrap();
     check("symlink", "tidak dikenal: uploads/a.jpg").await;
 
+    // Two entries of one name: one is renamed in the finished file.
+    write_zip(
+        &file,
+        &[
+            ("data.db", &database),
+            ("manifest.json", &manifest),
+            ("uploads/a.jpg", b"satu"),
+            ("uploads/b.jpg", b"dua"),
+        ],
+    );
+    let mut twice = fs::read(&file).unwrap();
+    let name = b"uploads/b.jpg";
+    while let Some(at) = twice.windows(name.len()).position(|part| part == name) {
+        twice[at + 8] = b'a';
+    }
+    fs::write(&file, &twice).unwrap();
+    check("the same name twice", "rusak atau tidak lengkap").await;
+
     // And the good one still works.
     fs::copy(&good, &file).unwrap();
     restore::stage(&data_dir, &file).await.unwrap();
@@ -531,8 +662,10 @@ async fn older_backup_is_migrated() {
 async fn confirmed(root: &Path) -> DataDir {
     let app = pondok().await;
     put_photo(&app.state.data_dir, "bukti/a2.jpg", b"foto a2");
+    with_logo(&app, b"logo lama").await;
     let zip = full_backup(&app).await;
     let live = &app.state.data_dir;
+    put_photo(live, "logo.png", b"logo baru");
     fs::remove_dir_all(live.uploads.join("bukti")).unwrap();
     app.create_santri("002", "Baru", "P", None).await;
     restore::stage(live, &zip).await.unwrap();
@@ -586,6 +719,8 @@ async fn crash_at_every_step() {
             let photo = fs::read_to_string(data_dir.uploads.join("bukti").join(name));
             assert_eq!(photo.unwrap(), content, "{moment:?}");
         }
+        let logo = fs::read(data_dir.uploads.join("logo.png")).unwrap();
+        assert_eq!(logo, b"logo lama", "{moment:?}");
         pool.close().await;
         // One backup, except when each run failed before it was written down.
         let backups = backup::list(&data_dir).unwrap();
@@ -685,15 +820,15 @@ async fn a_late_connection_is_waited_for() {
             .await
             .unwrap();
         drop(held);
+        // Not after it: the restore may go on at once.
+        let closes = Instant::now();
         pool.close().await;
-        Instant::now()
+        closes
     });
     let applied = restore::apply_pending(&data_dir, MORNING).await.unwrap();
+    let returned = Instant::now();
     assert!(applied.is_some());
-    assert!(
-        late.await.unwrap() <= Instant::now(),
-        "only after it closed"
-    );
+    assert!(late.await.unwrap() <= returned, "only after it closed");
     let pool = db::connect(&data_dir).await.unwrap();
     assert_whole(&pool).await;
     let late = "SELECT COUNT(*) FROM classes WHERE name = 'Terlambat'";
@@ -880,6 +1015,272 @@ async fn a_missing_database_is_no_obstacle() {
         assert_whole(&pool).await;
         assert_eq!(one::<String>(&pool, NIS).await, "001", "{how}");
     }
+}
+
+/// The logo has a fixed name, so the one of another pondok may be in its place.
+#[tokio::test]
+async fn the_logo_of_the_backup_replaces_the_one_there() {
+    // From the zip, from the mirror, or from neither.
+    for (how, expected) in [
+        ("full", "logo cadangan"),
+        ("mirror", "logo cermin"),
+        ("neither", "logo wizard"),
+    ] {
+        let mut app = pondok().await;
+        let data_dir = app.state.data_dir.clone();
+        with_logo(&app, b"logo cadangan").await;
+        if how != "full" {
+            fs::remove_file(data_dir.uploads.join("logo.png")).unwrap();
+        }
+        let zip = full_backup(&app).await;
+        fs::create_dir_all(data_dir.backups.join("uploads")).unwrap();
+        if how != "neither" {
+            fs::write(data_dir.backups.join("uploads/logo.png"), b"logo cermin").unwrap();
+        }
+        put_photo(&data_dir, "logo.png", b"logo wizard");
+        restore::stage(&data_dir, &zip).await.unwrap();
+        restore::confirm(&data_dir).unwrap();
+        // Without a backup before it, which would bring its own to the mirror.
+        for side in ["", "-wal", "-shm"] {
+            let _ = fs::remove_file(format!("{}{side}", data_dir.db_path.display()));
+        }
+        app.restart().await.expect("restored");
+        let logo = fs::read_to_string(data_dir.uploads.join("logo.png")).unwrap();
+        assert_eq!(logo, expected, "{how}");
+    }
+}
+
+/// The profile comes from outside: it must not lead to a photo or elsewhere.
+#[tokio::test]
+async fn only_a_logo_is_taken_for_the_logo() {
+    for name in ["uploads/bukti/a.jpg", "uploads/../data.db", "data.db"] {
+        let mut app = pondok().await;
+        let data_dir = app.state.data_dir.clone();
+        sqlx::query("UPDATE pondok_profile SET logo_path = ?")
+            .bind(name)
+            .execute(&app.state.pool)
+            .await
+            .unwrap();
+        let zip = full_backup(&app).await;
+        put_photo(&data_dir, "bukti/a.jpg", b"lain");
+        restore::stage(&data_dir, &zip).await.unwrap();
+        restore::confirm(&data_dir).unwrap();
+        app.restart().await.expect("restored");
+        let photo = fs::read(data_dir.uploads.join("bukti/a.jpg")).unwrap();
+        assert_eq!(photo, b"lain", "{name}");
+        assert_whole(&app.state.pool).await;
+    }
+}
+
+/// What the backups of the other installation ran into says nothing here.
+#[tokio::test]
+async fn old_backup_errors_are_not_restored() {
+    let mut app = pondok().await;
+    for key in [
+        "backup_last_error",
+        "backup_second_error",
+        "backup_photo_error",
+    ] {
+        set(&app.state.pool, key, "galat lama").await;
+    }
+    let zip = full_backup(&app).await;
+    restore::stage(&app.state.data_dir, &zip).await.unwrap();
+    restore::confirm(&app.state.data_dir).unwrap();
+    app.restart().await.expect("restored");
+    let left = "SELECT COUNT(*) FROM app_settings WHERE value = 'galat lama'";
+    assert_eq!(one::<i64>(&app.state.pool, left).await, 0);
+}
+
+/// Something that makes the restore cancel itself: the note cannot be read.
+fn spoil_the_note(data_dir: &DataDir) -> PathBuf {
+    let note = data_dir.restore.join("cadangan");
+    let _ = fs::remove_file(&note);
+    fs::create_dir(&note).unwrap();
+    note
+}
+
+/// Data entered after a cancelled restore must be safe from that restore, also
+/// if the cancelling itself went wrong.
+#[tokio::test]
+async fn a_cancel_that_fails_halfway_never_comes_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = confirmed(&tmp.path().join("a")).await;
+    let note = spoil_the_note(&data_dir);
+    // The old log cannot be looked for here.
+    let aside = data_dir.restore.join("lama");
+    fs::write(&aside, "x").unwrap();
+    let _ = restore::apply_with(&data_dir, MORNING, SHORT, None, None).await;
+
+    // Served meanwhile.
+    let pool = db::connect(&data_dir).await.unwrap();
+    run(&pool, "UPDATE santri SET nis = '003' WHERE nis = '002'").await;
+    pool.close().await;
+    // Whatever stood in the way is gone.
+    let _ = fs::remove_dir(&note);
+    let _ = fs::remove_file(&aside);
+
+    let later = restore::apply_pending(&data_dir, MORNING).await.unwrap();
+    assert_eq!(later, None);
+    let pool = db::connect(&data_dir).await.unwrap();
+    assert_eq!(one::<String>(&pool, NIS).await, "001,003");
+    let told = fs::read_to_string(data_dir.root.join("pemulihan.txt")).unwrap();
+    assert!(told.starts_with(CANCELLED), "{told}");
+}
+
+/// If not even the marker can be taken away, the old database is not served:
+/// what is entered there would be lost at a later start.
+#[tokio::test]
+async fn nothing_is_served_while_a_restore_may_still_come() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = confirmed(&tmp.path().join("a")).await;
+    spoil_the_note(&data_dir);
+    // A folder with something in it is in the way of the new name, and the
+    // folder for the old log is none.
+    fs::create_dir(data_dir.restore.join("batal")).unwrap();
+    fs::write(data_dir.restore.join("batal/x"), "x").unwrap();
+    fs::write(data_dir.restore.join("lama"), "x").unwrap();
+    let options = || ServeOptions {
+        data_dir: data_dir.root.clone(),
+        port: Some(0),
+        open_browser: false,
+    };
+    let served = timeout(
+        Duration::from_secs(20),
+        server::run(options(), CancellationToken::new()),
+    )
+    .await
+    .expect("it stops by itself");
+    let error = format!("{:#}", served.unwrap_err());
+    assert!(error.contains("Program tidak dijalankan"), "{error}");
+    assert!(data_dir.restore.join("siap").exists());
+    assert!(
+        !data_dir.root.join("pemulihan.txt").exists(),
+        "it is not cancelled"
+    );
+
+    // Put right, the restore that was confirmed goes on.
+    fs::remove_dir_all(data_dir.restore.join("batal")).unwrap();
+    fs::remove_file(data_dir.restore.join("lama")).unwrap();
+    fs::remove_dir(data_dir.restore.join("cadangan")).unwrap();
+    let applied = restore::apply_pending(&data_dir, MORNING).await.unwrap();
+    assert!(applied.is_some());
+}
+
+/// The backup of an earlier try does not have what was entered since.
+#[tokio::test]
+async fn a_start_in_between_makes_a_new_backup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = confirmed(&tmp.path().join("a")).await;
+    let cut = Some(Moment::BackupRemembered);
+    restore::apply_with(&data_dir, MORNING, SHORT, None, cut)
+        .await
+        .unwrap();
+    let pool = db::connect(&data_dir).await.unwrap();
+    run(&pool, "UPDATE santri SET nis = '003' WHERE nis = '002'").await;
+    pool.close().await;
+
+    let applied = restore::apply_pending(&data_dir, MORNING)
+        .await
+        .unwrap()
+        .expect("restored");
+    assert_eq!(kinds(&data_dir), [Kind::Pemulihan; 2]);
+    let copy = data_dir.tmp.join("lama.db");
+    let kept = data_dir.backups.join(applied.kept);
+    fs::write(&copy, entry(&kept, "data.db")).unwrap();
+    assert_eq!(one::<String>(&open(&copy).await, NIS).await, "001,003");
+}
+
+/// The log of a damaged database may be all that is left of it. It was put
+/// aside already when the restore is cancelled, also if the power fails then.
+#[tokio::test]
+async fn a_cancelled_restore_puts_the_old_log_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let start = tmp.path().join("awal");
+    confirmed(&start).await;
+    for power_fails in [false, true] {
+        let root = tmp.path().join(format!("{power_fails}"));
+        copy_tree(&start, &root);
+        let data_dir = DataDir::new(root);
+        damage(&data_dir, "header");
+        let log = data_dir.root.join("data.db-wal");
+        let aside = Some(Moment::OldFilesAside);
+        restore::apply_with(&data_dir, MORNING, SHORT, None, aside)
+            .await
+            .unwrap();
+        assert!(!log.exists(), "put aside");
+        if power_fails {
+            // As far as cancelling had come.
+            let folder = &data_dir.restore;
+            fs::write(folder.join("alasan"), "listrik.").unwrap();
+            fs::rename(folder.join("siap"), folder.join("batal")).unwrap();
+        } else {
+            spoil_the_note(&data_dir);
+        }
+        let applied = restore::apply_with(&data_dir, MORNING, SHORT, None, None).await;
+        assert_eq!(applied.unwrap(), None);
+        assert_eq!(fs::read(&log).unwrap(), BAD_LOG);
+        assert!(!data_dir.restore.exists());
+        let told = fs::read_to_string(data_dir.root.join("pemulihan.txt")).unwrap();
+        assert!(told.starts_with(CANCELLED), "{told}");
+        assert_eq!(told.contains("listrik."), power_fails, "{told}");
+    }
+}
+
+/// One click must not send a month of messages to all guardians again.
+#[tokio::test]
+async fn retrying_all_skips_what_the_restore_marked() {
+    let mut app = pondok().await;
+    api_mode(&app.state.pool).await;
+    queue_for_guardian(&app.state.pool).await;
+    queue_for_guardian(&app.state.pool).await;
+    let zip = full_backup(&app).await;
+    restore::stage(&app.state.data_dir, &zip).await.unwrap();
+    restore::confirm(&app.state.data_dir).unwrap();
+    app.restart().await.expect("restored");
+    let pool = &app.state.pool;
+    set(pool, "wa_mode", "api").await;
+    queue_for_guardian(pool).await;
+    run(
+        pool,
+        "UPDATE wa_outbox SET status = 'gagal', last_error = 'salah' WHERE id = 3",
+    )
+    .await;
+
+    app.login("admin", PASSWORD).await;
+    let res = app.post_form("/wa/kirim/ulang-semua", &[]).await;
+    let to = res.headers[header::LOCATION].to_str().unwrap().to_owned();
+    let page = app.get(&to).await;
+    assert_shows(&page, "1 pesan akan dicoba lagi");
+    assert_shows(&page, "2 pesan dilewati");
+    assert_shows(&page, "Coba lagi satu per satu");
+    let waiting = "SELECT group_concat(id) FROM wa_outbox WHERE status = 'menunggu'";
+    assert_eq!(one::<String>(pool, waiting).await, "3");
+    // One by one it works.
+    app.post_form("/wa/kirim/1/ulang", &[]).await;
+    assert_eq!(one::<String>(pool, waiting).await, "1,3");
+    // Nothing to do says so too.
+    let res = app.post_form("/wa/kirim/ulang-semua", &[]).await;
+    let to = res.headers[header::LOCATION].to_str().unwrap().to_owned();
+    assert_shows(&app.get(&to).await, "1 pesan dilewati");
+}
+
+/// A message to a registered guardian of the first santri, so that nothing
+/// blocks it.
+async fn queue_for_guardian(pool: &SqlitePool) {
+    run(
+        pool,
+        "INSERT OR IGNORE INTO guardians(id, full_name, wa_number, wa_status, created_at) \
+         VALUES (1, 'Ani', '6281200000009', 'terdaftar', '2026-01-01T00:00:00Z'); \
+         INSERT OR IGNORE INTO santri_guardians(santri_id, guardian_id, relation, is_primary) \
+         VALUES (1, 1, 'ibu', 1)",
+    )
+    .await;
+    queue(pool, "6281200000009").await;
+    run(
+        pool,
+        "UPDATE wa_outbox SET santri_id = 1, guardian_id = 1 WHERE guardian_id IS NULL",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -1246,45 +1647,101 @@ async fn restart_after_confirm() {
 
 // --- Turning the API on ------------------------------------------------------
 
+/// Fills in the settings page; `waiting` is what is chosen for the waiting
+/// messages, and how many the page showed.
+async fn save_mode(app: &TestApp, mode: &str, waiting: Option<(&str, &str)>) -> TestResponse {
+    let mut fields = vec![
+        ("mode", mode),
+        ("token", "EAAGm0PX4ZCpsBAKZC9"),
+        ("phone_number_id", "12345"),
+        ("app_secret", "rahasia"),
+        ("daily_limit", "250"),
+        ("rekap", "mati"),
+    ];
+    if let Some((choice, count)) = waiting {
+        fields.extend([("waiting", choice), ("waiting_count", count)]);
+    }
+    app.post_form("/wa/pengaturan", &fields).await
+}
+
+const WAIT_PATH: &str = "/wa/pengaturan";
+const REFUSED: &str = "Belum disimpan: ada pesan yang menunggu";
+
 #[tokio::test]
 async fn switching_to_api_with_waiting_messages_needs_the_tick() {
-    const PATH: &str = "/wa/pengaturan";
-    const REFUSED: &str = "Belum disimpan: ada pesan yang menunggu";
     let app = pondok().await;
     let pool = &app.state.pool;
-    assert!(!app.get(PATH).await.body.contains("send_waiting"));
+    const CHOICE: &str = r#"name="waiting""#;
+    assert!(!app.get(WAIT_PATH).await.body.contains(CHOICE));
     queue(pool, "6281200000001").await;
     queue(pool, "6281200000002").await;
-    let page = app.get(PATH).await;
+    let page = app.get(WAIT_PATH).await;
+    assert_shows(&page, CHOICE);
+    assert_shows(&page, r#"name="waiting_count" value="2""#);
     assert_shows(&page, "Kirim 2 pesan yang menunggu");
+    assert_shows(&page, "Jangan kirim, tandai gagal");
     assert_shows(&page, r#"href="/wa/antrean?status=menunggu""#);
 
-    let save = async |mode: &str, tick: Option<&str>| {
-        let mut fields = vec![
-            ("mode", mode),
-            ("token", "EAAGm0PX4ZCpsBAKZC9"),
-            ("phone_number_id", "12345"),
-            ("app_secret", "rahasia"),
-            ("daily_limit", "250"),
-            ("rekap", "mati"),
-        ];
-        fields.extend(tick.map(|count| ("send_waiting", count)));
-        app.post_form(PATH, &fields).await
-    };
     // Staying in manual mode needs nothing.
-    assert_goes_to(&save("manual", None).await, PATH);
-    let res = save("api", None).await;
-    assert_shows(&res, REFUSED);
-    assert_shows(&res, "Kirim 2 pesan yang menunggu");
+    assert_goes_to(&save_mode(&app, "manual", None).await, WAIT_PATH);
+    for waiting in [None, Some(("", "2")), Some(("lain", "2"))] {
+        let res = save_mode(&app, "api", waiting).await;
+        assert_shows(&res, REFUSED);
+        assert_shows(&res, "Kirim 2 pesan yang menunggu");
+    }
     let mode = settings::mode(pool).await.unwrap();
     assert_eq!(mode, settings::Mode::Manual);
 
-    // One more came since the page was opened: that was not agreed to.
+    // One more came since the page was opened: nobody chose for that one.
     queue(pool, "6281200000003").await;
-    assert_shows(&save("api", Some("2")).await, REFUSED);
-    assert_goes_to(&save("api", Some("3")).await, PATH);
+    for choice in ["kirim", "gagal"] {
+        let res = save_mode(&app, "api", Some((choice, "2"))).await;
+        assert_shows(&res, REFUSED);
+    }
+    assert_eq!(one::<i64>(pool, WAITING).await, 3);
+    let res = save_mode(&app, "api", Some(("kirim", "3"))).await;
+    assert_goes_to(&res, WAIT_PATH);
     assert_eq!(settings::mode(pool).await.unwrap(), settings::Mode::Api);
+    assert_eq!(one::<i64>(pool, WAITING).await, 3);
     // Already in API mode they are being sent anyway.
-    assert_goes_to(&save("api", None).await, PATH);
-    assert!(!app.get(PATH).await.body.contains("send_waiting"));
+    assert_goes_to(&save_mode(&app, "api", None).await, WAIT_PATH);
+    assert!(!app.get(WAIT_PATH).await.body.contains(CHOICE));
+}
+
+#[tokio::test]
+async fn waiting_messages_need_not_be_sent_when_switching_to_api() {
+    let app = pondok().await;
+    let pool = &app.state.pool;
+    queue_for_guardian(pool).await;
+    queue_for_guardian(pool).await;
+    // Nothing is marked if the settings are not saved.
+    let bad = [
+        ("mode", "api"),
+        ("token", "EAAGm0PX4ZCpsBAKZC9"),
+        ("phone_number_id", "12345"),
+        ("app_secret", "rahasia"),
+        ("daily_limit", "250"),
+        ("rekap", "mati"),
+        ("waiting", "gagal"),
+        ("waiting_count", "2"),
+        ("meta_tagihan", &"x".repeat(101)),
+    ];
+    assert_shows(&app.post_form(WAIT_PATH, &bad).await, "Nama template");
+    assert_eq!(one::<i64>(pool, WAITING).await, 2);
+
+    let res = save_mode(&app, "api", Some(("gagal", "2"))).await;
+    assert_goes_to(&res, WAIT_PATH);
+    assert_eq!(settings::mode(pool).await.unwrap(), settings::Mode::Api);
+    let failed = "SELECT COUNT(*) FROM wa_outbox WHERE status = 'gagal' \
+                  AND last_error = 'Tidak dikirim saat pindah ke mode API'";
+    assert_eq!(one::<i64>(pool, failed).await, 2);
+    worker::tick(pool, app.wa.as_ref(), OffsetDateTime::now_utc())
+        .await
+        .unwrap();
+    assert!(app.wa.sent().is_empty());
+    // Nor by one click after that.
+    app.post_form("/wa/kirim/ulang-semua", &[]).await;
+    assert_eq!(one::<i64>(pool, failed).await, 2);
+    app.post_form("/wa/kirim/1/ulang", &[]).await;
+    assert_eq!(one::<i64>(pool, failed).await, 1);
 }

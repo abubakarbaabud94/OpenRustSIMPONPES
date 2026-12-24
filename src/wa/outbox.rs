@@ -193,6 +193,11 @@ pub async fn fail_replies_to_in(
     Ok(())
 }
 
+/// Why a message that waited in a restored backup is given up on.
+pub(crate) const FROM_BACKUP: &str = "Dari backup yang dipulihkan. Mungkin sudah pernah terkirim.";
+/// Why a message is given up on that the admin did not want the API to send.
+pub(super) const NOT_WANTED: &str = "Tidak dikirim saat pindah ke mode API";
+
 /// Gives up on every message that still waits, saying why.
 pub(crate) async fn fail_waiting_in(conn: &mut SqliteConnection, why: &str) -> anyhow::Result<()> {
     sqlx::query("UPDATE wa_outbox SET status = 'gagal', last_error = ? WHERE status = 'menunggu'")
@@ -589,23 +594,42 @@ pub async fn retry(pool: &SqlitePool, actor: i64, id: i64) -> anyhow::Result<boo
     Ok(changed)
 }
 
+/// What [`retry_all`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Retried {
+    /// How many messages wait again.
+    pub again: usize,
+    /// How many were left alone, as one click must not send them all: they may
+    /// have been sent before a restore, or the admin chose not to send them.
+    /// Each can be tried again by itself.
+    pub skipped: usize,
+}
+
 /// [`retry`] for every failed message that is not blocked; with
-/// `finance_only`, only for those the treasurer may see. Returns how many.
-pub async fn retry_all(pool: &SqlitePool, actor: i64, finance_only: bool) -> anyhow::Result<usize> {
+/// `finance_only`, only for those the treasurer may see.
+pub async fn retry_all(
+    pool: &SqlitePool,
+    actor: i64,
+    finance_only: bool,
+) -> anyhow::Result<Retried> {
     let now = db::timestamp(OffsetDateTime::now_utc())?;
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let sql = format!("{SELECT} WHERE o.status = 'gagal'");
     let rows: Vec<Row> = sqlx::query_as(AssertSqlSafe(sql))
         .fetch_all(&mut *tx)
         .await?;
-    let ids: Vec<i64> = rows
+    let (held, others): (Vec<&Row>, Vec<&Row>) = rows
         .iter()
         .filter(|row| row.blocked_reason().is_none())
         .filter(|row| !finance_only || MsgKind::parse(&row.kind).is_some_and(MsgKind::is_finance))
-        .map(|row| row.id)
-        .collect();
+        .partition(|row| matches!(row.last_error.as_deref(), Some(FROM_BACKUP | NOT_WANTED)));
+    let ids: Vec<i64> = others.iter().map(|row| row.id).collect();
+    let retried = Retried {
+        again: ids.len(),
+        skipped: held.len(),
+    };
     if ids.is_empty() {
-        return Ok(0);
+        return Ok(retried);
     }
     let sql = format!("{REQUEUE} AND id IN (SELECT value FROM json_each(?2))");
     sqlx::query(AssertSqlSafe(sql))
@@ -616,5 +640,5 @@ pub async fn retry_all(pool: &SqlitePool, actor: i64, finance_only: bool) -> any
     let detail = json!({ "status": "menunggu", "count": ids.len() });
     audit::log(&mut *tx, Some(actor), "update", ENTITY, None, detail).await?;
     tx.commit().await?;
-    Ok(ids.len())
+    Ok(retried)
 }

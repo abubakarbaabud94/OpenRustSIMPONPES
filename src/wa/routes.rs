@@ -234,6 +234,9 @@ struct ListQuery {
     /// How many messages "Coba lagi semua" just put back.
     #[serde(default)]
     ulang: String,
+    /// How many it left alone.
+    #[serde(default)]
+    lewat: String,
 }
 
 #[derive(Template)]
@@ -251,6 +254,7 @@ struct SendPage<'a> {
     /// Whether there is a next page.
     more: bool,
     retried: Option<usize>,
+    skipped: usize,
     account_error: Option<String>,
     /// How many incoming messages are open; only shown to admins.
     inbox: u64,
@@ -284,6 +288,7 @@ async fn send_page(
         pages: pages(total),
         more: u64::from(page) < pages(total),
         retried: query.ulang.parse().ok(),
+        skipped: query.lewat.parse().unwrap_or(0),
         account_error: settings::account_error(&state.pool).await?,
         inbox: inbox::open_count(&state.pool).await?,
     })
@@ -693,8 +698,9 @@ async fn try_all_again(
     user: CurrentUser,
 ) -> Result<Response, AppError> {
     require_finance(&user)?;
-    let count = outbox::retry_all(&state.pool, user.id, !user.is_admin()).await?;
-    Ok(Redirect::to(&format!("{SEND_PATH}?ulang={count}")).into_response())
+    let retried = outbox::retry_all(&state.pool, user.id, !user.is_admin()).await?;
+    let (again, skipped) = (retried.again, retried.skipped);
+    Ok(Redirect::to(&format!("{SEND_PATH}?ulang={again}&lewat={skipped}")).into_response())
 }
 
 /// The button on the santri's page.

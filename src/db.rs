@@ -3,13 +3,13 @@
 use std::time::Duration;
 
 use anyhow::Context;
-use sqlx::SqlitePool;
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+use sqlx::{SqliteConnection, SqlitePool};
 use time::format_description::well_known::{Iso8601, Rfc3339};
 use time::{Date, OffsetDateTime, UtcOffset};
 
-use crate::backup::{self, Kind};
+use crate::backup::{self, Kind, restore};
 use crate::config::DataDir;
 
 static MIGRATOR: Migrator = sqlx::migrate!();
@@ -17,6 +17,7 @@ static MIGRATOR: Migrator = sqlx::migrate!();
 /// Opens (or creates) the database of the data folder and applies pending
 /// migrations. A database with data in it is backed up first.
 pub async fn connect(data_dir: &DataDir) -> anyhow::Result<SqlitePool> {
+    restore::database_opens(data_dir)?;
     if data_dir.db_path.exists() && needs_migration(data_dir).await? {
         backup::create_without_migrating(data_dir, Kind::Migrasi, OffsetDateTime::now_utc())
             .await
@@ -53,6 +54,33 @@ pub(crate) fn migrations() -> impl Iterator<Item = (i64, &'static [u8])> {
     MIGRATOR
         .iter()
         .map(|migration| (migration.version, migration.checksum.as_ref()))
+}
+
+/// The tables and indexes of a database, as they were created. Leaves out those
+/// of SQLite and of the library that migrates, which are not ours to name.
+pub(crate) async fn schema(
+    conn: &mut SqliteConnection,
+) -> anyhow::Result<Vec<(String, String, String)>> {
+    Ok(sqlx::query_as(
+        "SELECT type, name, COALESCE(sql, '') FROM sqlite_master \
+         WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND tbl_name <> '_sqlx_migrations' \
+         ORDER BY type, name",
+    )
+    .fetch_all(conn)
+    .await?)
+}
+
+/// [`schema`] of a new database, as the migrations of this program make it.
+pub(crate) async fn fresh_schema() -> anyhow::Result<Vec<(String, String, String)>> {
+    let pool = SqlitePoolOptions::new()
+        // The database is gone with its only connection.
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await?;
+    MIGRATOR.run(&pool).await?;
+    let schema = schema(&mut *pool.acquire().await?).await;
+    pool.close().await;
+    schema
 }
 
 /// Opens the existing database as it is, without migrating it.

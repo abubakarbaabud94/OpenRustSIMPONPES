@@ -562,7 +562,7 @@ async fn refused(
     user: &CurrentUser,
     error: &RestoreError,
 ) -> Result<Response, AppError> {
-    if let RestoreError::Internal(cause) = error {
+    if let RestoreError::Internal(cause) | RestoreError::StillConfirmed(cause) = error {
         eprintln!("failed to restore a backup: {cause:?}");
     }
     let message = error.to_string();

@@ -48,6 +48,10 @@ const PHOTOS: &str = "uploads";
 const RECORD: &str = "ringkasan.json";
 /// The admin has confirmed. Only its being there counts.
 const MARKER: &str = "siap";
+/// The marker, renamed: the restore is being cancelled and must not be done.
+const CANCELLED: &str = "batal";
+/// Names the backup made of the current database for this restore.
+const KEPT: &str = "cadangan";
 
 /// In the data folder: what the admin must know of the latest restore. A file,
 /// as a restore that failed may leave no database to write it in.
@@ -94,14 +98,30 @@ pub enum RestoreError {
     NotOurs,
     Newer,
     OtherMigrations,
+    /// Says that it was made at an impossible time.
+    BadDate,
     DiskFull,
     /// Another restore is confirmed and only waits for the restart.
     Confirmed,
     /// Nothing is staged, or something else than what the admin looked at.
     Gone,
     Stopping,
+    /// Confirming failed, but the marker may still be there.
+    StillConfirmed(anyhow::Error),
     Internal(anyhow::Error),
 }
+
+/// Told by [`confirm`], see [`RestoreError::StillConfirmed`].
+#[derive(Debug)]
+struct MarkerStays;
+
+impl std::fmt::Display for MarkerStays {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("penanda pemulihan tidak bisa disimpan dan tidak bisa dihapus")
+    }
+}
+
+impl std::error::Error for MarkerStays {}
 
 impl std::fmt::Display for RestoreError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -161,6 +181,14 @@ impl std::fmt::Display for RestoreError {
                 "Backup yang disiapkan sudah tidak ada atau sudah diganti. Pilih backup lagi."
             }
             RestoreError::Stopping => "Program sedang berhenti. Coba lagi setelah program jalan.",
+            RestoreError::BadDate => {
+                "Tanggal di dalam backup ini tidak masuk akal. Pakai backup lain."
+            }
+            RestoreError::StillConfirmed(_) => {
+                "Pemulihan gagal dimulai dan belum tentu batal. Data mungkin tetap dipulihkan \
+                 saat program dimulai ulang. Jangan mengisi data baru; tutup program di PC \
+                 server, lalu buka lagi."
+            }
             RestoreError::Internal(_) => {
                 "Backup gagal disiapkan. Data sekarang tidak berubah. Coba lagi."
             }
@@ -171,7 +199,9 @@ impl std::fmt::Display for RestoreError {
 impl std::error::Error for RestoreError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            RestoreError::Internal(error) => Some(error.as_ref()),
+            RestoreError::StillConfirmed(error) | RestoreError::Internal(error) => {
+                Some(error.as_ref())
+            }
             _ => None,
         }
     }
@@ -179,6 +209,10 @@ impl std::error::Error for RestoreError {
 
 impl From<anyhow::Error> for RestoreError {
     fn from(error: anyhow::Error) -> Self {
+        // First: what the disk lacks does not matter if the restore still comes.
+        if error.is::<MarkerStays>() {
+            return RestoreError::StillConfirmed(error);
+        }
         let full = error.chain().any(|cause| {
             let io = cause.downcast_ref::<io::Error>();
             let sql = cause.downcast_ref::<sqlx::Error>();
@@ -255,6 +289,8 @@ pub(super) struct Staged {
     pub payments: i64,
     pub setoran: i64,
     pub photos: usize,
+    /// The logo that the profile names, relative to `uploads`; may be empty.
+    logo: String,
 }
 
 impl Staged {
@@ -305,10 +341,15 @@ fn beside(database: &Path, side: &str) -> PathBuf {
     path.into()
 }
 
-/// The backup that is staged, if any.
+/// The backup that is staged, if any. One whose restore was cancelled is not:
+/// it only could not be removed yet.
 pub(super) async fn staged(data_dir: &DataDir) -> anyhow::Result<Option<Staged>> {
-    let path = data_dir.restore.join(RECORD);
+    let (path, cancelled) = (
+        data_dir.restore.join(RECORD),
+        data_dir.restore.join(CANCELLED),
+    );
     in_background(move || match fs::read(&path) {
+        _ if cancelled.try_exists()? => Ok(None),
         Ok(record) => Ok(serde_json::from_slice(&record).ok()),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error).with_context(|| format!("gagal membaca {}", path.display())),
@@ -324,14 +365,60 @@ pub(super) fn is_confirmed(data_dir: &DataDir) -> bool {
 /// Marks the staged backup to be put in place at the next start. Fails if none
 /// is staged. The pages use [`confirm_as`], which also looks at who does it.
 pub fn confirm(data_dir: &DataDir) -> anyhow::Result<()> {
+    confirm_with(data_dir, archive::sync_folder)
+}
+
+fn confirm_with(
+    data_dir: &DataDir,
+    sync: impl Fn(&Path) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
     let folder = &data_dir.restore;
     anyhow::ensure!(
-        folder.join(RECORD).try_exists()? && folder.join(DATABASE).try_exists()?,
+        folder.join(RECORD).try_exists()?
+            && folder.join(DATABASE).try_exists()?
+            && !folder.join(CANCELLED).try_exists()?,
         "tidak ada backup yang disiapkan"
     );
     // All that was staged is on the disk already, so the marker never says more
-    // than is true.
-    write_file(folder, MARKER, b"")
+    // than is true. Only its being there counts, so it has nothing to sync.
+    let marker = folder.join(MARKER);
+    let written = File::create(&marker)
+        .with_context(|| format!("gagal menulis {}", marker.display()))
+        .and_then(|_| sync(folder));
+    let Err(error) = written else {
+        return Ok(());
+    };
+    // It may be there all the same, and would then replace the data at the next
+    // start, although the admin is told that nothing happened.
+    let removed = remove_if_there(&marker).and_then(|()| archive::sync_folder(folder));
+    match removed {
+        Ok(()) => Err(error),
+        Err(removing) => {
+            eprintln!("failed to remove the marker of the restore: {removing:?}");
+            Err(error.context(MarkerStays))
+        }
+    }
+}
+
+fn remove_if_there(path: &Path) -> anyhow::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != ErrorKind::NotFound => {
+            Err(error).with_context(|| format!("gagal menghapus {}", path.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Called before the database is opened for use. A backup that an earlier try
+/// to restore made of it will then lack what is entered from now on, so another
+/// try must make a new one.
+pub(crate) fn database_opens(data_dir: &DataDir) -> anyhow::Result<()> {
+    let note = data_dir.restore.join(KEPT);
+    if !note.try_exists()? {
+        return Ok(());
+    }
+    remove_if_there(&note)?;
+    archive::sync_folder(&data_dir.restore)
 }
 
 /// [`confirm`] by the user called `username`, of the staging `id`. Doing it a
@@ -392,10 +479,7 @@ fn tell(data_dir: &DataDir, lines: &[String]) -> anyhow::Result<()> {
 }
 
 fn forget(data_dir: &DataDir) -> anyhow::Result<()> {
-    match fs::remove_file(data_dir.root.join(NOTICE)) {
-        Err(error) if error.kind() != ErrorKind::NotFound => Err(error.into()),
-        _ => Ok(()),
-    }
+    remove_if_there(&data_dir.root.join(NOTICE))
 }
 
 /// What the pages tell about the latest restore until it is dismissed.
@@ -437,7 +521,79 @@ pub(super) async fn dismiss(pool: &SqlitePool, data_dir: &DataDir) -> anyhow::Re
 
 #[cfg(test)]
 mod tests {
+    use tokio_util::sync::CancellationToken;
+
     use super::*;
+
+    /// A data folder in which something is staged.
+    fn staged_folder(root: &Path) -> DataDir {
+        let data_dir = DataDir::new(root.to_path_buf());
+        fs::create_dir_all(&data_dir.restore).unwrap();
+        for name in [RECORD, DATABASE] {
+            fs::write(data_dir.restore.join(name), "{}").unwrap();
+        }
+        data_dir
+    }
+
+    #[test]
+    fn a_confirmation_that_failed_does_not_count() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = staged_folder(tmp.path());
+        let failed = confirm_with(&data_dir, |_| anyhow::bail!("disk rusak"));
+        let error = RestoreError::from(failed.unwrap_err());
+        assert!(!is_confirmed(&data_dir), "the admin was told it failed");
+        assert!(error.to_string().contains("tidak berubah"), "{error}");
+    }
+
+    #[test]
+    fn a_confirmation_that_cannot_be_undone_is_told() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = staged_folder(tmp.path());
+        // A folder with something in it cannot be removed as a file.
+        let failed = confirm_with(&data_dir, |folder| {
+            let marker = folder.join(MARKER);
+            fs::remove_file(&marker)?;
+            fs::create_dir(&marker)?;
+            fs::write(marker.join("x"), "x")?;
+            anyhow::bail!("disk rusak")
+        });
+        let error = RestoreError::from(failed.unwrap_err());
+        assert!(is_confirmed(&data_dir));
+        let told = error.to_string();
+        assert!(told.contains("dipulihkan saat program dimulai"), "{told}");
+        assert!(!told.contains("tidak berubah"), "{told}");
+    }
+
+    /// Work of the server cycle before this one, which ended meanwhile.
+    #[tokio::test]
+    async fn late_work_does_not_remove_a_newer_staging() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = staged_folder(tmp.path());
+        let ended = CancellationToken::new();
+        ended.cancel();
+        let zip = tmp.path().join("a.zip");
+        fs::write(&zip, "bukan zip").unwrap();
+        let result = stage_named(&data_dir, zip, "a.zip".to_owned(), ended).await;
+        assert!(matches!(result, Err(RestoreError::Stopping)), "{result:?}");
+        assert!(data_dir.restore.join(RECORD).exists());
+    }
+
+    #[tokio::test]
+    async fn a_disk_that_sqlite_finds_full_is_told_as_such() {
+        let mut conn = sqlx::SqliteConnection::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::raw_sql("CREATE TABLE t(x); PRAGMA max_page_count = 2")
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        let error = sqlx::query("INSERT INTO t VALUES (zeroblob(100000))")
+            .execute(&mut conn)
+            .await
+            .unwrap_err();
+        let error = anyhow::Error::from(error).context("x");
+        assert!(matches!(RestoreError::from(error), RestoreError::DiskFull));
+    }
 
     #[test]
     fn a_full_disk_is_told_as_such() {

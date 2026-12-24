@@ -1,6 +1,6 @@
 {% if restore.any() %}
 {% if let Some(made) = restore.restored %}
-<p class="notice" role="status">Data dipulihkan dari backup {{ made }}. WhatsApp dipindah ke mode Manual supaya pesan lama tidak terkirim ulang.</p>
+<p class="notice" role="status">Data dipulihkan dari backup {{ made }}. WhatsApp dipindah ke mode Manual supaya pesan lama tidak terkirim ulang. Tagihan dan pesan setelah tanggal backup dibuat lagi oleh program. Wali mungkin sudah pernah menerimanya.</p>
 {% endif %}
 {% for problem in restore.problems %}
 <p class="error">{{ problem }}</p>

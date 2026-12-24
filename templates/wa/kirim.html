@@ -5,6 +5,7 @@
 <p><a href="/keuangan">Menu keuangan</a>{% if admin %} · <a href="/wa/antrean">Semua pesan</a> · <a href="/wa/pengaturan">Pengaturan WhatsApp</a> · <a href="/wa/masuk">Kotak masuk ({{ inbox }})</a> · <a href="/wa/pendaftaran">Pendaftaran</a>{% endif %}</p>
 {% include "wa/berhenti.html" %}
 {% if let Some(count) = retried %}<p role="status">{{ count }} pesan akan dicoba lagi</p>{% endif %}
+{% if skipped > 0 %}<p class="notice">{{ skipped }} pesan dilewati, karena mungkin sudah pernah terkirim sebelum backup dipulihkan, atau sengaja tidak dikirim saat pindah ke mode API. Coba lagi satu per satu bila memang perlu.</p>{% endif %}
 {% if api %}
 <p class="muted">Pesan yang gagal terkirim otomatis. Coba lagi, atau kirim sendiri lalu tandai.</p>
 {% else %}

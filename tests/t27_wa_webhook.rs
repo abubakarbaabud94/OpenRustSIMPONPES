@@ -957,7 +957,9 @@ async fn a_failed_message_tried_again_is_a_new_send() {
         db::timestamp(at).unwrap()
     );
     bill_message(&f, f.cici, CICI).await;
-    assert_eq!(tick(at).await.held_by_limit, 1);
+    // Queued after `at`, maybe in the next second.
+    let later = OffsetDateTime::now_utc();
+    assert_eq!(tick(later).await.held_by_limit, 1);
 }
 
 async fn bill_message(f: &Fixture, guardian_id: i64, to: &str) -> i64 {

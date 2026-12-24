@@ -320,12 +320,14 @@ fn copy_photos(uploads: &Path, found: &[PathBuf], target: &Path, problems: &mut 
 
 /// Puts the photos of `source` that `uploads` does not have yet there. Nothing
 /// in `uploads` is replaced or removed. With `take` they are moved where that is
-/// possible, which needs no room on the disk. Stops after `most` photos.
+/// possible, which needs no room on the disk. Stops after `most` photos. Leaves
+/// out `logo`, see [`replace_logo`].
 pub(super) fn bring_back(
     source: &Path,
     uploads: &Path,
     take: bool,
     most: usize,
+    logo: &str,
     problems: &mut PhotoProblems,
 ) {
     if !source.is_dir() {
@@ -336,6 +338,7 @@ pub(super) fn bring_back(
         .into_iter()
         // Also a link that leads nowhere is left as it is.
         .filter(|relative| fs::symlink_metadata(uploads.join(relative)).is_err())
+        .filter(|relative| relative != Path::new(logo))
         .take(most);
     for relative in missing {
         let from = source.join(&relative);
@@ -359,6 +362,30 @@ pub(super) fn bring_back(
         if let Err(error) = sync_folder(&folder) {
             eprintln!("{error:#}");
         }
+    }
+}
+
+/// Puts the logo of a restored profile in `uploads`, from the first of `sources`
+/// that has it. It has a fixed name, so another pondok's may be in its place;
+/// if no source has it, that one stays. It is copied, so that doing it again
+/// after a power cut gives the same.
+pub(super) fn replace_logo(
+    sources: [&Path; 2],
+    uploads: &Path,
+    logo: &str,
+    problems: &mut PhotoProblems,
+) {
+    let found = sources.map(|source| source.join(logo));
+    let Some(from) = found.into_iter().find(|path| path.is_file()) else {
+        return;
+    };
+    let put = || {
+        let temporary = Scratch(uploads.join(temporary_name(PHOTO)));
+        write_synced(&from, &temporary.0)?;
+        publish(&temporary.0, &uploads.join(logo), sync_folder)
+    };
+    if let Err(error) = put() {
+        problems.add(&from, format!("{error:#}"));
     }
 }
 

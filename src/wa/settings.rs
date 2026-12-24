@@ -146,9 +146,11 @@ pub struct SettingsForm {
     pub meta_konfirmasi: String,
     pub meta_ditolak: String,
     pub meta_hafalan: String,
-    /// The waiting messages that may be sent when the mode becomes API: how
-    /// many the page said there are, or empty if that was not ticked.
-    pub send_waiting: String,
+    /// What to do with the waiting messages when the mode becomes API: `kirim`,
+    /// `gagal`, or empty if that was not chosen.
+    pub waiting: String,
+    /// How many of them the page showed.
+    pub waiting_count: String,
 }
 
 impl SettingsForm {
@@ -189,7 +191,8 @@ pub enum SettingsError {
     NameTooLong,
     LangTooLong,
     MissingCredentials,
-    /// The API mode would send waiting messages, which nobody agreed to.
+    /// The API mode would send waiting messages, and nobody chose what
+    /// to do with them.
     WaitingMessages,
     Internal(anyhow::Error),
 }
@@ -218,7 +221,7 @@ impl SettingsError {
             }
             SettingsError::WaitingMessages => Some(
                 "Belum disimpan: ada pesan yang menunggu dan akan langsung terkirim di mode API. \
-                 Periksa daftarnya, lalu centang untuk mengirimnya.",
+                 Periksa daftarnya, lalu pilih mengirimnya atau tidak.",
             ),
             SettingsError::Internal(_) => None,
         }
@@ -445,6 +448,7 @@ pub async fn save(pool: &SqlitePool, actor: i64, form: SettingsForm) -> Result<(
     }
 
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut given_up = 0;
     if mode == Mode::Api {
         let has_token = !token.is_empty() || !value_in(&mut tx, TOKEN_KEY).await?.is_empty();
         let has_secret =
@@ -455,11 +459,20 @@ pub async fn save(pool: &SqlitePool, actor: i64, form: SettingsForm) -> Result<(
         if verify_token.is_empty() {
             verify_token = format!("{:032x}", rand::random::<u128>());
         }
-        // After a restore they may have been sent before. More than were agreed
-        // to means that some came since the page was opened.
-        let agreed = form.send_waiting.trim().parse().unwrap_or(0);
-        if held_messages_in(&mut tx).await? > agreed {
-            return Err(SettingsError::WaitingMessages);
+        // After a restore they may have been sent before, so the admin chooses.
+        // If there are more than the page showed, some came since.
+        let held = held_messages_in(&mut tx).await?;
+        if held > 0 {
+            let seen = form.waiting_count.trim().parse().unwrap_or(0);
+            match form.waiting.as_str() {
+                _ if held > seen => return Err(SettingsError::WaitingMessages),
+                "kirim" => {}
+                "gagal" => {
+                    outbox::fail_waiting_in(&mut tx, outbox::NOT_WANTED).await?;
+                    given_up = held;
+                }
+                _ => return Err(SettingsError::WaitingMessages),
+            }
         }
     }
 
@@ -508,6 +521,9 @@ pub async fn save(pool: &SqlitePool, actor: i64, form: SettingsForm) -> Result<(
         let secret = [TOKEN_KEY, APP_SECRET_KEY, VERIFY_KEY].contains(&key.as_str());
         let logged = if secret { "diubah".to_owned() } else { value };
         changed.insert(key, logged.into());
+    }
+    if given_up > 0 {
+        changed.insert("pesan_tidak_dikirim".to_owned(), given_up.into());
     }
     // Whatever stopped the sending may have been put right.
     end_pause_in(&mut tx).await?;

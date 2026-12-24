@@ -62,7 +62,8 @@ async fn guardian(app: &TestApp, name: &str, number: &str) -> i64 {
 async fn save(app: &TestApp, admin: i64, change: impl FnOnce(&mut SettingsForm)) {
     let mut form = settings::current(&app.state.pool).await.unwrap();
     // Waiting messages may be sent.
-    form.send_waiting = "1000".into();
+    form.waiting = "kirim".into();
+    form.waiting_count = "1000".into();
     change(&mut form);
     settings::save(&app.state.pool, admin, form).await.unwrap();
 }
@@ -1360,7 +1361,7 @@ async fn a_replaced_contact_gets_nothing_more() {
         assert_failed(&f.app, bill, REPLACED).await;
         assert_failed(&f.app, recap, REPLACED).await;
         let retried = outbox::retry_all(&f.app.state.pool, f.admin, false).await;
-        assert_eq!(retried.unwrap(), 0);
+        assert_eq!(retried.unwrap().again, 0);
     }
 }
 

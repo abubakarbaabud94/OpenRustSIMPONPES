@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Write};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -20,6 +21,7 @@ use super::{
     DATABASE, FULL, MARKER, PHOTOS, RECORD, RESTORED_AT_KEY, RESTORED_FROM_KEY, RestoreError,
     SIDES, Staged, Summary, WORK, archive, beside, clear, code, in_background, write_file,
 };
+use crate::backup::{LAST_ERROR_KEY, PHOTO_ERROR_KEY, SECOND_ERROR_KEY};
 use crate::config::DataDir;
 use crate::finance::settings;
 use crate::wa::{outbox, settings as wa_settings};
@@ -28,7 +30,9 @@ use crate::{db, setup};
 /// The most that a backup may unpack to.
 const MAX_UNPACKED: u64 = 40 * 1024 * 1024 * 1024;
 const MAX_MANIFEST: u64 = 64 * 1024;
-const MAYBE_SENT: &str = "Dari backup yang dipulihkan. Mungkin sudah pernah terkirim.";
+/// The years in which a backup can have been made. Others come from a damaged
+/// or changed file, and could not be shown in every time zone.
+const YEARS: RangeInclusive<i32> = 2020..=2100;
 
 #[derive(Deserialize)]
 struct Manifest {
@@ -54,6 +58,11 @@ pub(in crate::backup) async fn stage_named(
     stop: CancellationToken,
 ) -> Result<Summary, RestoreError> {
     let guard = Arc::new(WORK.clone().lock_owned().await);
+    // Work that an earlier server cycle left behind may only get here now. What
+    // is staged by then is not its to replace.
+    if stop.is_cancelled() {
+        return Err(RestoreError::Stopping);
+    }
     if data_dir.restore.join(MARKER).try_exists()? {
         return Err(RestoreError::Confirmed);
     }
@@ -85,6 +94,9 @@ async fn stage_locked(
     .await??;
     let created =
         OffsetDateTime::parse(&manifest.created_at, &Rfc3339).map_err(|_| RestoreError::NotOurs)?;
+    if !YEARS.contains(&created.year()) {
+        return Err(RestoreError::BadDate);
+    }
     let mut staged = Staged {
         id: format!("{:032x}", rand::random::<u128>()),
         name,
@@ -149,6 +161,14 @@ fn target(name: &str) -> Option<Target> {
             Target::Photo(below.split('/').collect())
         }
     })
+}
+
+/// The logo that a profile names, relative to `uploads`. Only what can be one:
+/// it will replace the file of that name, which must not be a photo.
+fn logo(path: &str) -> Option<&str> {
+    let name = path.strip_prefix("uploads/")?;
+    let extension = name.strip_prefix("logo.")?;
+    (!extension.is_empty() && extension.bytes().all(|b| b.is_ascii_alphanumeric())).then_some(name)
 }
 
 /// Unpacks a backup into the new folder `folder` and syncs it. Returns its
@@ -287,6 +307,10 @@ async fn prepare(database: &Path, staged: &mut Staged) -> Result<(), RestoreErro
     closed?;
     db::migrate_alone(staged_options(database)).await?;
     let mut conn = open_staged(database).await?;
+    // Changed outside this program, it could fail at any later moment.
+    if db::schema(&mut conn).await? != db::fresh_schema().await? {
+        return Err(RestoreError::OtherMigrations);
+    }
 
     let now = db::timestamp(OffsetDateTime::now_utc())?;
     let mut tx = conn.begin().await?;
@@ -296,7 +320,11 @@ async fn prepare(database: &Path, staged: &mut Staged) -> Result<(), RestoreErro
         .await?;
     // Nothing may reach a guardian twice, so nothing is sent by itself.
     wa_settings::set_manual_in(&mut tx).await?;
-    outbox::fail_waiting_in(&mut tx, MAYBE_SENT).await?;
+    outbox::fail_waiting_in(&mut tx, outbox::FROM_BACKUP).await?;
+    // They are about backups made elsewhere or long ago.
+    for key in [LAST_ERROR_KEY, SECOND_ERROR_KEY, PHOTO_ERROR_KEY] {
+        crate::backup::delete(&mut tx, key).await?;
+    }
     settings::set_in(&mut tx, RESTORED_AT_KEY, &now).await?;
     settings::set_in(&mut tx, RESTORED_FROM_KEY, &staged.created).await?;
     tx.commit().await?;
@@ -307,13 +335,16 @@ async fn prepare(database: &Path, staged: &mut Staged) -> Result<(), RestoreErro
         staged.santri,
         staged.payments,
         staged.setoran,
+        staged.logo,
     ) = sqlx::query_as(
         "SELECT name, (SELECT COUNT(*) FROM santri), \
          (SELECT COUNT(*) FROM payments WHERE status = 'sah'), \
-         (SELECT COUNT(*) FROM setoran WHERE status = 'sah') FROM pondok_profile WHERE id = 1",
+         (SELECT COUNT(*) FROM setoran WHERE status = 'sah'), \
+         COALESCE(logo_path, '') FROM pondok_profile WHERE id = 1",
     )
     .fetch_one(&mut conn)
     .await?;
+    staged.logo = logo(&staged.logo).unwrap_or_default().to_owned();
     close_staged(conn).await?;
     Ok(())
 }
