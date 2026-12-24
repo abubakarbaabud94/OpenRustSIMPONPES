@@ -159,7 +159,7 @@ impl Run<'_> {
         let marked = data_dir.restore.join(MARKER).try_exists();
         if !marked.context("folder data/restore tidak bisa dibaca")? {
             if data_dir.restore.join(CANCELLED).try_exists()? {
-                finish_cancelling(data_dir).await?;
+                finish_cancelling(data_dir, self.wait).await?;
                 return Ok(None);
             }
             // Never confirmed, or a restore that was done but for the cleaning up.
@@ -174,7 +174,7 @@ impl Run<'_> {
             Err(Ended::PowerCut) => Ok(None),
             Err(Ended::Cancelled(error)) => {
                 eprintln!("Pemulihan dibatalkan: {error:?}");
-                cancel(data_dir, &error).await?;
+                cancel(data_dir, &error, self.wait).await?;
                 Ok(None)
             }
         }
@@ -508,17 +508,18 @@ impl Run<'_> {
         // there next to the new database, SQLite would write it into that one.
         // Put aside and not removed, for a restore that is cancelled after all,
         // unless a copy is there already. A second run finds nothing to do.
-        let data_dir = self.data_dir.clone();
+        let (data_dir, wait) = (self.data_dir.clone(), self.wait);
         in_background(move || {
+            let deadline = Instant::now() + wait;
             let aside = data_dir.restore.join(OLD);
             fs::create_dir_all(&aside)?;
             for side in SIDES {
                 let from = beside(&data_dir.db_path, side);
                 let to = aside.join(format!("{DATABASE}{side}"));
                 if to.try_exists()? {
-                    remove_if_there(&from)?;
+                    if_there(deadline, || fs::remove_file(&from))?;
                 } else {
-                    move_if_there(&from, &to)?;
+                    if_there(deadline, || fs::rename(&from, &to))?;
                 }
             }
             archive::sync_folder(&aside)?;
@@ -533,15 +534,11 @@ impl Run<'_> {
         // there, whole. If it is the new one, a second run leaves this out.
         let (data_dir, wait) = (self.data_dir.clone(), self.wait);
         in_background(move || {
-            let deadline = Instant::now() + wait;
             let from = data_dir.restore.join(DATABASE);
-            // On Windows a virus scanner may hold the file for a moment.
-            while let Err(error) = fs::rename(&from, &data_dir.db_path) {
-                if Instant::now() >= deadline {
-                    return Err(error).context("database lama tidak bisa diganti");
-                }
-                std::thread::sleep(AGAIN_AFTER);
-            }
+            patiently(Instant::now() + wait, || {
+                fs::rename(&from, &data_dir.db_path)
+            })
+            .context("database lama tidak bisa diganti")?;
             for folder in [&data_dir.root, &data_dir.restore] {
                 if let Err(error) = archive::sync_folder(folder) {
                     eprintln!("{error:#}");
@@ -572,8 +569,22 @@ enum Release {
     Damaged,
 }
 
-fn move_if_there(from: &Path, to: &Path) -> io::Result<()> {
-    match fs::rename(from, to) {
+/// Moves or removes a file. On Windows a virus scanner may hold it for a moment,
+/// so that is tried again until `deadline`.
+fn patiently(deadline: Instant, act: impl Fn() -> io::Result<()>) -> io::Result<()> {
+    loop {
+        match act() {
+            Err(error) if error.kind() != ErrorKind::NotFound && Instant::now() < deadline => {
+                std::thread::sleep(AGAIN_AFTER);
+            }
+            ended => return ended,
+        }
+    }
+}
+
+/// [`patiently`] for a file that may be missing.
+fn if_there(deadline: Instant, act: impl Fn() -> io::Result<()>) -> io::Result<()> {
+    match patiently(deadline, act) {
         Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }
@@ -656,7 +667,7 @@ async fn empty_log(conn: &mut SqliteConnection) -> Result<bool, sqlx::Error> {
 }
 
 /// Ends a restore that is not possible. An error means that it may still come.
-async fn cancel(data_dir: &DataDir, error: &anyhow::Error) -> anyhow::Result<()> {
+async fn cancel(data_dir: &DataDir, error: &anyhow::Error, wait: Duration) -> anyhow::Result<()> {
     let (work, reason) = (data_dir.clone(), format!("{error:#}."));
     let too_late = in_background(move || {
         let folder = &work.restore;
@@ -688,14 +699,15 @@ async fn cancel(data_dir: &DataDir, error: &anyhow::Error) -> anyhow::Result<()>
     if too_late {
         return Ok(());
     }
-    finish_cancelling(data_dir).await
+    finish_cancelling(data_dir, wait).await
 }
 
 /// Puts everything back as it was before the restore that was cancelled. Doing
 /// it a second time changes nothing.
-async fn finish_cancelling(data_dir: &DataDir) -> anyhow::Result<()> {
+async fn finish_cancelling(data_dir: &DataDir, wait: Duration) -> anyhow::Result<()> {
     let work = data_dir.clone();
     in_background(move || {
+        let deadline = Instant::now() + wait;
         for side in SIDES {
             let to = beside(&work.db_path, side);
             let aside = work.restore.join(OLD).join(format!("{DATABASE}{side}"));
@@ -703,7 +715,7 @@ async fn finish_cancelling(data_dir: &DataDir) -> anyhow::Result<()> {
             // older than the database. Nobody used the database since it was put
             // aside, so what may be in its place is worth nothing.
             if aside.is_file() {
-                fs::rename(&aside, &to)?;
+                patiently(deadline, || fs::rename(&aside, &to))?;
             }
         }
         archive::sync_folder(&work.root)
@@ -740,4 +752,102 @@ async fn finish_cancelling(data_dir: &DataDir) -> anyhow::Result<()> {
 fn remove_marker(data_dir: &DataDir) -> anyhow::Result<()> {
     remove_if_there(&data_dir.restore.join(MARKER))?;
     archive::sync_folder(&data_dir.restore)
+}
+
+#[cfg(test)]
+mod tests {
+    use time::macros::datetime;
+
+    use super::*;
+    use crate::backup::create;
+    use crate::backup::restore::{confirm, stage};
+    use crate::db;
+
+    const NOW: OffsetDateTime = datetime!(2026-03-01 03:00 UTC);
+
+    async fn classes(data_dir: &DataDir) -> i64 {
+        let pool = db::connect(data_dir).await.unwrap();
+        let count = sqlx::query_scalar("SELECT COUNT(*) FROM classes")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+        count
+    }
+
+    #[tokio::test]
+    async fn a_backup_that_hangs_cancels_the_restore() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = DataDir::new(tmp.path().join("data"));
+        data_dir.ensure().unwrap();
+        let pool = db::connect(&data_dir).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO pondok_profile(id, name, created_at) \
+             VALUES (1, 'Uji', '2026-01-01T00:00:00Z')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let zip = create(&pool, &data_dir, Kind::Lengkap, NOW).await.unwrap();
+        sqlx::raw_sql("INSERT INTO classes(name) VALUES ('Baru')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+        let run = Run {
+            data_dir: &data_dir,
+            now: NOW,
+            wait: RELEASE_WAIT,
+            backup_wait: Duration::from_millis(100),
+            old_pool: None,
+            power_cut: None,
+        };
+
+        let hanging = BUSY.lock().await;
+        stage(&data_dir, &zip).await.unwrap();
+        confirm(&data_dir).unwrap();
+        let applied = timeout(Duration::from_secs(20), run.apply()).await;
+        assert_eq!(applied.expect("not without end").unwrap(), None);
+        let told = fs::read_to_string(data_dir.root.join("pemulihan.txt")).unwrap();
+        assert!(told.contains("Data lama tetap dipakai"), "{told}");
+        assert!(told.contains("backup lain masih berjalan"), "{told}");
+        assert!(!data_dir.restore.exists(), "it does not come back");
+        assert_eq!(classes(&data_dir).await, 1);
+
+        // Later it works.
+        drop(hanging);
+        stage(&data_dir, &zip).await.unwrap();
+        confirm(&data_dir).unwrap();
+        assert!(run.apply().await.unwrap().is_some());
+        assert_eq!(classes(&data_dir).await, 0);
+    }
+
+    /// On Windows a virus scanner may hold a file for a moment.
+    #[test]
+    fn a_file_that_cannot_be_moved_yet_is_tried_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (from, to) = (tmp.path().join("data.db-wal"), tmp.path().join("lama"));
+        fs::write(&from, "log").unwrap();
+        // Stands in the way of the new name.
+        fs::create_dir(&to).unwrap();
+        fs::write(to.join("x"), "x").unwrap();
+        let blocked = to.clone();
+        let move_it = |wait| if_there(Instant::now() + wait, || fs::rename(&from, &to));
+        let freed = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            fs::remove_dir_all(blocked).unwrap();
+        });
+        move_it(Duration::from_secs(20)).unwrap();
+        freed.join().unwrap();
+        assert_eq!(fs::read_to_string(&to).unwrap(), "log");
+
+        // What is not there needs no moving, and what never works ends.
+        let started = Instant::now();
+        move_it(Duration::from_secs(20)).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(10));
+        fs::write(&from, "log").unwrap();
+        fs::remove_file(&to).unwrap();
+        fs::create_dir(&to).unwrap();
+        assert!(move_it(Duration::from_millis(300)).is_err());
+    }
 }
