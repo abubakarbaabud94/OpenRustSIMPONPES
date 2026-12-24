@@ -56,10 +56,11 @@ jobs:
           path: target/screenshots
           if-no-files-found: ignore
           retention-days: 7
+      - run: cargo build --locked --release
+      - name: Size of the program
+        run: .github/check-size.sh target/release/openrustsimponpes
       - name: Service test
-        run: |
-          cargo build --locked --release
-          tests/service/linux.sh target/release/openrustsimponpes
+        run: tests/service/linux.sh target/release/openrustsimponpes
 
   windows:
     name: Windows x86_64
@@ -74,6 +75,8 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: cargo build --locked --release
+      - name: Size of the program
+        run: .github/check-size.sh target/release/openrustsimponpes.exe
       - name: Service test
         shell: pwsh
         run: tests/service/windows.ps1 target/release/openrustsimponpes.exe
@@ -89,3 +92,6 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
       - run: cargo test --locked
+      - run: cargo build --locked --release
+      - name: Size of the program
+        run: .github/check-size.sh target/release/openrustsimponpes

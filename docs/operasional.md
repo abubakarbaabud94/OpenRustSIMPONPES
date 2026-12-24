@@ -20,6 +20,8 @@ Daftar isi:
 Ubuntu 24.04. Program untuk ARM64 diuji otomatis di Ubuntu, tetapi **belum dicoba di Raspberry Pi
 sungguhan**. Langkah tunnel di bagian 9 disusun dari dokumentasi Cloudflare dan **belum dicoba
 seluruhnya**.
+Memulihkan setelah database rusak dan kembali ke versi lama dicoba di Linux tanpa layanan. **Langkah
+yang sama di Windows belum dicoba**, begitu juga pindah ke PC sungguhan yang lain.
 
 ## 1. Sebelum mulai
 
@@ -56,6 +58,11 @@ program atau membaca folder data bisa membuka data pondok.
 
 Jangan menjalankan program dari folder Downloads: layanan tidak mau dipasang dari sana. Jangan
 juga menaruhnya langsung di `C:\` atau di drive jaringan.
+
+Saat layanan dipasang, program menampilkan **saran** agar hanya administrator yang bisa mengubah isi
+folder program. Folder baru di `C:\` biasanya masih bisa diubah akun Windows lain di PC itu. Kalau PC
+hanya dipakai orang yang dipercaya, saran itu cukup dibaca. Kalau dipakai bersama, jangan beri orang
+lain akun di PC server, atau pakai PC khusus.
 
 ### Peringatan SmartScreen
 
@@ -117,6 +124,19 @@ Tutup program ini sebelum memasang layanan.
 
 Lakukan dari PC server. Kalau dibuka dari HP, halaman meminta **Kode pengaturan awal**, dan kode
 itu tidak bisa dilihat kalau program berjalan sebagai layanan Windows.
+
+**Raspberry Pi atau PC Linux tanpa layar** bisa diatur dari HP atau laptop di jaringan yang sama:
+
+1. Masuk ke PC server lewat SSH, lalu jalankan:
+
+   ```sh
+   sudo journalctl -u openrustsimponpes --no-pager | grep "Kode pengaturan awal"
+   ```
+
+2. Ambil kode di baris **paling bawah**. Kode berganti setiap program dimulai, dan setelah terlalu
+   banyak kode yang salah.
+3. Buka alamat "Dari HP/LAN" di HP atau laptop, lalu isi **Kode pengaturan awal** bersama data
+   lainnya.
 
 Alamat PC server bisa berubah setelah router dimatikan. Supaya tetap, atur agar router selalu
 memberi alamat yang sama ke PC itu (biasanya bernama DHCP reservation).
@@ -268,6 +288,9 @@ Kalau disk PC server rusak, backup di dalamnya ikut hilang. Karena itu pakai fol
 di flashdisk:
 
 1. Buat folder baru di flashdisk, misalnya `D:\Backup Pondok` atau `/media/nama/USB/backup`.
+   Di Linux, flashdisk di `/media/nama` biasanya baru terpasang setelah pengguna itu login ke
+   desktop. Untuk server yang menyala tanpa ada yang login, minta orang yang paham Linux memasangnya
+   lewat `/etc/fstab` dengan pilihan `nofail`, misalnya di `/mnt/backup`.
 2. **Hanya kalau program berjalan sebagai layanan Windows**, beri layanan hak menulis ke folder
    itu. Jalankan di Command Prompt sebagai administrator:
 
@@ -277,6 +300,9 @@ di flashdisk:
 
    Kode `S-1-5-19` adalah akun LocalService yang dipakai layanan. Langkah ini tidak perlu kalau
    folder kedua sudah tersimpan **sebelum** layanan dipasang.
+
+   Flashdisk berformat FAT32 atau exFAT tidak mengenal hak akses, jadi perintah ini bisa gagal di
+   sana. Tidak apa-apa. Langkah 4 yang menentukan.
 3. Di halaman **Backup**, isi **Folder kedua** dengan jalur lengkapnya, lalu tekan
    **Simpan folder**.
 4. Tekan **Buat backup sekarang**, lalu lihat apakah filenya muncul di flashdisk.
@@ -295,9 +321,11 @@ Yang perlu diketahui:
 | Peringatan | Yang dilakukan |
 |---|---|
 | Backup belum berhasil sejak … | Buka **Backup**, baca sebabnya, lalu tekan **Buat backup sekarang**. |
+| Backup terakhir gagal: … | Baca sebabnya di belakang tulisan itu, misalnya disk penuh. Betulkan, lalu tekan **Buat backup sekarang**. |
 | Folder backup kedua tidak bisa ditulis. | Pasang flashdisknya. Kalau baru diganti, simpan ulang foldernya. Di layanan Windows, periksa langkah `icacls`. |
 | Jam PC sepertinya salah. … | Betulkan tanggal dan jam PC. Pada PC lama, baterai jam di papan induk sering sudah habis. |
 | Ada foto yang tidak ikut dibackup | Databasenya tetap dibackup. Baca foto mana yang bermasalah di keterangannya. |
+| Status backup tidak bisa dibaca. … | Buka **Backup** untuk melihat rinciannya. Kalau halaman itu juga bermasalah, database mungkin rusak: salin seluruh folder data ke tempat lain dulu, lalu lihat [bagian 6](#program-tidak-mau-berjalan-karena-database-rusak). |
 
 ## 6. Memulihkan data
 
@@ -327,27 +355,99 @@ Data yang tadi diganti tidak langsung hilang. Program membuat backup **Sebelum p
 dan file itu bisa dipulihkan dengan cara yang sama. Kalau database lama rusak sehingga tidak bisa
 dibackup, salinan mentahnya disimpan di `backups/rusak-…` dan tidak pernah dihapus program.
 
+### Program tidak mau berjalan karena database rusak
+
+Database bisa rusak, misalnya karena disk bermasalah atau listrik padam. Tandanya, layanan tidak
+menyala dan di catatan galatnya ([bagian 4](#4-mengatur-layanan)) tertulis **gagal membaca versi
+database**, diikuti "file is not a database" atau "database disk image is malformed".
+
+Program tidak bisa dipakai untuk memulihkan selama database rusak itu masih di tempatnya. Karena itu
+folder data lama disimpan dulu, lalu backup dipulihkan ke folder data baru. Yang dicatat setelah
+backup itu hilang.
+
+1. Copot layanan, ganti nama folder data, lalu salin pengaturan port ke folder yang baru.
+   **Jangan menghapus `data-lama`.**
+
+   Windows, di Command Prompt sebagai administrator:
+
+   ```bat
+   cd /d C:\OpenRustSIMPONPES
+   openrustsimponpes.exe uninstall-service
+   ren data data-lama
+   mkdir data
+   copy data-lama\config.toml data
+   ```
+
+   Linux:
+
+   ```sh
+   cd ~/openrustsimponpes
+   sudo ./openrustsimponpes uninstall-service
+   mv data data-lama
+   mkdir data
+   cp data-lama/config.toml data/
+   ```
+
+   Kalau `data-lama` sudah ada dari dulu, pakai nama lain, misalnya `data-lama-2`.
+2. Jalankan program tanpa layanan, dan biarkan jendelanya terbuka: `openrustsimponpes.exe` di
+   Windows, `./openrustsimponpes` di Linux. Browser membuka pengaturan awal. Kalau tidak, buka
+   alamat "Di PC ini" yang tampil di jendela itu.
+3. Isi pengaturan awal dengan **akun sementara**, lalu login.
+4. Buka **Backup**. Di **File backup (.zip)**, pilih file terbaru dari `data-lama/backups`, atau dari
+   folder kedua kalau yang di sana lebih baru. Tanggalnya ada di nama file. Lanjutkan seperti
+   langkah 3 sampai 5 di awal bagian ini.
+
+   Jangan memakai file di **Daftar file**: isinya hanya data sementara tadi. Kalau file terbaru
+   ditolak, coba yang satu hari lebih lama.
+5. Login dengan **akun lama** dan periksa datanya, terutama pembayaran terakhir.
+6. Backup otomatis tidak berisi foto, jadi salin foto dari folder lama. Buka terminal atau Command
+   Prompt **kedua** di folder program.
+
+   Windows: `xcopy data-lama\uploads data\uploads /E /I /Y`
+
+   Linux: `cp -r data-lama/uploads/. data/uploads/`
+
+   Kalau folder itu ikut rusak, salin dari folder `uploads` di dalam folder `backups` atau di folder
+   kedua.
+7. Tutup program dengan Ctrl+C, lalu pasang layanan lagi dengan `install-service`.
+8. Simpan `data-lama` sampai semuanya pasti benar. Folder itu juga berisi data santri dan token.
+
+Kalau disk PC yang bermasalah, ganti disknya atau pindah PC. Database yang baru bisa rusak lagi di
+disk yang sama.
+
 ## 7. Pindah ke PC baru
 
-1. Di **PC lama**, tekan **Unduh backup lengkap** dan simpan filenya di flashdisk.
-2. **Copot layanan di PC lama** (`uninstall-service`), atau tutup programnya, dan jangan dipakai
-   lagi. Kalau dua PC berjalan bersamaan, data terpecah dan pesan WhatsApp bisa terkirim dua kali.
-3. Kalau PC lama memakai tunnel, matikan juga tunnelnya di PC lama.
-4. Di **PC baru**, pasang program seperti bagian 2 atau 3.
-5. Selesaikan pengaturan awal dengan **akun sementara**. Data ini akan diganti.
-6. Buka **Backup**, pulihkan file dari langkah 1 seperti bagian 6.
-7. Login dengan **akun lama**. Akun sementara sudah tidak ada.
-8. Isi dan simpan lagi **Folder kedua**. Kalau folder yang dulu ditolak dengan "Folder ini sudah
-   dipakai pemasangan lain", buat subfolder baru di flashdisk dan pakai itu.
-9. Beri tahu pengguna alamat yang baru. Kalau memakai tunnel, pasang tunnel di PC baru (bagian 9).
-10. Kalau memakai WhatsApp otomatis, periksa pengaturannya lalu pilih lagi **API resmi**.
+Yang dicatat di PC lama **setelah backup diunduh tidak ikut pindah**, dan tidak ada peringatannya.
+Karena itu kerjakan langkah 1 sampai 5 tanpa jeda, saat tidak ada yang bekerja.
+
+1. Minta semua pengguna **berhenti memakai program**.
+2. Kalau memakai tunnel, matikan di PC lama dan ambil filenya: langkah 1 dan 2 di
+   [Memindah tunnel ke PC baru](#memindah-tunnel-ke-pc-baru).
+3. Catat **pembayaran terakhir** yang tampil di PC lama: nama santri, jumlah, dan waktunya.
+4. Tekan **Unduh backup lengkap** dan simpan filenya di flashdisk.
+5. **Langsung copot layanan di PC lama** (`uninstall-service`), atau tutup programnya, dan jangan
+   dijalankan lagi. Kalau dua PC berjalan bersamaan, data terpecah dan pesan WhatsApp bisa terkirim
+   dua kali.
+6. Di **PC baru**, pasang program seperti bagian 2 atau 3.
+7. Selesaikan pengaturan awal dengan **akun sementara**. Data ini akan diganti.
+8. Buka **Backup**, lalu pulihkan file dari langkah 4 seperti bagian 6.
+9. Login dengan **akun lama**. Akun sementara sudah tidak ada.
+10. **Periksa apakah pembayaran terakhir dari langkah 3 ada.** Kalau tidak ada, backupnya diambil
+    terlalu cepat. Jangan dipakai dulu: jalankan lagi program di PC lama, lalu ulangi dari langkah 3.
+11. Isi dan simpan lagi **Folder kedua**. Di layanan Windows, beri dulu hak menulis dengan `icacls`
+    ([Folder kedua](#folder-kedua), langkah 2). Kalau folder yang dulu ditolak dengan "Folder ini
+    sudah dipakai pemasangan lain", buat subfolder baru di flashdisk dan pakai itu.
+12. Beri tahu pengguna alamat yang baru, dan persilakan mereka bekerja lagi.
+13. Kalau memakai tunnel, lanjutkan [Memindah tunnel ke PC baru](#memindah-tunnel-ke-pc-baru) dari
+    langkah 3.
+14. Kalau memakai WhatsApp otomatis, periksa pengaturannya lalu pilih lagi **API resmi**.
 
 Port tidak ikut pindah bersama backup. Kalau dulu bukan 8080, ubah juga di PC baru (bagian 4).
 
 ### Kalau PC lama sudah rusak
 
-Pakai file `.zip` terbaru dari **folder kedua** (flashdisk) di langkah 6. File itu tidak berisi
-foto, jadi setelah langkah 7:
+Pakai file `.zip` terbaru dari **folder kedua** (flashdisk) di langkah 8. Yang dicatat setelah
+tanggal file itu hilang. File itu tidak berisi foto, jadi setelah langkah 9:
 
 1. Buka folder `uploads` di folder kedua.
 2. Salin semua isinya ke folder `data/uploads` di PC baru.
@@ -373,7 +473,8 @@ openrustsimponpes.exe --version
 net start openrustsimponpes
 ```
 
-**Linux.** Ganti nama file unduhannya:
+**Linux.** Ganti nama file unduhannya. Di sistem berbahasa Indonesia, foldernya bisa bernama
+`~/Unduhan`, bukan `~/Downloads`:
 
 ```sh
 cd ~/openrustsimponpes
@@ -389,24 +490,42 @@ bisa lebih lama. Jangan mematikan PC. Buka halaman program dan pastikan datanya 
 
 ### Kembali ke versi lama
 
-Coba cara pendek dulu: hentikan layanan, kembalikan `openrustsimponpes-lama` ke nama semula, lalu
-mulai layanan.
+Coba cara pendek dulu, yaitu menukar programnya saja.
 
-Kalau program tidak mau berjalan dan galatnya berbunyi "Database ini dibuat oleh versi program yang
-lebih baru", database sudah diubah oleh versi baru. Data harus dikembalikan dari backup sebelum
-pembaruan, dan **yang dicatat setelah pembaruan hilang**:
+Windows, di Command Prompt sebagai administrator:
 
-1. Copot layanan dengan `uninstall-service`.
-2. Ganti nama folder `data` menjadi `data-lama`. **Jangan dihapus.**
-3. Pastikan `openrustsimponpes` di folder program adalah versi lama, lalu jalankan tanpa layanan.
-4. Selesaikan pengaturan awal dengan akun sementara.
-5. Pulihkan backup lengkap yang diunduh sebelum memperbarui (bagian 6). Kalau tidak punya, pakai
-   file terbaru berakhiran `-migrasi.zip` di `data-lama/backups`, lalu salin isi
-   `data-lama/uploads` ke `data/uploads`.
-6. Login dengan akun lama dan periksa datanya.
-7. Tutup program dengan Ctrl+C, lalu jalankan `install-service`.
+```bat
+cd /d C:\OpenRustSIMPONPES
+net stop openrustsimponpes
+move /Y openrustsimponpes.exe openrustsimponpes-baru.exe
+move /Y openrustsimponpes-lama.exe openrustsimponpes.exe
+net start openrustsimponpes
+```
 
-Kalau port dulu bukan 8080, ubah `config.toml` di folder `data` yang baru sebelum langkah 7.
+Linux:
+
+```sh
+cd ~/openrustsimponpes
+sudo systemctl stop openrustsimponpes
+mv openrustsimponpes openrustsimponpes-baru
+mv openrustsimponpes-lama openrustsimponpes
+sudo systemctl start openrustsimponpes
+```
+
+Kalau halaman program terbuka dan datanya benar, selesai.
+
+Kalau program tidak mau berjalan dan galatnya ([bagian 4](#4-mengatur-layanan)) berbunyi "Database ini
+dibuat oleh versi program yang lebih baru", database sudah diubah oleh versi baru. Data harus
+dikembalikan dari backup, dan **yang dicatat setelah pembaruan hilang**. Biarkan program lama di
+tempatnya, lalu ikuti langkah
+[Program tidak mau berjalan karena database rusak](#program-tidak-mau-berjalan-karena-database-rusak),
+dengan satu perbedaan di langkah 4:
+
+- **Pilih file terbaru yang berakhiran `-migrasi.zip`** di `data-lama/backups`. File itu dibuat tepat
+  sebelum database diubah, jadi isinya keadaan terakhir sebelum pembaruan. Fotonya disalin di
+  langkah 6.
+- Kalau file itu tidak ada atau ditolak, pakai backup lengkap yang diunduh sebelum memperbarui. File
+  itu **tidak berisi** apa pun yang dicatat antara waktu mengunduh dan waktu memperbarui.
 
 ## 9. Akses dari luar (tunnel)
 
@@ -568,6 +687,50 @@ mulai ulang layanannya:
 
 Setiap kali selesai mengubah, tekan **Periksa tunnel**.
 
+### Memindah tunnel ke PC baru
+
+Tunnel yang sama dipakai lagi, jadi alamat dan pengaturan di Meta tidak berubah. **Jangan** membuat
+tunnel lagi dengan nama yang sama: Cloudflare menolaknya. Langkah ini disusun dari dokumentasi dan
+kode sumber `cloudflared`, dan **belum kami coba**.
+
+1. Di **PC lama**, matikan tunnel untuk seterusnya. Windows, di Command Prompt sebagai administrator:
+
+   ```bat
+   cd /d C:\Cloudflared\bin
+   cloudflared.exe service uninstall
+   ```
+
+   Linux: `sudo cloudflared service uninstall`
+
+   Kalau tunnel yang sama hidup di dua PC, Cloudflare bisa mengirim pesan ke PC yang salah.
+2. Salin dua file ke flashdisk:
+   - `config.yml` yang dipakai layanan. Tempatnya ada di tabel
+     [Mengubah pengaturan tunnel](#mengubah-pengaturan-tunnel);
+   - file `.json`. Tempatnya tertulis di baris `credentials-file` di dalam `config.yml` itu.
+3. Di **PC baru**, [pasang cloudflared](#memasang-cloudflared). Lewati `tunnel login`,
+   `tunnel create`, dan `tunnel route dns`.
+4. Buat folder `.cloudflared`, lalu salin kedua file ke sana. Windows:
+   `mkdir "%USERPROFILE%\.cloudflared"`. Linux: `mkdir -p ~/.cloudflared`.
+5. Buka `config.yml` yang baru disalin. Ubah `credentials-file` menjadi lokasi lengkap file `.json` di
+   PC baru, misalnya `C:\Users\NAMA\.cloudflared\ID-TUNNEL.json` atau
+   `/home/NAMA/.cloudflared/ID-TUNNEL.json`. Periksa juga nomor portnya.
+6. Jalankan `cloudflared tunnel run pondok`, lalu tekan **Periksa tunnel** di halaman
+   **Akses dari luar**.
+7. Kalau berhasil, tutup dengan Ctrl+C dan pasang sebagai layanan di
+   [Windows](#tunnel-sebagai-layanan-di-windows) atau [Linux](#tunnel-sebagai-layanan-di-linux).
+8. Hapus kedua file itu dari flashdisk. Siapa pun yang memegang file `.json` bisa menjalankan tunnel
+   pondok.
+
+**Kalau PC lama sudah rusak** dan file `.json`-nya hilang, buat tunnel baru dengan **nama lain**. Ikuti
+[Membuat tunnel](#membuat-tunnel), tetapi ganti `pondok` dengan `pondok2`, dan di langkah 3 pakai
+perintah ini supaya alamat lama diarahkan ke tunnel baru:
+
+```sh
+cloudflared tunnel route dns --overwrite-dns pondok2 sim.pondok.id
+```
+
+### Membuka seluruh program
+
 Untuk membuka **seluruh program** dari luar pondok, baca dulu
 [syaratnya di panduan WhatsApp](whatsapp.md#pilihan-terpisah-membuka-seluruh-program-dari-luar-pondok).
 
@@ -593,7 +756,15 @@ Tunggu beberapa menit. Kalau tetap tidak bisa, lihat galatnya ([bagian 4](#4-men
 |---|---|
 | Folder data sedang dipakai program lain. | Program juga dijalankan dengan tangan. Tutup jendelanya. Layanan mencoba lagi sendiri. |
 | port 8080 tidak bisa dipakai | Program lain memakai port itu. Tutup program itu, atau ganti port ([bagian 4](#mengganti-port-atau-memindah-folder-program)). |
+| gagal membaca versi database … | Database rusak. Ikuti [langkah di bagian 6](#program-tidak-mau-berjalan-karena-database-rusak). |
 | Database ini dibuat oleh versi program yang lebih baru. … | Program yang terpasang lebih lama dari datanya. Pasang versi terbaru, atau ikuti [Kembali ke versi lama](#kembali-ke-versi-lama). |
+
+### Muncul Pengaturan awal, padahal dulu sudah diisi
+
+**Jangan diisi dulu.** Program menemukan database kosong. Mungkin folder data tertinggal saat program
+dipindah, program dijalankan dari folder lain, atau file databasenya hilang. Lihat apakah folder
+`data` di samping program memang yang lama. Kalau `data.db` di dalamnya hilang atau berukuran 0,
+ikuti [langkah di bagian 6](#program-tidak-mau-berjalan-karena-database-rusak).
 
 ### Layanan tidak bisa dipasang
 

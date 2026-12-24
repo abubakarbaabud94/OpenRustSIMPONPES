@@ -12,6 +12,10 @@ on:
 permissions:
   contents: read
 
+# Two runs for one tag would both find no release yet.
+concurrency:
+  group: release-${{ github.ref }}
+
 defaults:
   run:
     shell: bash
@@ -74,12 +78,7 @@ jobs:
               exit 1
             fi
           fi
-          size="$(wc -c < "$program" | tr -d ' ')"
-          echo "Ukuran program: $size byte"
-          if [ "$size" -gt 25000000 ]; then
-            echo "Program lebih besar dari 25 MB." >&2
-            exit 1
-          fi
+          .github/check-size.sh "$program"
           [ "$("$program" --version | tr -d '\r')" = "openrustsimponpes ${TAG#v}" ]
           folder="openrustsimponpes-$TAG-$SYSTEM"
           mkdir -p "paket/$folder"
@@ -126,6 +125,12 @@ jobs:
           for file in x86_64-windows.zip x86_64-linux.tar.gz aarch64-linux.tar.gz; do
             [ -s "openrustsimponpes-$TAG-$file" ]
           done
+          # Drafts are in this list too. A second one would be easy to confuse.
+          tags="$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[].tag_name')"
+          if grep --quiet --line-regexp --fixed-strings -- "$TAG" <<< "$tags"; then
+            echo "Rilis atau draf untuk $TAG sudah ada. Hapus dulu drafnya di halaman Releases, lalu jalankan ulang." >&2
+            exit 1
+          fi
           sha256sum -- * > ../SHA256SUMS
           mv ../SHA256SUMS .
           gh release create "$TAG" --draft --verify-tag --title "OpenRustSIMPONPES $TAG" \
