@@ -115,7 +115,6 @@ pub async fn run_observed(
     // Kept open across restarts; each cycle serves a copy of it.
     let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))
         .with_context(|| format!("port {port} tidak bisa dipakai"))?;
-    listener.set_nonblocking(true)?;
 
     let mut first = true;
     let mut old_pool: Option<SqlitePool> = None;
@@ -168,7 +167,11 @@ async fn cycle(
     } else {
         SetupCode::generate()
     };
-    let listener = tokio::net::TcpListener::from_std(listener.try_clone()?)?;
+    // Set on every copy: on Windows it need not have this from the original, and
+    // tokio, which cannot tell there, would then block its whole thread.
+    let listener = listener.try_clone()?;
+    listener.set_nonblocking(true)?;
+    let listener = tokio::net::TcpListener::from_std(listener)?;
 
     let local_url = format!("http://127.0.0.1:{port}/");
     if first {
