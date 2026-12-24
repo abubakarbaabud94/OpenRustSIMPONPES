@@ -874,6 +874,24 @@ async fn a_replaced_number_gets_no_more_replies() {
 }
 
 #[tokio::test]
+async fn a_reply_that_failed_before_the_number_changed_stays_failed() {
+    let f = fixture().await;
+    say(&f.app, "s", ANI, "halo").await;
+    let pool = &f.app.state.pool;
+    sqlx::query("UPDATE wa_outbox SET status = 'gagal', last_error = 'Lain' WHERE to_number = ?")
+        .bind(ANI)
+        .execute(pool)
+        .await
+        .unwrap();
+    let id = register(&f, STRANGER, "001").await;
+    location(&approve_chosen(&f, id, f.ani, ANI).await);
+    assert_eq!(outbox::retry_all(pool, f.admin, false).await.unwrap(), 0);
+    let replaced = "SELECT COUNT(*) FROM wa_outbox WHERE to_number = '6281234567890' \
+                    AND status = 'gagal' AND last_error = 'Nomor wali sudah diganti'";
+    assert_eq!(count(&f, replaced).await, 1);
+}
+
+#[tokio::test]
 async fn a_stopped_wali_registers_again() {
     let f = fixture().await;
     set_status(&f, "terdaftar", Some("lama")).await;

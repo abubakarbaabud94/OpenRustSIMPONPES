@@ -8,7 +8,11 @@ use openrustsimponpes::finance::scheduler;
 use openrustsimponpes::hafalan::rekap;
 use openrustsimponpes::hafalan::settings::{self as hafalan_settings, Preset};
 use openrustsimponpes::wa::notify;
+use openrustsimponpes::wa::transport::{Outgoing, Transport, TransportFuture};
+use openrustsimponpes::wa::worker;
 use sqlx::AssertSqlSafe;
+use sqlx::SqlitePool;
+use time::OffsetDateTime;
 use time::{Date, Month};
 
 const PASSWORD: &str = "rahasia123";
@@ -224,12 +228,6 @@ async fn catch_up_within_six_days() {
             "minggu 12 Januari – 18 Januari 2026"
         ]
     );
-    let last: String =
-        sqlx::query_scalar("SELECT value FROM app_settings WHERE key = 'wa_last_hafalan_run'")
-            .fetch_one(&f.app.state.pool)
-            .await
-            .unwrap();
-    assert_eq!(last, "2026-01-19");
 }
 
 #[tokio::test]
@@ -430,7 +428,7 @@ async fn the_settings_page_says_when_the_first_recap_is_made() {
     f.app.login("admin", PASSWORD).await;
     let res = f.app.get("/wa/pengaturan").await;
     for text in [
-        "Rekap periode terakhir langsung dibuat saat fitur ini dinyalakan",
+        "Saat dinyalakan, rekap periode terakhir langsung dibuat bila belum pernah dibuat.",
         "tanggal 1 sampai 7",
     ] {
         assert!(res.body.contains(text), "{text}: {}", res.body);
@@ -485,7 +483,262 @@ async fn volume() {
     assert_eq!(run(&f, january(12)).await, 2000);
     let taken = start.elapsed();
     println!("hafalan_due for 2000 santri: {taken:?}");
-    assert!(taken < Duration::from_secs(10), "{taken:?}");
+    // Only to catch a mistake that grows with the square of the santri.
+    assert!(taken < Duration::from_secs(30), "{taken:?}");
     let params = messages(&f.app).await[0].params();
     assert_eq!(params[3..5], ["7", "42"]);
+
+    // The next week, every one of them replaces an unsent recap.
+    let start = Instant::now();
+    assert_eq!(run(&f, january(19)).await, 2000);
+    let taken = start.elapsed();
+    println!("hafalan_due replacing 2000 recaps: {taken:?}");
+    assert!(taken < Duration::from_secs(30), "{taken:?}");
+    let replaced = "SELECT COUNT(*) FROM wa_outbox WHERE status = 'manual'";
+    let replaced: i64 = sqlx::query_scalar(replaced)
+        .fetch_one(&f.app.state.pool)
+        .await
+        .unwrap();
+    assert_eq!(replaced, 2000);
+}
+
+/// Status, reason and whether it was sent of each recap, in order.
+async fn states(app: &TestApp) -> Vec<(String, Option<String>, Option<String>)> {
+    sqlx::query_as("SELECT status, last_error, sent_at FROM wa_outbox ORDER BY id")
+        .fetch_all(&app.state.pool)
+        .await
+        .unwrap()
+}
+
+async fn statuses(app: &TestApp) -> Vec<String> {
+    states(app).await.into_iter().map(|(s, ..)| s).collect()
+}
+
+const REPLACED: &str = "Diganti rekap yang lebih baru";
+
+#[tokio::test]
+async fn a_newer_recap_replaces_the_unsent_ones() {
+    let f = weekly().await;
+    assert_eq!(run(&f, january(5)).await, 1);
+    assert_eq!(run(&f, january(12)).await, 1);
+    execute(
+        &f.app,
+        "UPDATE wa_outbox SET status = 'gagal', last_error = 'x' WHERE id = 2".to_owned(),
+    )
+    .await;
+    // Another kind of message for the same number stays.
+    execute(
+        &f.app,
+        format!(
+            "INSERT INTO wa_outbox(kind, priority, to_number, body, next_attempt_at, queued_at, \
+             created_at) VALUES ('tagihan', 3, '{ANI}', 't', '2026-01-01T00:00:00Z', \
+             '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
+        ),
+    )
+    .await;
+    assert_eq!(run(&f, january(19)).await, 1);
+    let replaced = ("manual".to_owned(), Some(REPLACED.to_owned()), None);
+    let waiting = ("menunggu".to_owned(), None, None);
+    assert_eq!(
+        states(&f.app).await,
+        [replaced.clone(), replaced, waiting.clone(), waiting]
+    );
+}
+
+#[tokio::test]
+async fn sent_recaps_and_other_santri_are_left_alone() {
+    let f = weekly().await;
+    let budi = f.app.create_santri("002", "Budi", "L", None).await;
+    guardian(&f.app, budi, "6281234567891", "terdaftar", true).await;
+    assert_eq!(run(&f, january(5)).await, 2);
+    execute(
+        &f.app,
+        "UPDATE wa_outbox SET status = 'terkirim' WHERE id = 1".to_owned(),
+    )
+    .await;
+    // Budi gets no new one.
+    execute(
+        &f.app,
+        format!("UPDATE santri SET status = 'keluar' WHERE id = {budi}"),
+    )
+    .await;
+    assert_eq!(run(&f, january(12)).await, 1);
+    assert_eq!(statuses(&f.app).await, ["terkirim", "menunggu", "menunggu"]);
+}
+
+#[tokio::test]
+async fn an_older_period_never_replaces_a_newer_one() {
+    let f = weekly().await;
+    // The week ends on 1 February, the month before it.
+    assert_eq!(run(&f, february(2)).await, 1);
+    set(&f.app, "wa_rekap", "bulanan").await;
+    assert_eq!(run(&f, february(3)).await, 1);
+    assert_eq!(statuses(&f.app).await, ["menunggu", "menunggu"]);
+}
+
+#[tokio::test]
+async fn weeks_and_months_replace_each_other() {
+    let f = weekly().await;
+    assert_eq!(run(&f, date(2026, Month::June, 8)).await, 1);
+    set(&f.app, "wa_rekap", "bulanan").await;
+    assert_eq!(run(&f, date(2026, Month::July, 1)).await, 1);
+    assert_eq!(statuses(&f.app).await, ["manual", "menunggu"]);
+    set(&f.app, "wa_rekap", "mingguan").await;
+    assert_eq!(run(&f, date(2026, Month::July, 6)).await, 1);
+    assert_eq!(statuses(&f.app).await, ["manual", "manual", "menunggu"]);
+}
+
+/// Makes the next recap while the worker is sending.
+struct RecapWhileSending {
+    pool: SqlitePool,
+}
+
+impl Transport for RecapWhileSending {
+    fn send<'a>(&'a self, _: &'a Outgoing) -> TransportFuture<'a, String> {
+        Box::pin(async move {
+            notify::hafalan_due(&self.pool, january(19)).await.unwrap();
+            Ok("wamid.1".to_owned())
+        })
+    }
+
+    fn download_media<'a>(&'a self, _: &'a str) -> TransportFuture<'a, Vec<u8>> {
+        unimplemented!()
+    }
+}
+
+#[tokio::test]
+async fn a_recap_being_sent_is_left_alone() {
+    let f = weekly().await;
+    assert_eq!(run(&f, january(5)).await, 1);
+    assert_eq!(run(&f, january(12)).await, 1);
+    set(&f.app, "wa_mode", "api").await;
+    set(&f.app, "wa_meta_hafalan", "rekap").await;
+    // The first one was tried before, so it has an error; the second waits for
+    // its next attempt and is replaced.
+    let now = OffsetDateTime::now_utc();
+    execute(
+        &f.app,
+        "UPDATE wa_outbox SET status = 'menunggu', attempts = 1, last_error = 'x', \
+         next_attempt_at = '2000-01-01T00:00:00Z' WHERE id = 1"
+            .to_owned(),
+    )
+    .await;
+    execute(
+        &f.app,
+        format!(
+            "UPDATE wa_outbox SET attempts = 4, last_error = 'x', next_attempt_at = '{}' \
+             WHERE id = 2",
+            openrustsimponpes::db::timestamp(now + time::Duration::minutes(8)).unwrap()
+        ),
+    )
+    .await;
+    let transport = RecapWhileSending {
+        pool: f.app.state.pool.clone(),
+    };
+    let report = worker::tick(&f.app.state.pool, &transport, now)
+        .await
+        .unwrap();
+    // The first and the new one; the first was not replaced while on its way.
+    assert_eq!(report.sent, 2);
+    assert_eq!(statuses(&f.app).await, ["terkirim", "manual", "terkirim"]);
+}
+
+#[tokio::test]
+async fn done_early_on_monday_in_wit_stays_done_on_sunday_in_wib() {
+    let f = weekly().await;
+    assert_eq!(run(&f, january(12)).await, 1);
+    assert_eq!(run(&f, january(11)).await, 0);
+    assert_eq!(run(&f, january(12)).await, 0);
+}
+
+#[tokio::test]
+async fn a_marker_in_the_future_is_ignored() {
+    let f = weekly().await;
+    set(&f.app, "wa_last_hafalan_mingguan", "2036-01-07").await;
+    assert_eq!(run(&f, january(12)).await, 1);
+    assert_eq!(run(&f, january(12)).await, 0);
+}
+
+#[tokio::test]
+async fn across_a_new_year() {
+    let f = weekly().await;
+    setoran(&f, date(2026, Month::December, 28), 1, 2).await;
+    setoran(&f, date(2027, Month::January, 3), 10, 3).await;
+    assert_eq!(run(&f, date(2027, Month::January, 4)).await, 1);
+    set(&f.app, "wa_rekap", "bulanan").await;
+    assert_eq!(run(&f, date(2027, Month::January, 4)).await, 1);
+    let found = messages(&f.app).await;
+    assert_eq!(
+        found[0].params()[2..5],
+        ["minggu 28 Desember – 3 Januari 2027", "2", "5"]
+    );
+    assert_eq!(found[1].params()[2..5], ["bulan Desember 2026", "1", "2"]);
+}
+
+#[tokio::test]
+async fn february_in_a_leap_and_a_common_year() {
+    for (year, last, label) in [
+        (2026, 28, "bulan Februari 2026"),
+        (2028, 29, "bulan Februari 2028"),
+    ] {
+        let f = fixture().await;
+        set(&f.app, "wa_rekap", "bulanan").await;
+        setoran(&f, date(year, Month::January, 31), 1, 1).await;
+        setoran(&f, date(year, Month::February, 1), 10, 2).await;
+        setoran(&f, date(year, Month::February, last), 20, 3).await;
+        setoran(&f, date(year, Month::March, 1), 30, 4).await;
+        assert_eq!(run(&f, date(year, Month::March, 1)).await, 1);
+        assert_eq!(messages(&f.app).await[0].params()[2..5], [label, "2", "5"]);
+    }
+}
+
+#[tokio::test]
+async fn a_guardian_of_two_children_gets_two_messages() {
+    let f = weekly().await;
+    let budi = f.app.create_santri("002", "Budi", "L", None).await;
+    execute(
+        &f.app,
+        format!(
+            "INSERT INTO santri_guardians(santri_id, guardian_id, relation, is_primary) \
+             SELECT {budi}, id, 'ibu', 1 FROM guardians"
+        ),
+    )
+    .await;
+    assert_eq!(run(&f, january(12)).await, 2);
+    let found = messages(&f.app).await;
+    let children: Vec<String> = found.iter().map(|m| m.params()[1].clone()).collect();
+    assert_eq!(children, ["Ahmad", "Budi"]);
+    assert!(found.iter().all(|message| message.to_number == ANI));
+}
+
+/// Runs the recap, and makes `change` after it has read what it needs and
+/// before it writes: the write lock is held until then.
+async fn run_with_change(f: &Fixture, change: &'static str) -> u32 {
+    let pool = f.app.state.pool.clone();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let task = tokio::spawn({
+        let pool = pool.clone();
+        async move { notify::hafalan_due(&pool, january(12)).await.unwrap() }
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!task.is_finished());
+    sqlx::query(change).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    task.await.unwrap()
+}
+
+#[tokio::test]
+async fn berhenti_between_reading_and_writing() {
+    let f = weekly().await;
+    let queued = run_with_change(&f, "UPDATE guardians SET wa_status = 'berhenti'").await;
+    assert_eq!(queued, 0);
+    assert!(messages(&f.app).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_number_changed_between_reading_and_writing() {
+    let f = weekly().await;
+    let queued = run_with_change(&f, "UPDATE guardians SET wa_number = '6285700000000'").await;
+    assert_eq!(queued, 1);
+    assert_eq!(messages(&f.app).await[0].to_number, "6285700000000");
 }

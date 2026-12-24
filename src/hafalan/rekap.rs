@@ -116,7 +116,8 @@ struct Recorded {
     counted: bool,
 }
 
-/// The date of each of the santri's valid setoran from `from` to `to`, with the ayat it adds to the hafalan: 0 if it does not count.
+/// The date of each of the santri's valid setoran from `from` to `to`, with
+/// the ayat it adds to the hafalan: 0 if it does not count.
 async fn recorded(
     conn: &mut SqliteConnection,
     santri_id: i64,

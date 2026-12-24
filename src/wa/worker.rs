@@ -28,7 +28,7 @@ const SENDS_PER_TICK: u32 = 50;
 /// This many failures in a row that are worth retrying mean the internet, or
 /// Meta, is down.
 const GIVE_UP_AFTER: u32 = 3;
-const CLAIM: Duration = Duration::minutes(10);
+pub(super) const CLAIM: Duration = Duration::minutes(10);
 /// Counted from the first attempt.
 const EXPIRES: Duration = Duration::hours(48);
 /// For a message never attempted, such as one the daily limit holds back.
@@ -263,7 +263,9 @@ async fn claim(
     if kind != MsgKind::Balasan.as_str() && held(&mut tx, &to, now, limit).await? {
         return Ok(Claim::Held);
     }
-    sqlx::query("UPDATE wa_outbox SET next_attempt_at = ? WHERE id = ?")
+    // Without an error and due later is how a claimed message is told apart
+    // from one that waits to be tried again, see `outbox::replace_recaps_in`.
+    sqlx::query("UPDATE wa_outbox SET next_attempt_at = ?, last_error = NULL WHERE id = ?")
         .bind(db::timestamp(now + CLAIM)?)
         .bind(id)
         .execute(&mut *tx)

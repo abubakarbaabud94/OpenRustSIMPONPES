@@ -3,16 +3,22 @@
 
 use serde_json::json;
 use sqlx::{AssertSqlSafe, SqliteConnection, SqlitePool};
-use time::OffsetDateTime;
+use time::{Date, OffsetDateTime};
 
 use super::settings::Mode;
 use super::template::Kind;
+use super::worker::CLAIM;
 use crate::santri::PAGE_SIZE;
 use crate::{audit, db};
 
 const ENTITY: &str = "wa_outbox";
 /// Why a message to a number the guardian no longer has is not sent.
 const NUMBER_REPLACED: &str = "Nomor wali sudah diganti";
+/// Why an unsent recap is taken off the queue.
+const RECAP_REPLACED: &str = "Diganti rekap yang lebih baru";
+/// What makes `g` the guardian to write to about the santri of the link `sg`.
+const PRIMARY_CONTACT: &str =
+    "sg.is_primary = 1 AND g.wa_status = 'terdaftar' AND g.wa_number <> ''";
 
 /// What a queued message is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,12 +147,12 @@ pub async fn enqueue_in(
     Ok((result.rows_affected() == 1).then(|| result.last_insert_rowid()))
 }
 
-/// Gives up on the replies still waiting for a number that a guardian no longer
-/// has.
+/// Gives up on the unsent replies, waiting or failed, to a number that a
+/// guardian no longer has, so that none can be tried again.
 pub async fn fail_replies_to_in(conn: &mut SqliteConnection, number: &str) -> anyhow::Result<()> {
     sqlx::query(
         "UPDATE wa_outbox SET status = 'gagal', last_error = ? \
-         WHERE to_number = ? AND kind = 'balasan' AND status = 'menunggu'",
+         WHERE to_number = ? AND kind = 'balasan' AND status IN ('menunggu','gagal')",
     )
     .bind(NUMBER_REPLACED)
     .bind(number)
@@ -177,15 +183,15 @@ pub async fn recipient_for_santri_in(
     conn: &mut SqliteConnection,
     santri_id: i64,
 ) -> anyhow::Result<Option<Recipient>> {
-    Ok(sqlx::query_as(
+    let sql = format!(
         "SELECT g.id AS guardian_id, g.full_name AS name, g.wa_number \
          FROM santri_guardians sg JOIN guardians g ON g.id = sg.guardian_id \
-         WHERE sg.santri_id = ? AND sg.is_primary = 1 AND g.wa_status = 'terdaftar' \
-         AND g.wa_number <> ''",
-    )
-    .bind(santri_id)
-    .fetch_optional(conn)
-    .await?)
+         WHERE sg.santri_id = ? AND {PRIMARY_CONTACT}"
+    );
+    Ok(sqlx::query_as(AssertSqlSafe(sql))
+        .bind(santri_id)
+        .fetch_optional(conn)
+        .await?)
 }
 
 /// Every active santri with a primary contact to write to, as
@@ -193,16 +199,52 @@ pub async fn recipient_for_santri_in(
 pub async fn active_recipients_in(
     conn: &mut SqliteConnection,
 ) -> anyhow::Result<Vec<SantriRecipient>> {
-    Ok(sqlx::query_as(
+    let sql = format!(
         "SELECT s.id AS santri_id, s.full_name AS santri_name, g.id AS guardian_id, \
          g.full_name AS name, g.wa_number FROM santri s \
-         JOIN santri_guardians sg ON sg.santri_id = s.id AND sg.is_primary = 1 \
+         JOIN santri_guardians sg ON sg.santri_id = s.id \
          JOIN guardians g ON g.id = sg.guardian_id \
-         WHERE s.status = 'aktif' AND g.wa_status = 'terdaftar' AND g.wa_number <> '' \
-         ORDER BY s.id",
+         WHERE s.status = 'aktif' AND {PRIMARY_CONTACT} ORDER BY s.id"
+    );
+    Ok(sqlx::query_as(AssertSqlSafe(sql)).fetch_all(conn).await?)
+}
+
+/// Takes off the queue the unsent recaps that the ones just queued replace:
+/// those of the same santri whose period ended no later than `period_end`. The
+/// new ones are those from `first_new` on. A recap the worker is sending right
+/// now is left alone.
+///
+/// The santri, the first day and the kind of period of a recap are read from
+/// its dedupe key, `hafalan:<santri>:<first day>[:bulanan]`.
+pub async fn replace_recaps_in(
+    conn: &mut SqliteConnection,
+    santri_ids: &[i64],
+    first_new: i64,
+    period_end: Date,
+) -> anyhow::Result<()> {
+    let now = OffsetDateTime::now_utc();
+    // The priority lets the index on status find the recaps.
+    sqlx::query(
+        "UPDATE wa_outbox SET status = 'manual', last_error = ?1 \
+         WHERE status IN ('menunggu','gagal') AND priority = ?2 AND kind = 'hafalan' \
+         AND id < ?3 \
+         AND CAST(substr(dedupe_key, 9) AS INTEGER) IN (SELECT value FROM json_each(?4)) \
+         AND date(substr(dedupe_key, 9 + instr(substr(dedupe_key, 9), ':'), 10), \
+             CASE WHEN dedupe_key LIKE '%:bulanan' THEN '+1 month' ELSE '+7 days' END, \
+             '-1 day') <= ?5 \
+         AND NOT (status = 'menunggu' AND last_error IS NULL \
+             AND next_attempt_at > ?6 AND next_attempt_at <= ?7)",
     )
-    .fetch_all(conn)
-    .await?)
+    .bind(RECAP_REPLACED)
+    .bind(MsgKind::Hafalan.priority())
+    .bind(first_new)
+    .bind(serde_json::to_string(santri_ids)?)
+    .bind(period_end.to_string())
+    .bind(db::timestamp(now)?)
+    .bind(db::timestamp(now + CLAIM)?)
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 /// One queued message with the guardian as they are now.

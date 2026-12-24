@@ -286,8 +286,6 @@ pub async fn bills_reminder(
 /// A recap is still made this many days after its day, if the program did not
 /// run then or the recap was switched on late.
 const CATCH_UP_DAYS: u8 = 6;
-/// The setting with the date of the latest recap run.
-const LAST_REKAP_RUN: &str = "wa_last_hafalan_run";
 
 /// The week or month that a recap is about, both ends included.
 struct Period {
@@ -344,7 +342,9 @@ fn period_due(frequency: RekapFrequency, today: Date) -> Option<Period> {
     }
 }
 
-/// The period to make now: due, and not done before.
+/// The period to make now: due, and not done before. It is done if its marker
+/// is its first day or a later one, as after a change of the time zone. A marker
+/// after `today` was left by a PC clock that was ahead, and is ignored.
 async fn period_to_do_in(
     conn: &mut SqliteConnection,
     today: Date,
@@ -353,8 +353,11 @@ async fn period_to_do_in(
     let Some(period) = period_due(frequency, today) else {
         return Ok(None);
     };
-    let done = settings::get_in(conn, period.done_key).await?;
-    Ok((done != Some(period.from.to_string())).then_some(period))
+    let (from, today) = (period.from.to_string(), today.to_string());
+    let done = settings::get_in(conn, period.done_key)
+        .await?
+        .is_some_and(|marker| marker >= from && marker <= today);
+    Ok((!done).then_some(period))
 }
 
 /// Queues the recap of hafalan if one is due on `today`, the pondok's local
@@ -384,7 +387,8 @@ pub async fn hafalan_due(pool: &SqlitePool, today: Date) -> anyhow::Result<u32> 
         return Ok(0);
     };
     let text = template::text_in(&mut tx, Kind::Hafalan).await?;
-    let mut queued = 0;
+    let mut queued = Vec::new();
+    let mut first_new = None;
     // Read again: a guardian may have stopped meanwhile.
     for one in outbox::active_recipients_in(&mut tx).await? {
         let Some(summary) = summaries.get(&one.santri_id) else {
@@ -412,10 +416,15 @@ pub async fn hafalan_due(pool: &SqlitePool, today: Date) -> anyhow::Result<u32> 
             None,
         )
         .await?;
-        queued += u32::from(id.is_some());
+        if let Some(id) = id {
+            queued.push(one.santri_id);
+            first_new.get_or_insert(id);
+        }
+    }
+    if let Some(first_new) = first_new {
+        outbox::replace_recaps_in(&mut tx, &queued, first_new, period.to).await?;
     }
     settings::set_in(&mut tx, period.done_key, &period.from.to_string()).await?;
-    settings::set_in(&mut tx, LAST_REKAP_RUN, &today.to_string()).await?;
     tx.commit().await?;
-    Ok(queued)
+    Ok(queued.len().try_into()?)
 }
