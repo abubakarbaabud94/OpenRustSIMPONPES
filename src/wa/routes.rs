@@ -6,11 +6,14 @@ use std::sync::{Arc, Mutex};
 
 use askama::Template;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::http::header;
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Form, Router};
+use hmac::{Hmac, KeyInit, Mac};
 use serde::Deserialize;
 use serde_json::json;
+use sha2::Sha256;
 use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
 use tokio::sync::watch;
@@ -128,11 +131,6 @@ struct MetaForms {
     subscribe: Option<String>,
 }
 
-/// A new ticket, which tells one click from the next.
-fn ticket() -> String {
-    format!("{:032x}", rand::random::<u128>())
-}
-
 /// The buttons for the saved settings: API mode with all it needs.
 async fn meta_forms(state: &AppState) -> Result<Option<MetaForms>, AppError> {
     if settings::mode(&state.pool).await? != Mode::Api {
@@ -141,8 +139,8 @@ async fn meta_forms(state: &AppState) -> Result<Option<MetaForms>, AppError> {
     Ok(settings::api_config(&state.pool)
         .await?
         .map(|config| MetaForms {
-            register: ticket(),
-            subscribe: (!config.waba_id.is_empty()).then(ticket),
+            register: state.meta_clicks.ticket(),
+            subscribe: (!config.waba_id.is_empty()).then(|| state.meta_clicks.ticket()),
         }))
 }
 
@@ -185,7 +183,8 @@ async fn page(
     }
     .render()
     .map_err(anyhow::Error::from)?;
-    Ok(Html(html).into_response())
+    // A page from the browser's memory would hold a used ticket.
+    Ok(([(header::CACHE_CONTROL, "no-store")], Html(html)).into_response())
 }
 
 #[derive(Default, Deserialize)]
@@ -230,48 +229,125 @@ enum MetaAction {
 }
 
 impl MetaAction {
-    /// The `hasil` of the address after success, and what the page then says.
-    const REGISTER: (&str, &str) = ("nomor", "Nomor sudah didaftarkan ke Meta.");
+    /// The `hasil` of the address after success, and what the page then says:
+    /// what Meta answered then, as a reload may come much later.
+    const REGISTER: (&str, &str) = (
+        "nomor",
+        "Saat tombol Daftarkan nomor ditekan, Meta menyatakan pendaftaran nomor berhasil.",
+    );
     const SUBSCRIBE: (&str, &str) = (
         "webhook",
-        "Aplikasi sudah disambungkan ke akun WhatsApp. Alamat webhook dan Verify token tetap \
-         diisi di situs Meta.",
+        "Saat tombol Sambungkan webhook ditekan, Meta menyatakan aplikasi tersambung ke akun \
+         WhatsApp. Alamat webhook dan Verify token tetap diisi di situs Meta.",
     );
 }
 
 /// `Err` holds what the page says.
 type Outcome = Result<(), String>;
 
-/// The latest clicks on the buttons that ask Meta, with their outcomes. A
-/// second request with the same ticket, from a double click or a reload, waits
-/// for the first one's outcome: Meta is not asked again.
+/// Why a ticket gets nothing sent and has no outcome.
+enum Unsent {
+    /// Not issued by this process, or older than one that was dropped.
+    Stale,
+    /// Used already, with another PIN.
+    OtherPin,
+}
+
+/// One click that asked Meta.
+struct Asked {
+    number: u64,
+    pin: [u8; 32],
+    outcome: watch::Receiver<Option<Outcome>>,
+}
+
 #[derive(Default)]
+struct Tickets {
+    /// How many were issued; also the number of the next one.
+    issued: u64,
+    /// Below this, a number that is not in `asked` may have been used.
+    floor: u64,
+    asked: VecDeque<Asked>,
+}
+
+/// The tickets of the two buttons that ask Meta, and the latest clicks with
+/// their outcomes. A second request with the same ticket and PIN, from a double
+/// click or a reload, waits for the first one's outcome: Meta is not asked
+/// again. No `Debug`: it holds the key of the PIN hashes.
 pub struct MetaClicks {
-    kept: Mutex<VecDeque<(String, watch::Receiver<Option<Outcome>>)>>,
+    /// Tells the tickets of this process from those of an earlier one.
+    prefix: String,
+    key: [u8; 32],
+    tickets: Mutex<Tickets>,
+}
+
+impl Default for MetaClicks {
+    fn default() -> Self {
+        Self {
+            prefix: format!("{:016x}", rand::random::<u64>()),
+            key: rand::random(),
+            tickets: Mutex::default(),
+        }
+    }
 }
 
 impl MetaClicks {
-    /// The outcome of the click with `ticket`; `ask` runs only for the first
-    /// request that has it, and runs to its end also when that one is given up.
+    fn tickets(&self) -> std::sync::MutexGuard<'_, Tickets> {
+        self.tickets.lock().expect("no panic while locked")
+    }
+
+    /// A new ticket, which tells one click from the next.
+    fn ticket(&self) -> String {
+        let mut tickets = self.tickets();
+        let number = tickets.issued;
+        tickets.issued += 1;
+        format!("{}{number:016x}", self.prefix)
+    }
+
+    /// The outcome of the click with `ticket` and `pin`; `ask` runs only for
+    /// the first request that has them, and runs to its end also when that one
+    /// is given up.
     fn once(
         &self,
         ticket: &str,
+        pin: &str,
         ask: impl Future<Output = Outcome> + Send + 'static,
-    ) -> watch::Receiver<Option<Outcome>> {
-        let mut kept = self.kept.lock().expect("no panic while locked");
-        if let Some((_, outcome)) = kept.iter().find(|(known, _)| known == ticket) {
-            return outcome.clone();
+    ) -> Result<watch::Receiver<Option<Outcome>>, Unsent> {
+        let number = ticket
+            .strip_prefix(&self.prefix)
+            .and_then(|number| u64::from_str_radix(number, 16).ok())
+            .ok_or(Unsent::Stale)?;
+        let mut mac =
+            Hmac::<Sha256>::new_from_slice(&self.key).expect("HMAC takes a key of any length");
+        mac.update(pin.as_bytes());
+        let pin: [u8; 32] = mac.finalize().into_bytes().into();
+
+        let mut tickets = self.tickets();
+        if let Some(asked) = tickets.asked.iter().find(|asked| asked.number == number) {
+            return if asked.pin == pin {
+                Ok(asked.outcome.clone())
+            } else {
+                Err(Unsent::OtherPin)
+            };
+        }
+        if number < tickets.floor || number >= tickets.issued {
+            return Err(Unsent::Stale);
         }
         let (sender, outcome) = watch::channel(None);
-        if kept.len() >= KEPT_CLICKS {
-            kept.pop_front();
+        if tickets.asked.len() >= KEPT_CLICKS
+            && let Some(dropped) = tickets.asked.pop_front()
+        {
+            tickets.floor = tickets.floor.max(dropped.number + 1);
         }
-        kept.push_back((ticket.to_owned(), outcome.clone()));
+        tickets.asked.push_back(Asked {
+            number,
+            pin,
+            outcome: outcome.clone(),
+        });
         tokio::spawn(async move {
             // Nobody may be left to hear it.
             let _ = sender.send(Some(ask.await));
         });
-        outcome
+        Ok(outcome)
     }
 }
 
@@ -280,14 +356,30 @@ fn meta_code(text: &str) -> Option<i64> {
     text.split_once("(#")?.1.split_once(')')?.0.parse().ok()
 }
 
+/// `text`, shortened to what the page shows of Meta's words.
+fn cut(text: &str) -> String {
+    let mut shown: String = text.chars().take(MAX_TITLE_CHARS).collect();
+    if shown.len() < text.len() {
+        shown.push('…');
+    }
+    shown
+}
+
 /// What the page says about a failure, and Meta's code if Meta refused; `None`
 /// if whether it was done is not known.
 fn explain(action: &MetaAction, error: &SendError) -> (String, Option<Option<i64>>) {
     let (SendError::Retry(text) | SendError::Fatal(text) | SendError::Account(text)) = error;
     let code = meta_code(text);
-    let mut title: String = text.chars().take(MAX_TITLE_CHARS).collect();
-    if title.len() < text.len() {
-        title.push('…');
+    // For too many guesses the second line says how long to wait.
+    let (message, details) = match text.split_once('\n') {
+        Some((message, details)) if matches!(code, Some(133008 | 133009)) => {
+            (message, Some(details))
+        }
+        _ => (text.as_str(), None),
+    };
+    let mut title = cut(message);
+    if let Some(details) = details {
+        title.push_str(&format!(". Keterangan: {}", cut(details)));
     }
     let register = matches!(action, MetaAction::Register(_));
     let known = match code {
@@ -316,14 +408,19 @@ fn explain(action: &MetaAction, error: &SendError) -> (String, Option<Option<i64
             "Token akses sudah kedaluwarsa atau tidak sah. Buat token baru di Meta, simpan di \
              halaman ini, lalu coba lagi.",
         ),
-        Some(10 | 200..=299) => Some(
+        Some(10 | 200..=299) if register => Some(
             "Token tidak punya izin untuk ini. Periksa izin whatsapp_business_management dan \
              whatsapp_business_messaging pada token.",
         ),
+        // Meta's pages name no permission for the subscription.
+        Some(10 | 200..=299) => Some("Token tidak punya izin untuk ini. Periksa izin pada token."),
         Some(100) if register => {
             Some("Meta menolak isian permintaan. Periksa Phone Number ID di pengaturan.")
         }
-        Some(100) => Some("Meta menolak isian permintaan. Periksa WABA ID di pengaturan."),
+        Some(100) => Some(
+            "Meta menolak isian permintaan. Salah satu kemungkinan: WABA ID keliru. Periksa di \
+             pengaturan.",
+        ),
         Some(4 | 80007 | 130429) => {
             Some("Meta sedang membatasi permintaan. Tunggu beberapa saat sebelum mencoba lagi.")
         }
@@ -383,16 +480,27 @@ async fn click(
     ticket: &str,
     action: MetaAction,
 ) -> Result<Response, AppError> {
-    let (done, _) = match action {
-        MetaAction::Register(_) => MetaAction::REGISTER,
-        MetaAction::Subscribe => MetaAction::SUBSCRIBE,
+    let ((done, _), pin) = match &action {
+        MetaAction::Register(pin) => (MetaAction::REGISTER, pin.clone()),
+        MetaAction::Subscribe => (MetaAction::SUBSCRIBE, String::new()),
     };
-    if ticket.len() != 32 {
-        let error = "Belum dikirim ke Meta. Muat ulang halaman ini, lalu tekan tombolnya lagi.";
-        return refused(&state, &user, error).await;
-    }
     let clicks = Arc::clone(&state.meta_clicks);
-    let mut outcome = clicks.once(ticket, ask_meta(state.clone(), user.id, action));
+    let asked = clicks.once(ticket, &pin, ask_meta(state.clone(), user.id, action));
+    let mut outcome = match asked {
+        Ok(outcome) => outcome,
+        Err(unsent) => {
+            let error = match unsent {
+                Unsent::Stale => {
+                    "Halaman ini sudah lama. Belum dikirim ke Meta. Ulangi dari formulir di bawah."
+                }
+                Unsent::OtherPin => {
+                    "Belum dikirim ke Meta. Formulir ini sudah dipakai untuk PIN lain. Isi PIN \
+                     di bawah, lalu tekan tombolnya lagi."
+                }
+            };
+            return refused(&state, &user, error).await;
+        }
+    };
     let outcome = outcome
         .wait_for(Option::is_some)
         .await
@@ -400,7 +508,10 @@ async fn click(
         .clone();
     match outcome {
         Some(Err(error)) => refused(&state, &user, &error).await,
-        _ => Ok(Redirect::to(&format!("{SETTINGS_PATH}?hasil={done}")).into_response()),
+        _ => {
+            let to = Redirect::to(&format!("{SETTINGS_PATH}?hasil={done}"));
+            Ok(([(header::CACHE_CONTROL, "no-store")], to).into_response())
+        }
     }
 }
 

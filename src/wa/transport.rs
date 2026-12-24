@@ -139,7 +139,8 @@ fn error_from(status: StatusCode, body: &str, secrets: &[&str]) -> SendError {
             format!("(#{code}) {message}")
         }
         (Some(message), _) => message,
-        (None, _) => format!("HTTP {} dari Meta", status.as_u16()),
+        (None, Some(code)) => format!("(#{code}) HTTP {} dari Meta", status.as_u16()),
+        (None, None) => format!("HTTP {} dari Meta", status.as_u16()),
     };
     if let Some((end, _)) = text.char_indices().nth(MAX_ERROR_CHARS) {
         text.truncate(end);
@@ -203,19 +204,24 @@ impl GraphTransport {
     pub fn new(pool: SqlitePool) -> Self {
         match std::env::var(GRAPH_URL_VAR) {
             Ok(base) if !base.is_empty() => Self::with_base_url(pool, &base),
-            _ => Self::build(pool, DEFAULT_GRAPH_URL, false),
+            _ => Self::build(pool, DEFAULT_GRAPH_URL, false, TIMEOUT),
         }
     }
 
     /// Talks to `base` instead of Meta.
     pub fn with_base_url(pool: SqlitePool, base: &str) -> Self {
-        Self::build(pool, base, true)
+        Self::build(pool, base, true, TIMEOUT)
     }
 
-    fn build(pool: SqlitePool, base: &str, overridden: bool) -> Self {
+    /// Like [`Self::with_base_url`], waiting only `timeout` for an answer.
+    pub fn with_timeout(pool: SqlitePool, base: &str, timeout: Duration) -> Self {
+        Self::build(pool, base, true, timeout)
+    }
+
+    fn build(pool: SqlitePool, base: &str, overridden: bool, timeout: Duration) -> Self {
         let base = base.trim_end_matches('/').to_owned();
         let mut client = Client::builder()
-            .timeout(TIMEOUT)
+            .timeout(timeout)
             // Covers redirects too. A redirect to another host does not get
             // the token: reqwest removes it.
             .https_only(!overridden)
@@ -341,8 +347,8 @@ impl GraphTransport {
 
 /// Sends a request that Meta answers with `{"success": true}`; the first of the
 /// `secrets` is the token. Any other answer is no proof either way, so it is a
-/// `Retry` without a code. For a wrong PIN the text also says, in Meta's words,
-/// how long to wait.
+/// `Retry` without a code. For too many PIN guesses a second line of the text
+/// says, in Meta's words, how long to wait.
 async fn confirmed(request: RequestBuilder, secrets: &[&str]) -> Result<(), SendError> {
     let response = request
         .bearer_auth(secrets[0])
@@ -371,7 +377,8 @@ async fn confirmed(request: RequestBuilder, secrets: &[&str]) -> Result<(), Send
             .chars()
             .take(MAX_ERROR_CHARS)
             .collect();
-        text.push_str(&format!(". Keterangan: {details}"));
+        // On a line of their own, so that the page can cut each separately.
+        *text = format!("{}\n{details}", text.replace('\n', " "));
     }
     Err(error)
 }

@@ -630,12 +630,12 @@ try {
   const PIN = '482913';
   await page.getByLabel('PIN verifikasi dua langkah (6 angka)').fill(PIN);
   await Promise.all([page.waitForNavigation(), button('Daftarkan nomor').click()]);
-  await expectText('Nomor sudah didaftarkan ke Meta.');
+  await expectText('Meta menyatakan pendaftaran nomor berhasil.');
   assert.ok(!(await page.content()).includes(PIN), 'the PIN is shown');
   assert.equal(await page.getByLabel('PIN verifikasi dua langkah (6 angka)').inputValue(), '');
   await capture('wa-pengaturan-nomor-terdaftar');
   await Promise.all([page.waitForNavigation(), button('Sambungkan webhook').click()]);
-  await expectText('Aplikasi sudah disambungkan ke akun WhatsApp.');
+  await expectText('Meta menyatakan aplikasi tersambung ke akun WhatsApp.');
   await capture('wa-pengaturan-webhook-tersambung');
   await page.reload();
   const { registered, subscribed } = await stubLog();

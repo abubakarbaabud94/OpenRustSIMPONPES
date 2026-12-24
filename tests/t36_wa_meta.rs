@@ -11,7 +11,7 @@ use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::response::IntoResponse;
 use common::{TestApp, TestResponse};
 use openrustsimponpes::finance::settings as app_settings;
-use openrustsimponpes::wa::transport::GraphTransport;
+use openrustsimponpes::wa::transport::{Content, GraphTransport, Outgoing, SendError, Transport};
 use serde_json::{Value, json};
 
 const PASSWORD: &str = "rahasia123";
@@ -178,7 +178,10 @@ async fn register_sends_the_documented_request() {
         );
     }
     let page = app.get("/wa/pengaturan?hasil=nomor").await;
-    assert_shows(&page, "Nomor sudah didaftarkan ke Meta.");
+    assert_shows(
+        &page,
+        "Saat tombol Daftarkan nomor ditekan, Meta menyatakan pendaftaran nomor berhasil.",
+    );
     assert_eq!(
         audited(&app).await,
         [("register".to_owned(), r#"{"hasil":"berhasil"}"#.to_owned())]
@@ -200,7 +203,10 @@ async fn subscribe_uses_the_waba_id() {
         assert_eq!(seen[0].body, "");
     }
     let page = app.get("/wa/pengaturan?hasil=webhook").await;
-    assert_shows(&page, "Aplikasi sudah disambungkan ke akun WhatsApp.");
+    assert_shows(
+        &page,
+        "Saat tombol Sambungkan webhook ditekan, Meta menyatakan aplikasi tersambung",
+    );
     assert_eq!(
         audited(&app).await,
         [("subscribe".to_owned(), r#"{"hasil":"berhasil"}"#.to_owned())]
@@ -237,6 +243,15 @@ async fn pin_is_never_stored_or_logged() {
     pages.push(register(&app, PIN).await.body);
     meta.fails(400, 999999, &echo);
     pages.push(register(&app, PIN).await.body);
+    let body = json!({ "error": {
+        "code": 133008,
+        "message": "Too many guesses",
+        "error_data": { "details": echo },
+    }});
+    meta.answers(400, &body.to_string());
+    let res = register(&app, PIN).await;
+    assert_shows(&res, "Keterangan: PIN •••• and token •••• are wrong");
+    pages.push(res.body);
     pages.push(app.get(PAGE).await.body);
     for page in &pages {
         assert!(!page.contains(PIN), "{page}");
@@ -249,7 +264,7 @@ async fn pin_is_never_stored_or_logged() {
     .fetch_all(&app.state.pool)
     .await
     .unwrap();
-    assert_eq!(audited(&app).await.len(), 4);
+    assert_eq!(audited(&app).await.len(), 5);
     stored.retain(|text| !text.starts_with("wa_token"));
     for text in &stored {
         assert!(!text.contains(PIN) && !text.contains(TOKEN), "{text}");
@@ -308,7 +323,29 @@ async fn errors_are_explained() {
     assert!(!res.body.contains("<b>") && !res.body.contains("ekor"));
 
     meta.fails(400, 100, "Unsupported post request");
-    assert_shows(&subscribe(&app).await, "Periksa WABA ID");
+    let res = subscribe(&app).await;
+    assert_shows(&res, "Salah satu kemungkinan: WABA ID keliru");
+
+    // No source names a permission for the subscription.
+    meta.fails(403, 200, "Permissions error");
+    let res = subscribe(&app).await;
+    assert_shows(&res, "Token tidak punya izin");
+    assert!(!res.body.contains("whatsapp_business_m"), "{}", res.body);
+
+    // A code without any words is still a code.
+    meta.answers(400, r#"{"error":{"code":133005}}"#);
+    assert_shows(&register(&app, PIN).await, "PIN salah");
+
+    // A long message does not push out how long to wait.
+    for code in [133008, 133009] {
+        let body = json!({ "error": {
+            "code": code,
+            "message": "panjang ".repeat(60),
+            "error_data": { "details": "Try again in 7 hours" },
+        }});
+        meta.answers(400, &body.to_string());
+        assert_shows(&register(&app, PIN).await, "Try again in 7 hours");
+    }
 }
 
 #[tokio::test]
@@ -365,10 +402,142 @@ async fn a_click_sends_once() {
     assert_shows(&app.post_form(REGISTER, &form).await, "PIN salah");
     assert_eq!(meta.requests(), 2);
 
-    // Without a ticket nothing is sent.
-    let res = app.post_form(REGISTER, &[("pin", PIN)]).await;
-    assert_shows(&res, "Muat ulang halaman");
+    // Subscribing: the same.
+    meta.answers(200, SUCCESS);
+    let third = ticket(&app, SUBSCRIBE).await;
+    let form = [("tiket", third.as_str())];
+    for _ in 0..2 {
+        let res = app.post_form(SUBSCRIBE, &form).await;
+        assert_redirects(&res, "/wa/pengaturan?hasil=webhook");
+    }
+    assert_eq!(meta.requests(), 3);
+}
+
+const OTHER_PIN: &str = "Formulir ini sudah dipakai untuk PIN lain. Isi PIN di bawah, lalu tekan \
+                         tombolnya lagi.";
+const STALE: &str = "Halaman ini sudah lama. Belum dikirim ke Meta. Ulangi dari formulir di bawah.";
+
+#[tokio::test]
+async fn another_pin_does_not_get_the_old_outcome() {
+    let (app, meta) = setup().await;
+    // After a failure.
+    meta.fails(400, 133005, "PIN Mismatch");
+    let used = ticket(&app, REGISTER).await;
+    app.post_form(REGISTER, &[("tiket", &used), ("pin", PIN)])
+        .await;
+    meta.answers(200, SUCCESS);
+    let res = app
+        .post_form(REGISTER, &[("tiket", &used), ("pin", "111111")])
+        .await;
+    assert_shows(&res, "Belum dikirim ke Meta.");
+    assert_shows(&res, OTHER_PIN);
+    assert!(!res.body.contains("PIN salah") && !res.body.contains("111111"));
+    assert!(!res.body.contains(&used), "the page needs a fresh ticket");
+    assert_eq!(meta.requests(), 1);
+
+    // After a success.
+    let used = ticket(&app, REGISTER).await;
+    app.post_form(REGISTER, &[("tiket", &used), ("pin", PIN)])
+        .await;
+    let res = app
+        .post_form(REGISTER, &[("tiket", &used), ("pin", "111111")])
+        .await;
+    assert_shows(&res, OTHER_PIN);
     assert_eq!(meta.requests(), 2);
+    assert_eq!(audited(&app).await.len(), 2);
+}
+
+#[tokio::test]
+async fn an_old_page_sends_nothing() {
+    let (mut app, meta) = setup().await;
+    let madeup = "0123456789abcdef0123456789abcdef";
+    for tiket in ["", "x", madeup] {
+        let res = app
+            .post_form(REGISTER, &[("tiket", tiket), ("pin", PIN)])
+            .await;
+        assert_shows(&res, STALE);
+    }
+    assert_eq!(meta.requests(), 0);
+
+    // Newer clicks push an old one out.
+    let first = ticket(&app, REGISTER).await;
+    let unused = ticket(&app, REGISTER).await;
+    let form = [("tiket", first.as_str()), ("pin", PIN)];
+    app.post_form(REGISTER, &form).await;
+    for _ in 0..64 {
+        subscribe(&app).await;
+    }
+    assert_shows(&app.post_form(REGISTER, &form).await, STALE);
+    assert_eq!(meta.requests(), 65);
+    // One that was never used, but is newer than the one dropped, still works.
+    let res = app
+        .post_form(REGISTER, &[("tiket", &unused), ("pin", PIN)])
+        .await;
+    assert_redirects(&res, "/wa/pengaturan?hasil=nomor");
+
+    // After a restart.
+    let before = ticket(&app, REGISTER).await;
+    app.state.meta_clicks = Arc::default();
+    app.restart().await;
+    let graph = GraphTransport::with_base_url(app.state.pool.clone(), &meta.base);
+    app.use_transport(Arc::new(graph));
+    let res = app
+        .post_form(REGISTER, &[("tiket", &before), ("pin", PIN)])
+        .await;
+    assert_shows(&res, STALE);
+    assert_eq!(meta.requests(), 66);
+}
+
+#[tokio::test]
+async fn no_answer_in_time_is_unknown() {
+    let (mut app, meta) = setup().await;
+    meta.answer.lock().unwrap().2 = Duration::from_secs(30);
+    let graph = GraphTransport::with_timeout(
+        app.state.pool.clone(),
+        &meta.base,
+        Duration::from_millis(200),
+    );
+    app.use_transport(Arc::new(graph));
+    let res = register(&app, PIN).await;
+    assert_shows(
+        &res,
+        "Hasil tidak diketahui: Meta tidak menjawab (waktu habis)",
+    );
+    assert_eq!(meta.requests(), 1);
+}
+
+#[tokio::test]
+async fn the_answers_are_not_kept_by_the_browser() {
+    let (app, _meta) = setup().await;
+    let mut answers = vec![app.get(PAGE).await];
+    answers.push(register(&app, "1").await);
+    answers.push(register(&app, PIN).await);
+    answers.push(subscribe(&app).await);
+    for res in answers {
+        assert_eq!(res.headers[header::CACHE_CONTROL], "no-store");
+    }
+}
+
+/// Sending reads the code from Meta's answer, not from the text.
+#[tokio::test]
+async fn a_code_without_words_changes_only_the_text() {
+    let (app, meta) = setup().await;
+    let graph = GraphTransport::with_base_url(app.state.pool.clone(), &meta.base);
+    let message = Outgoing {
+        to: "6281234567890".to_owned(),
+        content: Content::Text("Halo".to_owned()),
+    };
+    for (status, code, expected) in [
+        (401, 190, SendError::Account as fn(String) -> SendError),
+        (400, 130429, SendError::Retry),
+        (400, 132001, SendError::Fatal),
+    ] {
+        meta.answers(status, &json!({ "error": { "code": code } }).to_string());
+        assert_eq!(
+            graph.send(&message).await,
+            Err(expected(format!("(#{code}) HTTP {status} dari Meta")))
+        );
+    }
 }
 
 #[tokio::test]
