@@ -1,0 +1,266 @@
+//! The life of the server. It takes the data folder and the port once, then
+//! runs a cycle: open the database, start the background work, serve, and stop
+//! cleanly. A restart runs the cycle again without ending the program, so it
+//! works the same however the program was started.
+
+use std::future::IntoFuture;
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use anyhow::Context;
+use tokio::time::timeout;
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
+
+use crate::app::{AppState, build_router};
+use crate::config::{self, DataDir};
+use crate::finance::scheduler;
+use crate::lock::{self, LockError};
+use crate::setup::code::SetupCode;
+use crate::wa::transport::GraphTransport;
+use crate::wa::worker;
+use crate::{db, setup};
+
+/// How long requests being answered may still take when the server stops.
+const REQUESTS_WAIT: Duration = Duration::from_secs(10);
+/// How long background work may still take; longer than a request to Meta.
+const TASKS_WAIT: Duration = Duration::from_secs(45);
+/// How long the database may take to close.
+const CLOSE_WAIT: Duration = Duration::from_secs(5);
+/// How long a program that holds the data folder may take to answer.
+const HEALTH_WAIT: Duration = Duration::from_secs(2);
+
+pub struct ServeOptions {
+    pub data_dir: PathBuf,
+    /// Instead of the port in `config.toml`.
+    pub port: Option<u16>,
+    /// Open the browser once the server is up.
+    pub open_browser: bool,
+}
+
+/// One cycle of the server, as seen by what runs in it.
+#[derive(Clone, Default)]
+pub struct Lifecycle {
+    stop: CancellationToken,
+    restart: Arc<AtomicBool>,
+    tasks: TaskTracker,
+}
+
+impl Lifecycle {
+    /// Cancelled when this cycle is to end.
+    pub fn stopping(&self) -> &CancellationToken {
+        &self.stop
+    }
+
+    /// Ends this cycle and starts another one.
+    pub fn request_restart(&self) {
+        self.restart.store(true, Ordering::SeqCst);
+        self.stop.cancel();
+    }
+
+    /// Runs work that the cycle waits for before it ends.
+    pub fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
+        self.tasks.spawn(task);
+    }
+
+    /// Waits until the work given to [`Lifecycle::spawn`] is done.
+    pub async fn finish_tasks(&self) {
+        self.tasks.close();
+        self.tasks.wait().await;
+    }
+}
+
+/// Serves until `stop` is cancelled. Runs the cycle again when a restart is
+/// requested. If the program already runs on this data folder, this only opens
+/// the browser there.
+pub async fn run(options: ServeOptions, stop: CancellationToken) -> anyhow::Result<()> {
+    run_observed(options, stop, |_| {}).await
+}
+
+/// [`run`], telling `observe` about each cycle once it serves, for tests.
+#[doc(hidden)]
+pub async fn run_observed(
+    options: ServeOptions,
+    stop: CancellationToken,
+    observe: impl Fn(&Lifecycle) + Send,
+) -> anyhow::Result<()> {
+    let data_dir = Arc::new(DataDir::new(options.data_dir));
+    data_dir.ensure()?;
+    let _lock = match lock::acquire(&data_dir) {
+        Ok(lock) => lock,
+        Err(LockError::Held) => {
+            let config = config::load_or_create(&data_dir)?;
+            let port = options.port.unwrap_or(config.port);
+            return point_to_running(port, options.open_browser).await;
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let config = config::load_or_create(&data_dir)?;
+    let port = options.port.unwrap_or(config.port);
+    // Kept open across restarts; each cycle serves a copy of it.
+    let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))
+        .with_context(|| format!("port {port} tidak bisa dipakai"))?;
+    listener.set_nonblocking(true)?;
+
+    let mut first = true;
+    loop {
+        let lifecycle = Lifecycle {
+            stop: stop.child_token(),
+            ..Lifecycle::default()
+        };
+        let open_browser = first && options.open_browser;
+        cycle(
+            &data_dir,
+            port,
+            &listener,
+            &lifecycle,
+            first,
+            open_browser,
+            &observe,
+        )
+        .await?;
+        if stop.is_cancelled() || !lifecycle.restart.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        first = false;
+    }
+}
+
+async fn cycle(
+    data_dir: &Arc<DataDir>,
+    port: u16,
+    listener: &TcpListener,
+    lifecycle: &Lifecycle,
+    first: bool,
+    open_browser: bool,
+    observe: &(impl Fn(&Lifecycle) + Send),
+) -> anyhow::Result<()> {
+    let pool = db::connect(&data_dir.db_path).await?;
+    let setup_code = if setup::is_done(&pool).await? {
+        SetupCode::none()
+    } else {
+        SetupCode::generate()
+    };
+    let listener = tokio::net::TcpListener::from_std(listener.try_clone()?)?;
+
+    let local_url = format!("http://127.0.0.1:{port}/");
+    if first {
+        print_addresses(data_dir, port, &local_url);
+    } else {
+        println!("Program dimulai ulang.");
+    }
+    if let Some(code) = setup_code.current() {
+        println!("Kode pengaturan awal: {code}");
+    }
+    if open_browser {
+        // Some browser launchers block until closed, so do not wait for them.
+        std::thread::spawn(move || open(&local_url));
+    }
+
+    // Monthly bills, including those missed while the program was not running.
+    let scheduler = scheduler::spawn(pool.clone(), lifecycle.stop.clone());
+    let state = AppState {
+        wa: Arc::new(GraphTransport::new(pool.clone())),
+        pool: pool.clone(),
+        data_dir: data_dir.clone(),
+        port,
+        setup_code: Arc::new(setup_code),
+        lifecycle: lifecycle.clone(),
+    };
+    // Sends the WhatsApp queue while the mode is API.
+    let worker = worker::spawn(state.clone());
+
+    let service = build_router(state).into_make_service_with_connect_info::<SocketAddr>();
+    let server = axum::serve(listener, service)
+        .with_graceful_shutdown(lifecycle.stop.clone().cancelled_owned())
+        .into_future();
+    let mut server = std::pin::pin!(server);
+    observe(lifecycle);
+    let served = tokio::select! {
+        served = &mut server => served,
+        () = lifecycle.stop.cancelled() => match timeout(REQUESTS_WAIT, server).await {
+            Ok(served) => served,
+            Err(_) => {
+                eprintln!("Permintaan yang belum selesai ditinggalkan.");
+                Ok(())
+            }
+        },
+    };
+
+    // Also when serving failed: nothing may keep working on the database.
+    lifecycle.stop.cancel();
+    let (scheduler_abort, worker_abort) = (scheduler.abort_handle(), worker.abort_handle());
+    let background = async {
+        for task in [scheduler, worker] {
+            if let Err(error) = task.await {
+                eprintln!("a background task failed: {error}");
+            }
+        }
+        lifecycle.finish_tasks().await;
+    };
+    if timeout(TASKS_WAIT, background).await.is_err() {
+        eprintln!("Pekerjaan latar yang belum selesai ditinggalkan.");
+        scheduler_abort.abort();
+        worker_abort.abort();
+    }
+    if timeout(CLOSE_WAIT, pool.close()).await.is_err() {
+        eprintln!("Database belum tertutup seluruhnya.");
+    }
+    served?;
+    Ok(())
+}
+
+fn print_addresses(data_dir: &DataDir, port: u16, local_url: &str) {
+    println!("OpenRustSIMPONPES berjalan.");
+    println!("Folder data : {}", data_dir.root.display());
+    println!("Di PC ini   : {local_url}");
+    match local_ip_address::local_ip() {
+        Ok(ip) => println!("Dari HP/LAN : http://{}/", SocketAddr::new(ip, port)),
+        Err(_) => println!("Alamat LAN tidak ditemukan. Periksa sambungan jaringan."),
+    }
+}
+
+fn open(url: &str) {
+    if let Err(error) = webbrowser::open(url) {
+        eprintln!("Browser tidak bisa dibuka otomatis: {error}");
+    }
+}
+
+/// For a second start: if the program that holds the data folder answers on
+/// `port`, shows it; otherwise the folder is in use by something else.
+async fn point_to_running(port: u16, open_browser: bool) -> anyhow::Result<()> {
+    let running = tokio::task::spawn_blocking(move || {
+        let running = answers_health(port);
+        if running && open_browser {
+            open(&format!("http://127.0.0.1:{port}/"));
+        }
+        running
+    })
+    .await?;
+    if !running {
+        return Err(LockError::Held.into());
+    }
+    println!("Program sudah berjalan.");
+    Ok(())
+}
+
+/// Whether `GET /health` on this PC answers `ok`. Plain sockets, so that no
+/// proxy setting gets in between.
+fn answers_health(port: u16) -> bool {
+    let ask = || -> std::io::Result<String> {
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let mut stream = TcpStream::connect_timeout(&address, HEALTH_WAIT)?;
+        stream.set_read_timeout(Some(HEALTH_WAIT))?;
+        stream
+            .write_all(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")?;
+        let mut answer = String::new();
+        // Whatever else may listen there is not read without end.
+        stream.take(1024).read_to_string(&mut answer)?;
+        Ok(answer)
+    };
+    ask().is_ok_and(|answer| answer.starts_with("HTTP/1.1 200") && answer.ends_with("\r\n\r\nok"))
+}

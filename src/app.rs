@@ -18,6 +18,7 @@ use crate::hafalan::routes as hafalan_routes;
 use crate::import::routes as import_routes;
 use crate::master::routes as master_routes;
 use crate::santri::routes as santri_routes;
+use crate::server::Lifecycle;
 use crate::setup::code::SetupCode;
 use crate::setup::routes as setup_routes;
 use crate::users::routes as user_routes;
@@ -35,6 +36,8 @@ pub struct AppState {
     pub setup_code: Arc<SetupCode>,
     /// Sends the WhatsApp messages in API mode.
     pub wa: Arc<dyn Transport>,
+    /// Tells the server cycle that serves this state to stop or restart.
+    pub lifecycle: Lifecycle,
 }
 
 pub fn build_router(state: AppState) -> Router {

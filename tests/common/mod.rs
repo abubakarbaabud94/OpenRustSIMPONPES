@@ -13,6 +13,7 @@ use openrustsimponpes::app::{AppState, build_router};
 use openrustsimponpes::auth::{password, session};
 use openrustsimponpes::config::{self, DataDir};
 use openrustsimponpes::db;
+use openrustsimponpes::server::Lifecycle;
 use openrustsimponpes::setup::code::SetupCode;
 use openrustsimponpes::wa::transport::FakeTransport;
 use tempfile::TempDir;
@@ -68,6 +69,7 @@ impl TestApp {
             port: config::DEFAULT_PORT,
             setup_code: Arc::new(setup_code),
             wa: wa.clone(),
+            lifecycle: Lifecycle::default(),
         };
         Self {
             router: build_router(state.clone()),

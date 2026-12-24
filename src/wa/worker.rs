@@ -14,7 +14,9 @@ use std::time::{Duration as StdDuration, Instant};
 
 use sqlx::{AssertSqlSafe, SqliteConnection, SqlitePool};
 use time::{Duration, OffsetDateTime};
+use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
+use tokio_util::sync::CancellationToken;
 
 use super::outbox::{self, MsgKind};
 use super::settings::{self, Mode};
@@ -65,22 +67,28 @@ pub struct TickReport {
     pub held_by_limit: u32,
 }
 
-/// Sends the queue now and every 15 seconds after. A failed run is logged and
-/// tried again at the next one. Must be called within a tokio runtime.
-pub fn spawn(state: AppState) {
+/// Sends the queue now and every 15 seconds after, until the server cycle of
+/// `state` stops. A failed run is logged and tried again at the next one. Must
+/// be called within a tokio runtime.
+pub fn spawn(state: AppState) -> JoinHandle<()> {
     tokio::spawn(async move {
+        let stop = state.lifecycle.stopping().clone();
         let mut interval = tokio::time::interval(EVERY);
         // After the PC slept, one run is enough.
         interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
-            // The first tick is immediate.
-            interval.tick().await;
+            tokio::select! {
+                biased;
+                () = stop.cancelled() => break,
+                // The first tick is immediate.
+                _ = interval.tick() => {}
+            }
             let now = OffsetDateTime::now_utc();
-            if let Err(error) = tick(&state.pool, state.wa.as_ref(), now).await {
+            if let Err(error) = tick_until(&state.pool, state.wa.as_ref(), now, &stop).await {
                 eprintln!("failed to send WhatsApp messages: {error:?}");
             }
         }
-    });
+    })
 }
 
 /// The daily limit as this run sees it.
@@ -109,6 +117,17 @@ pub async fn tick(
     pool: &SqlitePool,
     transport: &dyn Transport,
     now: OffsetDateTime,
+) -> anyhow::Result<TickReport> {
+    tick_until(pool, transport, now, &CancellationToken::new()).await
+}
+
+/// [`tick`] that takes up no further message once `stop` is cancelled. The one
+/// being sent is finished and written down.
+async fn tick_until(
+    pool: &SqlitePool,
+    transport: &dyn Transport,
+    now: OffsetDateTime,
+    stop: &CancellationToken,
 ) -> anyhow::Result<TickReport> {
     let mut report = TickReport::default();
     if settings::mode(pool).await? != Mode::Api {
@@ -152,6 +171,9 @@ pub async fn tick(
         .fetch_all(pool)
         .await?;
         for id in due {
+            if stop.is_cancelled() {
+                break 'sending;
+            }
             if !seen.insert(id) {
                 continue;
             }

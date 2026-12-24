@@ -5,23 +5,29 @@ use std::time::Duration;
 
 use sqlx::SqlitePool;
 use time::Date;
+use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
+use tokio_util::sync::CancellationToken;
 
 use super::{billing, clock, settings};
 use crate::wa::notify;
 
 const EVERY: Duration = Duration::from_secs(60 * 60);
 
-/// Does the due work now and every 60 minutes after. Must be called within a
-/// tokio runtime.
-pub fn spawn(pool: SqlitePool) {
+/// Does the due work now and every 60 minutes after, until `stop` is cancelled;
+/// a run that has started is finished. Must be called within a tokio runtime.
+pub fn spawn(pool: SqlitePool, stop: CancellationToken) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(EVERY);
         // After the PC slept, one run is enough.
         interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
-            // The first tick is immediate.
-            interval.tick().await;
+            tokio::select! {
+                biased;
+                () = stop.cancelled() => break,
+                // The first tick is immediate.
+                _ = interval.tick() => {}
+            }
             // Read on every run, as the setting can be changed while the server
             // runs.
             match settings::zone(&pool).await {
@@ -29,7 +35,7 @@ pub fn spawn(pool: SqlitePool) {
                 Err(error) => eprintln!("failed to read the time zone: {error:?}"),
             }
         }
-    });
+    })
 }
 
 /// Makes what is due on `today`. A failure is logged, does not stop the other

@@ -643,9 +643,11 @@ pub(super) async fn receive(
         return Ok(StatusCode::OK);
     };
     // A task of its own, so that a connection that drops cannot stop it
-    // between storing a photo's message and downloading the photo.
+    // between storing a photo's message and downloading the photo. A server
+    // that stops waits for it.
     let (stored, result) = oneshot::channel();
-    tokio::spawn(async move {
+    let lifecycle = state.lifecycle.clone();
+    lifecycle.spawn(async move {
         let ingested = ingest(&state, &payload, OffsetDateTime::now_utc()).await;
         // Nobody may be waiting any more.
         let _ = stored.send(ingested.failed);

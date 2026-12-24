@@ -30,7 +30,8 @@ serde_urlencoded = "0.7.1"
 sha2 = "0.11.3"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
 time = { version = "0.3.55", features = ["formatting", "parsing"] }
-tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
+tokio = { version = "1.55.0", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["rt"] }
 toml = "1.2.3"
 webbrowser = "1.2.8"
 webpki-roots = "1.0.12"
