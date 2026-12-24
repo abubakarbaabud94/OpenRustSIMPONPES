@@ -21,6 +21,7 @@ use super::{
     DATABASE, FULL, MARKER, PHOTOS, RECORD, RESTORED_AT_KEY, RESTORED_FROM_KEY, RestoreError,
     SIDES, Staged, Summary, WORK, archive, beside, clear, code, in_background, write_file,
 };
+use crate::backup::archive::PhotoProblems;
 use crate::backup::{LAST_ERROR_KEY, PHOTO_ERROR_KEY, SECOND_ERROR_KEY};
 use crate::config::DataDir;
 use crate::finance::settings;
@@ -30,9 +31,10 @@ use crate::{db, setup};
 /// The most that a backup may unpack to.
 const MAX_UNPACKED: u64 = 40 * 1024 * 1024 * 1024;
 const MAX_MANIFEST: u64 = 64 * 1024;
-/// The years in which a backup can have been made. Others come from a damaged
-/// or changed file, and could not be shown in every time zone.
-const YEARS: RangeInclusive<i32> = 2020..=2100;
+/// The years that can be shown in every time zone; at the ends the calculation
+/// would panic. Not stricter: a PC with an empty clock battery starts years back,
+/// and its backups may be the only ones there are.
+const YEARS: RangeInclusive<i32> = 1970..=9998;
 
 #[derive(Deserialize)]
 struct Manifest {
@@ -118,7 +120,9 @@ async fn stage_locked(
     };
     let record = serde_json::to_vec(&staged).map_err(anyhow::Error::from)?;
     let data_dir = data_dir.clone();
+    let logo = staged.logo;
     in_background(move || {
+        take_logo(&data_dir, &logo);
         seal(&data_dir.restore.join(DATABASE))?;
         write_file(&data_dir.restore, RECORD, &record)?;
         archive::sync_folder(&data_dir.root)
@@ -166,9 +170,22 @@ fn target(name: &str) -> Option<Target> {
 /// The logo that a profile names, relative to `uploads`. Only what can be one:
 /// it will replace the file of that name, which must not be a photo.
 fn logo(path: &str) -> Option<&str> {
-    let name = path.strip_prefix("uploads/")?;
-    let extension = name.strip_prefix("logo.")?;
-    (!extension.is_empty() && extension.bytes().all(|b| b.is_ascii_alphanumeric())).then_some(name)
+    path.strip_prefix("uploads/")
+        .filter(|name| archive::is_logo(name))
+}
+
+/// Takes the logo from the photos next to the automatic backups if the backup
+/// has none itself. Now and not at the restore: the backup made on the way puts
+/// the logo of the current data there.
+fn take_logo(data_dir: &DataDir, logo: &str) {
+    let staged = data_dir.restore.join(PHOTOS);
+    if logo.is_empty() || staged.join(logo).is_file() {
+        return;
+    }
+    let mut problems = PhotoProblems::default();
+    // One that cannot be read is logged, and the logo stays as it is.
+    let mirror = data_dir.backups.join(PHOTOS);
+    archive::replace_logo(&mirror, &staged, logo, &mut problems);
 }
 
 /// Unpacks a backup into the new folder `folder` and syncs it. Returns its
@@ -307,8 +324,17 @@ async fn prepare(database: &Path, staged: &mut Staged) -> Result<(), RestoreErro
     closed?;
     db::migrate_alone(staged_options(database)).await?;
     let mut conn = open_staged(database).await?;
+    let changed = change(&mut conn, staged).await;
+    // Whatever came of it, see above.
+    let closed = close_staged(conn).await;
+    changed?;
+    Ok(closed?)
+}
+
+/// The changes of [`prepare`] to the migrated database.
+async fn change(conn: &mut SqliteConnection, staged: &mut Staged) -> Result<(), RestoreError> {
     // Changed outside this program, it could fail at any later moment.
-    if db::schema(&mut conn).await? != db::fresh_schema().await? {
+    if db::schema(conn).await? != db::fresh_schema().await? {
         return Err(RestoreError::OtherMigrations);
     }
 
@@ -329,7 +355,7 @@ async fn prepare(database: &Path, staged: &mut Staged) -> Result<(), RestoreErro
     settings::set_in(&mut tx, RESTORED_FROM_KEY, &staged.created).await?;
     tx.commit().await?;
 
-    staged.zone = settings::zone_in(&mut conn).await?.as_str().to_owned();
+    staged.zone = settings::zone_in(conn).await?.as_str().to_owned();
     (
         staged.pondok,
         staged.santri,
@@ -342,20 +368,20 @@ async fn prepare(database: &Path, staged: &mut Staged) -> Result<(), RestoreErro
          (SELECT COUNT(*) FROM setoran WHERE status = 'sah'), \
          COALESCE(logo_path, '') FROM pondok_profile WHERE id = 1",
     )
-    .fetch_one(&mut conn)
+    .fetch_one(conn)
     .await?;
     staged.logo = logo(&staged.logo).unwrap_or_default().to_owned();
-    close_staged(conn).await?;
     Ok(())
 }
 
 /// Closes a staged database so that all of it is in its one file, also if it
 /// came with a write-ahead log turned on.
 pub(super) async fn close_staged(mut conn: SqliteConnection) -> Result<(), sqlx::Error> {
-    sqlx::query("PRAGMA journal_mode = DELETE")
+    let changed = sqlx::query("PRAGMA journal_mode = DELETE")
         .execute(&mut conn)
-        .await?;
-    conn.close().await
+        .await;
+    conn.close().await?;
+    changed.map(|_| ())
 }
 
 /// Makes sure that the closed database is complete by itself and on the disk.
@@ -468,6 +494,47 @@ mod tests {
             "uploads/a\0b",
         ] {
             assert!(target(name).is_none(), "{name:?}");
+        }
+    }
+
+    /// Windows cannot remove a file that is open.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_refused_database_is_closed() {
+        let is_open = |database: &Path| {
+            fs::read_dir("/proc/self/fd")
+                .unwrap()
+                .flatten()
+                .any(|fd| fs::read_link(fd.path()).is_ok_and(|file| file.starts_with(database)))
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        for (round, sql) in [
+            "CREATE TABLE lain(x)",
+            "UPDATE app_settings SET value = value",
+        ]
+        .into_iter()
+        .cycle()
+        .take(20)
+        .enumerate()
+        {
+            let database = tmp.path().join(format!("{round}.db"));
+            let options = SqliteConnectOptions::new()
+                .filename(&database)
+                .create_if_missing(true);
+            db::migrate_alone(options.clone()).await.unwrap();
+            let mut conn = SqliteConnection::connect_with(&options).await.unwrap();
+            sqlx::raw_sql(
+                "INSERT INTO pondok_profile(id, name, created_at) \
+                 VALUES (1, 'Uji', '2026-01-01T00:00:00Z')",
+            )
+            .execute(&mut conn)
+            .await
+            .unwrap();
+            sqlx::raw_sql(sql).execute(&mut conn).await.unwrap();
+            conn.close().await.unwrap();
+            let refused = prepare(&database, &mut Staged::default()).await.is_err();
+            assert_eq!(refused, sql.starts_with("CREATE"), "{sql}");
+            assert!(!is_open(&database), "{sql}, round {round}");
         }
     }
 

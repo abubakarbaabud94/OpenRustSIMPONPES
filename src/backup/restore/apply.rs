@@ -381,9 +381,8 @@ impl Run<'_> {
         }
         in_background(move || {
             let mut problems = PhotoProblems::default();
-            let sources = [&data_dir.restore, &data_dir.backups].map(|folder| folder.join(PHOTOS));
-            let sources = [sources[0].as_path(), &sources[1]];
-            archive::replace_logo(sources, &data_dir.uploads, &logo, &mut problems);
+            let staged = data_dir.restore.join(PHOTOS);
+            archive::replace_logo(&staged, &data_dir.uploads, &logo, &mut problems);
             Ok(photo_notice(&problems))
         })
         .await

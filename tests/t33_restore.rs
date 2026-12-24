@@ -448,7 +448,7 @@ async fn bad_files_are_refused() {
     let dated = |at: &str| {
         format!(r#"{{"app":"openrustsimponpes","app_version":"1","created_at":"{at}"}}"#)
     };
-    let (far, past) = (dated("9999-12-31T23:59:59Z"), dated("2019-12-31T23:59:59Z"));
+    let (far, past) = (dated("9999-12-31T23:59:59Z"), dated("1969-12-31T23:59:59Z"));
     let edge = dated("0000-01-01T00:00:00+23:59");
     let cases: [Case; 22] = [
         (
@@ -457,7 +457,7 @@ async fn bad_files_are_refused() {
             "Tanggal di dalam backup ini",
         ),
         (
-            "dated before the program",
+            "dated before computers count",
             &[("data.db", &database), ("manifest.json", past.as_bytes())],
             "Tanggal di dalam backup ini",
         ),
@@ -1040,13 +1040,74 @@ async fn the_logo_of_the_backup_replaces_the_one_there() {
         put_photo(&data_dir, "logo.png", b"logo wizard");
         restore::stage(&data_dir, &zip).await.unwrap();
         restore::confirm(&data_dir).unwrap();
-        // Without a backup before it, which would bring its own to the mirror.
-        for side in ["", "-wal", "-shm"] {
-            let _ = fs::remove_file(format!("{}{side}", data_dir.db_path.display()));
-        }
+        // The backup made on the way puts the logo there now in the mirror.
         app.restart().await.expect("restored");
         let logo = fs::read_to_string(data_dir.uploads.join("logo.png")).unwrap();
         assert_eq!(logo, expected, "{how}");
+    }
+}
+
+async fn restore_file(app: &mut TestApp, zip: &Path) {
+    restore::stage(&app.state.data_dir, zip).await.unwrap();
+    restore::confirm(&app.state.data_dir).unwrap();
+    app.restart().await.expect("restored");
+}
+
+/// Automatic backups have no logo of their own, only the one in the mirror.
+#[tokio::test]
+async fn the_mirror_has_the_logo_of_now() {
+    let mut app = pondok().await;
+    let data_dir = app.state.data_dir.clone();
+    let logo = || fs::read_to_string(data_dir.uploads.join("logo.png")).unwrap();
+    with_logo(&app, b"logo pondok").await;
+    let full = full_backup(&app).await;
+    // As on a new PC, where the wizard asked for a logo; a larger file.
+    put_photo(&data_dir, "logo.png", b"logo dari wizard, lebih besar");
+    restore_file(&mut app, &full).await;
+    assert_eq!(logo(), "logo pondok");
+    for expected in ["logo pondok", "kecil", "besar"] {
+        // Also one that is smaller, and one of the same size.
+        put_photo(&data_dir, "logo.png", expected.as_bytes());
+        let daily = backup::create(&app.state.pool, &data_dir, Kind::Harian, MORNING)
+            .await
+            .unwrap();
+        restore_file(&mut app, &daily).await;
+        assert_eq!(logo(), expected);
+    }
+    // The photos keep their rule: what the mirror has is not replaced.
+    put_photo(&data_dir, "bukti/a.jpg", b"x");
+    backup::create(&app.state.pool, &data_dir, Kind::Harian, MORNING)
+        .await
+        .unwrap();
+    let photo = fs::read(data_dir.backups.join("uploads/bukti/a.jpg")).unwrap();
+    assert_eq!(photo, b"foto a");
+}
+
+/// A PC with an empty clock battery starts years back. Its backups may be the
+/// only ones there are.
+#[tokio::test]
+async fn a_backup_of_a_pc_with_a_wrong_clock_is_accepted() {
+    for (at, shown) in [
+        ("2015-01-01T00:00:00Z", "1 Januari 2015 07.00"),
+        ("1970-01-01T00:00:00Z", "1 Januari 1970 07.00"),
+        ("9998-12-31T23:59:59Z", "1 Januari 9999 06.59"),
+    ] {
+        let mut app = pondok().await;
+        let good = full_backup(&app).await;
+        let manifest =
+            format!(r#"{{"app":"openrustsimponpes","app_version":"1","created_at":"{at}"}}"#);
+        let zip = app.state.data_dir.root.join("jam.zip");
+        let parts: [(&str, &[u8]); 2] = [
+            ("data.db", &entry(&good, "data.db")),
+            ("manifest.json", manifest.as_bytes()),
+        ];
+        write_zip(&zip, &parts);
+        restore::stage(&app.state.data_dir, &zip).await.expect(at);
+        assert_shows(&app.get("/backup/pulihkan").await, shown);
+        assert_shows(&confirm_on_page(&app).await, "Data sedang dipulihkan");
+        app.restart().await.expect(at);
+        app.login("admin", PASSWORD).await;
+        assert_shows(&app.get("/").await, shown);
     }
 }
 

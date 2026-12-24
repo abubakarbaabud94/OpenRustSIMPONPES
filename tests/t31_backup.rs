@@ -265,7 +265,8 @@ async fn photos_are_mirrored_once_and_never_removed() {
     let app = TestApp::new().await;
     let data_dir = &app.state.data_dir;
     let original = photo(data_dir, "bukti/a.jpg", b"foto pertama");
-    photo(data_dir, "logo.png", b"logo");
+    photo(data_dir, "bukti/c.jpg", b"foto c");
+    let logo = photo(data_dir, "logo.png", b"logo");
     photo(data_dir, "import-abc", b"impor");
     photo(data_dir, "bukti/b.tmp", b"belum selesai");
     let run = |day| backup::run_daily(&app.state.pool, data_dir, MORNING + Duration::days(day));
@@ -273,18 +274,21 @@ async fn photos_are_mirrored_once_and_never_removed() {
     run(0).await.unwrap();
     let mirror = data_dir.backups.join("uploads");
     assert_eq!(names(&mirror), ["bukti", "logo.png"]);
-    assert_eq!(names(&mirror.join("bukti")), ["a.jpg"]);
+    assert_eq!(names(&mirror.join("bukti")), ["a.jpg", "c.jpg"]);
     assert_eq!(
         fs::read(mirror.join("bukti/a.jpg")).unwrap(),
         b"foto pertama"
     );
 
     // Not copied again.
-    fs::write(mirror.join("logo.png"), b"LOGO").unwrap();
+    fs::write(mirror.join("bukti/c.jpg"), b"FOTO C").unwrap();
     // A copy cut short is made again.
     fs::write(mirror.join("bukti/a.jpg"), b"foto").unwrap();
+    // The logo has a fixed name, so another one takes its place, also a smaller.
+    fs::write(&logo, b"kop").unwrap();
     run(1).await.unwrap();
-    assert_eq!(fs::read(mirror.join("logo.png")).unwrap(), b"LOGO");
+    assert_eq!(fs::read(mirror.join("bukti/c.jpg")).unwrap(), b"FOTO C");
+    assert_eq!(fs::read(mirror.join("logo.png")).unwrap(), b"kop");
     assert_eq!(
         fs::read(mirror.join("bukti/a.jpg")).unwrap(),
         b"foto pertama"

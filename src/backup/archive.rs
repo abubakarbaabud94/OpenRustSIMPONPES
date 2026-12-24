@@ -282,8 +282,8 @@ fn photos(uploads: &Path, problems: &mut PhotoProblems) -> Vec<PathBuf> {
     found
 }
 
-/// Copies the photos that `folder/uploads` does not have yet. Nothing there is
-/// removed. `folder` itself is never created, so that a drive that was pulled
+/// Copies the photos that `folder/uploads` does not have yet, and the logo if it
+/// is another one now. Nothing there is removed. `folder` itself is never created, so that a drive that was pulled
 /// out is not replaced by a folder on this disk.
 pub(super) fn mirror(uploads: &Path, folder: &Path, problems: &mut PhotoProblems) {
     let found = photos(uploads, problems);
@@ -365,20 +365,27 @@ pub(super) fn bring_back(
     }
 }
 
-/// Puts the logo of a restored profile in `uploads`, from the first of `sources`
-/// that has it. It has a fixed name, so another pondok's may be in its place;
-/// if no source has it, that one stays. It is copied, so that doing it again
-/// after a power cut gives the same.
+/// Whether a name in `uploads` is that of the logo. Unlike a photo it has a fixed
+/// name, so its content may change.
+pub(super) fn is_logo(name: &str) -> bool {
+    name.strip_prefix("logo.").is_some_and(|extension| {
+        !extension.is_empty() && extension.bytes().all(|b| b.is_ascii_alphanumeric())
+    })
+}
+
+/// Puts the logo of `source` in `uploads`, in the place of the one there, which
+/// may be that of another pondok. If `source` has none, that one stays. It is
+/// copied, so that doing it again after a power cut gives the same.
 pub(super) fn replace_logo(
-    sources: [&Path; 2],
+    source: &Path,
     uploads: &Path,
     logo: &str,
     problems: &mut PhotoProblems,
 ) {
-    let found = sources.map(|source| source.join(logo));
-    let Some(from) = found.into_iter().find(|path| path.is_file()) else {
+    let from = source.join(logo);
+    if !from.is_file() {
         return;
-    };
+    }
     let put = || {
         let temporary = Scratch(uploads.join(temporary_name(PHOTO)));
         write_synced(&from, &temporary.0)?;
@@ -410,9 +417,16 @@ fn copy_photo(
     target: &Path,
     changed: &mut BTreeSet<PathBuf>,
 ) -> anyhow::Result<()> {
-    // Photos never change, so only a copy that was cut short is made again.
-    let size = fs::metadata(source)?.len();
-    if fs::metadata(copy).is_ok_and(|metadata| metadata.len() >= size) {
+    let have = if relative.to_str().is_some_and(is_logo) {
+        // At most 1 MB, see the setup wizard.
+        let content = fs::read(source)?;
+        fs::read(copy).is_ok_and(|copy| copy == content)
+    } else {
+        // Photos never change, so only a copy that was cut short is made again.
+        let size = fs::metadata(source)?.len();
+        fs::metadata(copy).is_ok_and(|metadata| metadata.len() >= size)
+    };
+    if have {
         return Ok(());
     }
     let below = make_folders(target, relative, changed)?;
