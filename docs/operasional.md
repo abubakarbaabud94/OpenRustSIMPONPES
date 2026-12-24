@@ -272,6 +272,9 @@ halaman **Backup**, bagian **Daftar file**, dan di folder `backups` di dalam fol
 | Sebelum pembaruan | saat versi baru mengubah susunan database | 5 terakhir |
 | Sebelum pemulihan | saat memulihkan data | 5 terakhir |
 
+Setelah data dipulihkan, program langsung membuat backup harian baru, walaupun hari itu sudah ada.
+Setelah itu, backup harian dari sebelum pemulihan tidak disalin lagi ke folder kedua.
+
 File backup otomatis berisi database, **tanpa foto**. Foto disalin terpisah ke `backups/uploads`.
 
 ### Backup lengkap
@@ -323,7 +326,7 @@ Yang perlu diketahui:
 | Backup belum berhasil sejak … | Buka **Backup**, baca sebabnya, lalu tekan **Buat backup sekarang**. |
 | Backup terakhir gagal: … | Baca sebabnya di belakang tulisan itu, misalnya disk penuh. Betulkan, lalu tekan **Buat backup sekarang**. |
 | Folder backup kedua tidak bisa ditulis. | Pasang flashdisknya. Kalau baru diganti, simpan ulang foldernya. Di layanan Windows, periksa langkah `icacls`. |
-| Jam PC sepertinya salah. … | Betulkan tanggal dan jam PC. Pada PC lama, baterai jam di papan induk sering sudah habis. |
+| Jam PC sepertinya salah. … | Betulkan tanggal dan jam PC. Pada PC lama, baterai jam di papan induk sering sudah habis. Kalau jam sudah benar tetapi peringatan masih ada, **pindahkan file yang disebut** dari folder `backups` ke folder lain. Peringatannya lalu hilang. Jangan hapus file itu sebelum yakin ada backup lain. |
 | Ada foto yang tidak ikut dibackup | Databasenya tetap dibackup. Baca foto mana yang bermasalah di keterangannya. |
 | Status backup tidak bisa dibaca. … | Buka **Backup** untuk melihat rinciannya. Kalau halaman itu juga bermasalah, database mungkin rusak: salin seluruh folder data ke tempat lain dulu, lalu lihat [bagian 6](#program-tidak-mau-berjalan-karena-database-rusak). |
 
@@ -348,12 +351,21 @@ Setelah itu:
 - **WhatsApp berada di mode Manual**, supaya pesan lama tidak terkirim ulang. Tagihan bulan yang
   hilang dibuat lagi oleh program, dan wali mungkin sudah pernah menerima pesannya. Periksa daftar
   pesan dulu sebelum kembali ke **API resmi** (lihat [panduan WhatsApp](whatsapp.md)).
+- **Akun dan persetujuan wali juga kembali seperti di backup itu.** Buka **Pengguna**: akun yang
+  dinonaktifkan setelah tanggal backup aktif lagi, dan password yang diganti kembali ke yang lama.
+  Wali yang mengirim `BERHENTI` setelah tanggal itu terdaftar lagi: buka **Ubah wali**, lalu hilangkan
+  centang **Wali sudah setuju menerima pesan WhatsApp**.
 - Catat ulang pembayaran dan setoran yang terjadi setelah tanggal backup.
 - Baca pemberitahuan di halaman **Backup**, lalu tekan **Tutup pemberitahuan**.
 
 Data yang tadi diganti tidak langsung hilang. Program membuat backup **Sebelum pemulihan** dulu,
 dan file itu bisa dipulihkan dengan cara yang sama. Kalau database lama rusak sehingga tidak bisa
 dibackup, salinan mentahnya disimpan di `backups/rusak-…` dan tidak pernah dihapus program.
+
+Kalau tertulis "Pemulihan dibatalkan. Data lama tetap dipakai. Sebabnya: backup lain masih
+berjalan, …", biasanya folder kedua tidak menjawab. Di halaman **Backup**, kosongkan **Folder kedua**
+dan tekan **Simpan folder**. Nyalakan ulang PC server, lalu pulihkan lagi. Setelah itu isi lagi
+folder keduanya.
 
 ### Program tidak mau berjalan karena database rusak
 
@@ -384,7 +396,7 @@ backup itu hilang.
    cd ~/openrustsimponpes
    sudo ./openrustsimponpes uninstall-service
    mv data data-lama
-   mkdir data
+   mkdir -m 700 data
    cp data-lama/config.toml data/
    ```
 
@@ -758,6 +770,10 @@ Tunggu beberapa menit. Kalau tetap tidak bisa, lihat galatnya ([bagian 4](#4-men
 | port 8080 tidak bisa dipakai | Program lain memakai port itu. Tutup program itu, atau ganti port ([bagian 4](#mengganti-port-atau-memindah-folder-program)). |
 | gagal membaca versi database … | Database rusak. Ikuti [langkah di bagian 6](#program-tidak-mau-berjalan-karena-database-rusak). |
 | Database ini dibuat oleh versi program yang lebih baru. … | Program yang terpasang lebih lama dari datanya. Pasang versi terbaru, atau ikuti [Kembali ke versi lama](#kembali-ke-versi-lama). |
+| Backup sebelum migrasi gagal, jadi database tidak diubah. … | Terjadi setelah memperbarui program. Data tidak berubah. Baca sebabnya di belakang tulisan itu, misalnya disk penuh. Betulkan, lalu jalankan lagi. |
+| gagal menjalankan migrasi database … | Database gagal disesuaikan dengan versi baru. Baca sebabnya, misalnya disk penuh, lalu jalankan lagi. Kalau tetap gagal, ikuti [Kembali ke versi lama](#kembali-ke-versi-lama). |
+| Pemulihan gagal dan belum bisa dibatalkan. … | Program sengaja tidak berjalan, supaya data baru tidak hilang. Kosongkan tempat di disk, dan pastikan folder `data/restore` bisa ditulis. Jalankan lagi. **Jangan menghapus folder `restore`.** |
+| Pemulihan dibatalkan, tetapi file database lama belum bisa dikembalikan … | Sebagian data lama masih ada di folder `data/restore/lama`, jadi **jangan menghapus folder `restore`**. Pastikan folder data bisa ditulis dan disk tidak penuh, lalu jalankan lagi. |
 
 ### Muncul Pengaturan awal, padahal dulu sudah diisi
 
@@ -765,7 +781,8 @@ Tunggu beberapa menit. Kalau tetap tidak bisa, lihat galatnya ([bagian 4](#4-men
 Adanya file `data.db` tidak berarti apa-apa, karena file itu bisa saja yang baru.
 
 Buka folder `backups` di dalam folder data. Selama Pengaturan awal belum diisi, program tidak membuat
-backup, jadi file `.zip` di sana pasti dari data yang lama:
+backup harian, jadi file `.zip` di sana hampir selalu dari data yang lama. Kecuali file berakhiran
+`-migrasi.zip`: isinya bisa kosong, dan kalau kosong ditolak waktu dipulihkan. Pakai file lain.
 
 - **Ada file `.zip`**: foldernya benar, tetapi databasenya hilang. Ikuti
   [langkah di bagian 6](#program-tidak-mau-berjalan-karena-database-rusak).
