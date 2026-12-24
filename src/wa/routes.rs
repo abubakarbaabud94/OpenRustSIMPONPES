@@ -88,6 +88,7 @@ struct SettingsPage<'a> {
     secret_mask: Option<String>,
     /// The full address for Meta, once the public address is saved.
     webhook_url: Option<String>,
+    quick_tunnel: bool,
     frequencies: &'a [RekapFrequency],
     messages: Vec<Message<'a>>,
     error: Option<&'a str>,
@@ -115,14 +116,14 @@ async fn page(
             Message { kind, text, meta }
         })
         .collect();
+    let address = tunnel::public_url(&state.pool).await?;
     let html = SettingsPage {
         user: Some(user),
         fields,
         token_mask,
         secret_mask,
-        webhook_url: tunnel::public_url(&state.pool)
-            .await?
-            .map(|address| tunnel::webhook_url(&address)),
+        webhook_url: address.as_deref().map(tunnel::webhook_url),
+        quick_tunnel: address.as_deref().is_some_and(tunnel::is_quick_tunnel),
         frequencies: &RekapFrequency::ALL,
         messages,
         error,

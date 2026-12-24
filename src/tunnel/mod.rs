@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
-use reqwest::{Client, StatusCode, Url};
+use reqwest::{Client, Response as Answer, StatusCode, Url};
 use sqlx::SqlitePool;
 
 use crate::audit;
@@ -29,12 +29,18 @@ const NONCE_LIFE: Duration = Duration::from_secs(60);
 const TIMEOUT: Duration = Duration::from_secs(10);
 /// The most of an answer that is read.
 const MAX_ANSWER_BYTES: usize = 1024;
+/// Cloudflare may refuse a request that does not say who makes it.
+const USER_AGENT: &str = concat!("OpenRustSIMPONPES/", env!("CARGO_PKG_VERSION"));
+/// Set by Cloudflare on the answers its protection gives itself.
+const MITIGATED: &str = "cf-mitigated";
+/// The end of the addresses of Cloudflare's quick tunnels, which do not last.
+const QUICK_TUNNEL: &str = ".trycloudflare.com";
 
 const TIMED_OUT: &str = "Alamat tidak menjawab (waktu habis). Periksa apakah tunnel berjalan.";
 const NO_CONNECTION: &str = "Alamat tidak bisa dihubungi. Periksa ejaan alamat, sambungan internet \
      PC server, dan apakah tunnel berjalan.";
-const UNFINISHED: &str = "Pemeriksaan tidak bisa diselesaikan. Webhook menjawab, tetapi halaman \
-     lain tidak memberi jawaban, jadi belum pasti apakah tertutup. Coba periksa lagi.";
+const UNFINISHED: &str = "Pemeriksaan tidak bisa diselesaikan. Webhook menjawab, tetapi belum \
+     bisa dipastikan apakah halaman lain tertutup. Coba periksa lagi.";
 
 /// 128 random bits in hex. No `Debug`, so that it does not reach a log.
 pub struct Nonce(String);
@@ -47,11 +53,25 @@ impl Nonce {
 
 /// The nonce of the latest check, and when it was made. Kept in memory only.
 #[derive(Default)]
-pub struct Probe(Mutex<Option<(String, Instant)>>);
+pub struct Probe {
+    nonce: Mutex<Option<(String, Instant)>>,
+    /// Held during a check, so that no other one replaces its nonce.
+    turn: tokio::sync::Mutex<()>,
+}
 
 impl Probe {
     fn live(&self) -> MutexGuard<'_, Option<(String, Instant)>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.nonce.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A whole check of `base`: one at a time, so that a second one waits. Its
+    /// nonce is dead once it is over.
+    pub async fn run(&self, client: &Client, base: &str) -> Reach {
+        let _turn = self.turn.lock().await;
+        let nonce = self.issue();
+        let reach = check(client, base, &nonce).await;
+        self.end(&nonce);
+        reach
     }
 
     /// A new nonce, which replaces the one before it.
@@ -95,7 +115,10 @@ impl Probe {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UrlError {
     NotHttps,
+    /// An IP address, `localhost`, or a name without a domain.
     NotADomain,
+    /// Meant as a domain name, but not one that can be used.
+    BadName,
     HasPath,
     HasPort,
     HasUser,
@@ -108,6 +131,10 @@ impl fmt::Display for UrlError {
             UrlError::NotADomain => {
                 "Pakai nama domain, misalnya sim.pondok.id, bukan alamat IP atau localhost"
             }
+            UrlError::BadName => {
+                "Nama domain tidak valid. Contoh: sim.pondok.id (huruf, angka, dan tanda \
+                 hubung saja)"
+            }
             UrlError::HasPath => "Tulis alamatnya saja, tanpa apa pun setelah nama domain",
             UrlError::HasPort => "Alamat tidak boleh berisi nomor port",
             UrlError::HasUser => "Alamat tidak boleh berisi nama pengguna atau kata sandi",
@@ -116,7 +143,7 @@ impl fmt::Display for UrlError {
 }
 
 /// Whether it is a name such as `sim.pondok.id`, which no IP address is.
-fn domain_name(host: &str) -> bool {
+fn domain_name(host: &str) -> Result<(), UrlError> {
     let label = |label: &str| {
         (1..=63).contains(&label.len())
             && !label.starts_with('-')
@@ -125,14 +152,20 @@ fn domain_name(host: &str) -> bool {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-')
     };
-    let last = host.rsplit('.').next().unwrap_or_default();
-    host.len() <= 253
-        && host.contains('.')
-        && host.split('.').all(label)
-        && !last.bytes().all(|b| b.is_ascii_digit())
-        && last != "localhost"
-        // What a browser would read as an address, such as `0x7f.0x1`.
-        && Url::parse(&format!("https://{host}")).is_ok_and(|url| url.domain() == Some(host))
+    // As a browser reads it, which takes `0x7f.0x1` for an IP address.
+    let parsed = Url::parse(&format!("https://{host}"));
+    let ip = parsed.as_ref().is_ok_and(|url| url.domain().is_none());
+    if host.is_empty() || ip || host == "localhost" || host.ends_with(".localhost") {
+        return Err(UrlError::NotADomain);
+    }
+    if host.len() > 253 || !host.split('.').all(label) {
+        return Err(UrlError::BadName);
+    }
+    let named = parsed.is_ok_and(|url| url.domain() == Some(host));
+    if !host.contains('.') || !named {
+        return Err(UrlError::NotADomain);
+    }
+    Ok(())
 }
 
 /// The address as it is stored: `https://` and a domain name, nothing else.
@@ -159,15 +192,18 @@ pub fn parse_public_url(value: &str) -> Result<String, UrlError> {
         return Err(UrlError::HasPort);
     }
     let host = host.to_ascii_lowercase();
-    if !domain_name(&host) {
-        return Err(UrlError::NotADomain);
-    }
+    domain_name(&host)?;
     Ok(format!("{SCHEME}{host}"))
 }
 
 /// The saved public address.
 pub async fn public_url(pool: &SqlitePool) -> anyhow::Result<Option<String>> {
     app_settings::get(pool, ADDRESS_KEY).await
+}
+
+/// Whether `address` changes every time its tunnel is started.
+pub fn is_quick_tunnel(address: &str) -> bool {
+    address.ends_with(QUICK_TUNNEL)
 }
 
 /// What is given to Meta.
@@ -217,6 +253,7 @@ pub enum Reach {
 pub fn client(base: &str) -> Client {
     let mut client = Client::builder()
         .timeout(TIMEOUT)
+        .user_agent(USER_AGENT)
         .redirect(reqwest::redirect::Policy::none())
         .tls_backend_preconfigured(tls_config());
     let loopback = Url::parse(base)
@@ -233,28 +270,38 @@ enum Said {
     Reply,
     Healthy,
     Other,
+    /// Trouble or protection on the way, which says nothing about what is
+    /// behind it.
+    Unsure,
 }
 
 async fn ask(client: &Client, url: String) -> Result<Said, reqwest::Error> {
     let mut response = client.get(url).send().await?;
+    let status = response.status();
+    let mitigated = response.headers().contains_key(MITIGATED);
+    let not_ours = if mitigated { Said::Unsure } else { Said::Other };
     // The program answers both with 200, so nothing else needs to be read.
-    if response.status() != StatusCode::OK {
-        return Ok(Said::Other);
+    if status != StatusCode::OK {
+        let trouble = status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS;
+        return Ok(if trouble { Said::Unsure } else { not_ours });
     }
+    Ok(match body_of(&mut response).await? {
+        Some(body) if body == REPLY.as_bytes() => Said::Reply,
+        Some(body) if body == HEALTHY.as_bytes() => Said::Healthy,
+        _ => not_ours,
+    })
+}
+
+/// The body, or `None` if it is longer than what is read of an answer.
+async fn body_of(response: &mut Answer) -> Result<Option<Vec<u8>>, reqwest::Error> {
     let mut body = Vec::new();
     while let Some(piece) = response.chunk().await? {
         if body.len() + piece.len() > MAX_ANSWER_BYTES {
-            return Ok(Said::Other);
+            return Ok(None);
         }
         body.extend_from_slice(&piece);
     }
-    Ok(if body == REPLY.as_bytes() {
-        Said::Reply
-    } else if body == HEALTHY.as_bytes() {
-        Said::Healthy
-    } else {
-        Said::Other
-    })
+    Ok(Some(body))
 }
 
 /// For the server log, without the address: its query holds the nonce.
@@ -285,6 +332,7 @@ pub async fn check(client: &Client, base: &str, nonce: &Nonce) -> Reach {
         Ok(Said::Reply | Said::Healthy) => Reach::WholeProgram,
         // Only an answer shows that the rest is closed.
         Ok(Said::Other) => Reach::WebhookOnly,
+        Ok(Said::Unsure) => Reach::Unreachable(UNFINISHED.to_owned()),
         Err(error) => {
             note(error);
             Reach::Unreachable(UNFINISHED.to_owned())

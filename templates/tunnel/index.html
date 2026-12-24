@@ -30,9 +30,7 @@
   </label>
   <button type="submit">Simpan</button>
 </form>
-{% if quick_tunnel %}
-<p class="error">Alamat ini berubah setiap kali tunnel dijalankan. Tidak bisa dipakai untuk mode API.</p>
-{% endif %}
+{% include "tunnel/quick_warning.html" %}
 {% if let Some(url) = webhook_url %}
 <p>URL webhook: <code>{{ url }}</code></p>
 <p class="muted">Pemeriksaan membuka alamat ini dari internet dan bisa makan waktu sampai 20 detik.</p>
@@ -47,16 +45,22 @@
   <li>Pasang <code>cloudflared</code> di PC server.</li>
   <li>Jalankan <code>cloudflared tunnel login</code>, lalu <code>cloudflared tunnel create pondok</code>.</li>
   <li>Jalankan <code>cloudflared tunnel route dns pondok sim.pondok.id</code>.</li>
-  <li>Isi <code>config.yml</code> milik cloudflared agar hanya webhook yang terbuka:
-    <pre>tunnel: pondok
-credentials-file: (file .json dari langkah 2)
+  <li>Buat file <code>config.yml</code> di folder <code>.cloudflared</code> (tempat file .json tadi), agar hanya webhook yang terbuka:
+    <pre>tunnel: (ID tunnel dari langkah 2)
+credentials-file: (lokasi lengkap file .json dari langkah 2)
 ingress:
   - hostname: sim.pondok.id
     path: ^/wa/webhook$
     service: http://localhost:{{ port }}
   - service: http_status:404</pre>
   </li>
-  <li>Jalankan tunnel, pasang sebagai layanan agar hidup sendiri, lalu simpan alamatnya di atas dan tekan "Periksa tunnel".</li>
+  <li>Coba jalankan dengan <code>cloudflared tunnel run pondok</code> dan biarkan jendelanya terbuka. Simpan alamatnya di atas, lalu tekan "Periksa tunnel".</li>
+  <li>Kalau sudah berhasil, tutup jendela itu dan pasang tunnel sebagai layanan agar hidup sendiri saat PC dinyalakan: <code>cloudflared service install</code>. Layanan membaca <code>config.yml</code> dari folder lain, jadi perintah itu perlu dilengkapi:
+    <ul>
+      <li>Linux: <code>sudo cloudflared --config /home/NAMA/.cloudflared/config.yml service install</code> (ganti NAMA dengan nama pengguna Linux).</li>
+      <li>Windows: jalankan di Command Prompt sebagai Administrator, lalu ikuti <a href="https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/local-management/as-a-service/windows/">petunjuk Cloudflare untuk Windows</a> (file dipindah ke folder sistem dan pengaturan layanan diubah). Tanpa itu tunnel tidak berjalan sendiri.</li>
+    </ul>
+  </li>
 </ol>
 <p><a href="https://github.com/abubakarbaabud94/OpenRustSIMPONPES/blob/main/docs/operasional.md">Panduan lengkap</a></p>
 {% endblock %}

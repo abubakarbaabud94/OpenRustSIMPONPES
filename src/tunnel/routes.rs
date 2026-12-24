@@ -14,8 +14,6 @@ use crate::auth::{self, CurrentUser, Role};
 use crate::error::AppError;
 
 const PAGE_PATH: &str = "/akses-luar";
-/// The end of the addresses of Cloudflare's quick tunnels, which do not last.
-const QUICK_TUNNEL: &str = ".trycloudflare.com";
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -52,9 +50,7 @@ async fn page(state: &AppState, user: &CurrentUser, said: Said<'_>) -> Result<Re
         user: Some(user),
         typed: said.typed.or(address.as_deref()).unwrap_or_default(),
         webhook_url: address.as_deref().map(super::webhook_url),
-        quick_tunnel: address
-            .as_deref()
-            .is_some_and(|address| address.ends_with(QUICK_TUNNEL)),
+        quick_tunnel: address.as_deref().is_some_and(super::is_quick_tunnel),
         port: state.port,
         reach: said.reach,
         error: said.error,
@@ -126,9 +122,8 @@ async fn check(State(state): State<AppState>, user: CurrentUser) -> Result<Respo
         };
         return page(&state, &user, said).await;
     };
-    let nonce = state.tunnel.issue();
-    let reach = super::check(&super::client(&address), &address, &nonce).await;
-    state.tunnel.end(&nonce);
+    let client = super::client(&address);
+    let reach = state.tunnel.run(&client, &address).await;
     let said = Said {
         reach: Some(reach),
         ..Said::default()

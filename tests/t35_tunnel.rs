@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::Request;
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::routing::any;
 use common::{TestApp, TestResponse};
@@ -98,11 +98,14 @@ fn url_rules() {
         ("https://127.1", NotADomain),
         ("https://0x7f.0x1", NotADomain),
         ("https://[::1]", NotADomain),
-        ("https://sim.pondok.id.", NotADomain),
-        ("https://sim..pondok.id", NotADomain),
-        ("https://-sim.pondok.id", NotADomain),
-        ("https://sim pondok.id", NotADomain),
-        ("https://sim%2epondok.id", NotADomain),
+        ("https://sim.pondok.id.", BadName),
+        ("https://sim..pondok.id", BadName),
+        ("https://-sim.pondok.id", BadName),
+        ("https://sim pondok.id", BadName),
+        ("https://sim%2epondok.id", BadName),
+        ("https:// sim.pondok.id", BadName),
+        ("https://sim.pondók.id", BadName),
+        ("https://sim_1.pondok.id", BadName),
         ("https://sim.pondok.id/wa/webhook", HasPath),
         ("https://sim.pondok.id//", HasPath),
         ("https://sim.pondok.id?a=1", HasPath),
@@ -114,6 +117,21 @@ fn url_rules() {
         ("https://admin:rahasia@sim.pondok.id", HasUser),
     ] {
         assert_eq!(tunnel::parse_public_url(typed), Err(error), "{typed}");
+    }
+}
+
+#[test]
+fn a_bad_name_is_not_called_an_address() {
+    let said = |typed| tunnel::parse_public_url(typed).unwrap_err().to_string();
+    assert_eq!(
+        said("https://sim.pondók.id"),
+        "Nama domain tidak valid. Contoh: sim.pondok.id (huruf, angka, dan tanda hubung saja)"
+    );
+    for typed in ["https://192.168.1.10", "https://localhost"] {
+        assert_eq!(
+            said(typed),
+            "Pakai nama domain, misalnya sim.pondok.id, bukan alamat IP atau localhost"
+        );
     }
 }
 
@@ -203,6 +221,8 @@ async fn health_is_open_before_the_setup() {
 #[derive(Clone)]
 enum Answer {
     Say(u16, String),
+    /// Like `Say`, marked as answered by Cloudflare's protection.
+    Challenge(u16, String),
     Redirect(&'static str),
     /// Closes the connection without a word.
     Hang,
@@ -242,6 +262,11 @@ async fn stand_in(
                 let text = match answer(&path) {
                     Answer::Say(status, body) => format!(
                         "HTTP/1.1 {status} X\r\nContent-Length: {}\r\n\
+                         Connection: close\r\n\r\n{body}",
+                        body.len()
+                    ),
+                    Answer::Challenge(status, body) => format!(
+                        "HTTP/1.1 {status} X\r\ncf-mitigated: challenge\r\nContent-Length: {}\r\n\
                          Connection: close\r\n\r\n{body}",
                         body.len()
                     ),
@@ -337,6 +362,35 @@ async fn reach_is_told_apart() {
 }
 
 #[tokio::test]
+async fn trouble_on_the_way_does_not_mean_closed() {
+    let challenge = |status, body: &str| Answer::Challenge(status, body.to_owned());
+    for health in [
+        say(500, ""),
+        say(502, "Bad gateway"),
+        say(503, ""),
+        say(504, ""),
+        say(530, ""),
+        say(429, ""),
+        challenge(403, "Just a moment..."),
+        challenge(403, &"x".repeat(5000)),
+        challenge(200, "Just a moment..."),
+    ] {
+        let (got, asked) = reach(say(200, REPLY), health).await;
+        // Said so that it is true although something did answer.
+        assert!(
+            matches!(&got, Reach::Unreachable(text)
+                if text.contains(UNFINISHED) && !text.contains("tidak memberi jawaban")),
+            "{got:?}"
+        );
+        assert_eq!(asked.len(), 2);
+    }
+    for health in [say(403, ""), say(404, ""), Answer::Redirect("/login")] {
+        let (got, _) = reach(say(200, REPLY), health).await;
+        assert_eq!(got, Reach::WebhookOnly);
+    }
+}
+
+#[tokio::test]
 async fn nothing_listening_is_unreachable() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -390,6 +444,64 @@ async fn the_page_checks_through_the_program() {
         assert_eq!(after.body, "ok");
     }
     assert_eq!(audited(&app).await, Vec::<String>::new());
+}
+
+/// The second waits, so that its nonce does not replace the first one's.
+#[tokio::test]
+async fn one_check_at_a_time() {
+    let app = logged_in("admin").await;
+    // Slow enough that the two would overlap.
+    let slow = build_router(app.state.clone()).layer(middleware::from_fn(
+        |request: Request<Body>, next: Next| async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            next.run(request).await
+        },
+    ));
+    let (base, seen) = serve(slow).await;
+    store(&app, &base).await;
+    let (first, second) = tokio::join!(app.post_form(CHECK, &[]), app.post_form(CHECK, &[]));
+    assert_shows(&first, WHOLE);
+    assert_shows(&second, WHOLE);
+    let paths: Vec<String> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|target| target.split('?').next().unwrap().to_owned())
+        .collect();
+    assert_eq!(paths, ["/wa/webhook", "/health", "/wa/webhook", "/health"]);
+}
+
+#[tokio::test]
+async fn the_check_says_who_is_asking() {
+    let agents: Arc<Mutex<Vec<String>>> = Arc::default();
+    let log = agents.clone();
+    let router = Router::new().fallback(move |headers: HeaderMap| {
+        let agent = headers
+            .get(header::USER_AGENT)
+            .map(|value| value.to_str().unwrap().to_owned());
+        log.lock().unwrap().push(agent.unwrap_or_default());
+        async { REPLY }
+    });
+    let (base, _) = serve(router).await;
+    let nonce = Probe::default().issue();
+    tunnel::check(&tunnel::client(&base), &base, &nonce).await;
+    let wanted = concat!("OpenRustSIMPONPES/", env!("CARGO_PKG_VERSION"));
+    assert_eq!(*agents.lock().unwrap(), [wanted, wanted]);
+}
+
+#[tokio::test]
+async fn the_page_tells_how_to_run_the_tunnel() {
+    let app = logged_in("admin").await;
+    let res = app.get(PAGE).await;
+    for text in [
+        "cloudflared tunnel run pondok",
+        "cloudflared service install",
+        "--config /home/NAMA/.cloudflared/config.yml service install",
+        "as-a-service/windows/",
+        "tunnel: (ID tunnel dari langkah 2)",
+    ] {
+        assert_shows(&res, text);
+    }
 }
 
 #[tokio::test]
@@ -463,7 +575,13 @@ async fn a_quick_tunnel_address_is_warned_about() {
     let address = "https://acak-kata.trycloudflare.com";
     let res = app.post_form(PAGE, &[("address", address)]).await;
     assert_eq!(res.status, StatusCode::SEE_OTHER, "{}", res.body);
-    assert_shows(&app.get(PAGE).await, QUICK_WARNING);
+    for path in [PAGE, "/wa/pengaturan"] {
+        assert_shows(&app.get(path).await, QUICK_WARNING);
+    }
+    app.post_form(PAGE, &[("address", ADDRESS)]).await;
+    for path in [PAGE, "/wa/pengaturan"] {
+        assert!(!app.get(path).await.body.contains(QUICK_WARNING), "{path}");
+    }
 }
 
 #[tokio::test]

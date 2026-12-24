@@ -46,6 +46,7 @@
   </label>
   <p class="muted">Bila kosong di mode API, dibuat otomatis saat disimpan.</p>
   <p>URL webhook: <code>{% if let Some(url) = webhook_url %}{{ url }}{% else %}&lt;alamat&gt;/wa/webhook{% endif %}</code></p>
+  {% include "tunnel/quick_warning.html" %}
   <p class="muted">Butuh alamat tetap dari named tunnel. Lihat panduan.</p>
   <p><a href="/akses-luar">Atur alamat di halaman Akses dari luar</a></p>
   <label>Versi Graph API
