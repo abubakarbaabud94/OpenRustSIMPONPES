@@ -6,6 +6,12 @@
 {% if missing_account %}
 <p class="error">Rekening tujuan belum diisi. <a href="/keuangan/pengaturan">Isi di pengaturan keuangan</a>.</p>
 {% endif %}
+{% if let Some(backup) = backup %}
+{% if backup.has_warnings() %}
+{% include "backup/warnings.html" %}
+<p><a href="/backup">Buka halaman Backup</a></p>
+{% endif %}
+{% endif %}
 {% if registrations > 0 %}
 <p><a href="/wa/pendaftaran">{{ registrations }} permintaan pendaftaran WhatsApp menunggu</a></p>
 {% endif %}

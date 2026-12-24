@@ -8,7 +8,8 @@ use crate::db;
 /// Adds one entry. `action` is `create`, `update`, `delete`, `deactivate`,
 /// `activate`, `reset_password`, `import`, for guardians `attach`, `detach`,
 /// `set_primary` or `stop`, or for WhatsApp registrations `approve`, `reject` or
-/// `stop`. `detail` must never hold a password or a
+/// `stop`, or for backups `download` (and `update`
+/// for the second folder). `detail` must never hold a password or a
 /// password hash.
 ///
 /// Takes the pool, or a transaction so that the entry is stored together with

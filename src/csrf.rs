@@ -20,7 +20,9 @@ pub async fn refuse_cross_site(request: Request, next: Next) -> Result<Response,
 
 /// Browsers name the page a request comes from. Clients that send none of these
 /// headers are not browsers, so no other site can be steering them.
-fn is_cross_site(headers: &HeaderMap) -> bool {
+///
+/// Also for the few reads that cost much, such as the full backup.
+pub fn is_cross_site(headers: &HeaderMap) -> bool {
     if headers
         .get("Sec-Fetch-Site")
         .is_some_and(|site| site == "cross-site")

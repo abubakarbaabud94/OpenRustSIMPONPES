@@ -1560,6 +1560,7 @@ dependencies = [
  "clap",
  "csv",
  "encoding_rs",
+ "futures-core",
  "futures-util",
  "hmac",
  "local-ip-address",

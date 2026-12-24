@@ -10,6 +10,7 @@ use sqlx::SqlitePool;
 
 use crate::assets;
 use crate::auth::routes as auth_routes;
+use crate::backup::routes as backup_routes;
 use crate::config::DataDir;
 use crate::csrf;
 use crate::error::AppError;
@@ -76,6 +77,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(finance_routes::router())
         .merge(hafalan_routes::router())
         .merge(wa_routes::router())
+        .merge(backup_routes::router())
         .route("/health", get(health))
         .route("/static/{*path}", get(assets::serve))
         .fallback(not_found)

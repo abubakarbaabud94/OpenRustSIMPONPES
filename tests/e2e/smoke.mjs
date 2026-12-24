@@ -788,12 +788,28 @@ try {
   await open('/wa/antrean', 'wa-antrean');
   await expectText('Terkirim', 'Ditandai manual');
 
-  // 20. An ustadz may not open the WhatsApp settings.
+  // 20. Backups: one is made, the full one is downloaded.
+  await follow(link('Backup'), '/backup');
+  await expectText('File backup berisi data santri dan token WhatsApp');
+  await capture('backup');
+  await follow(button('Buat backup sekarang'), '/backup');
+  await expectText('Backup dibuat.', 'Tanpa foto bukti transfer');
+  await capture('backup-dibuat');
+  const [full] = await Promise.all([page.waitForEvent('download'), link('Unduh backup lengkap').click()]);
+  assert.match(full.suggestedFilename(), /^openrustsimponpes-\d{8}-\d{6}-lengkap\.zip$/);
+  assert.equal(readFileSync(await full.path()).subarray(0, 2).toString(), 'PK');
+  await page.getByLabel('Folder kedua').fill('/tidak/ada/folder-backup-yang-panjang-sekali-namanya');
+  await Promise.all([page.waitForNavigation(), button('Simpan folder').click()]);
+  await expectText('Folder itu tidak ada.');
+  await capture('backup-folder-ditolak');
+
+  // 21. An ustadz may not open the WhatsApp settings or the backups.
   await logout();
   await login(USTADZ);
   assert.equal(await link('WhatsApp').count(), 0, 'no WhatsApp menu for an ustadz');
   await openRefused('/wa/pengaturan', 403, 'wa-pengaturan-ustadz-ditolak');
   await expectText('Akses ditolak');
+  await openRefused('/backup', 403, 'backup-ustadz-ditolak');
 
   console.log(`Lulus: ${shots} halaman, tangkapan layar di ${SCREENSHOTS}`);
 } catch (error) {

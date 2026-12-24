@@ -4,6 +4,7 @@
 //! full backup, made to be downloaded, holds them all.
 
 mod archive;
+pub mod routes;
 
 use std::fs;
 use std::io;
@@ -12,6 +13,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use serde_json::json;
 use sqlx::SqlitePool;
+use time::format_description::well_known::Rfc3339;
 use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time};
 use tokio::sync::{Mutex, MutexGuard};
 
@@ -37,6 +39,8 @@ const SECOND_NOT_FOUND: &str =
 /// How far ahead of the clock a daily backup may be dated and still count: the
 /// clock is set back a little now and then, and a name may be a second ahead.
 const CLOCK_SLACK: time::Duration = time::Duration::minutes(5);
+/// Without a daily backup for longer than this, the admin is warned.
+const OVERDUE_AFTER: time::Duration = time::Duration::hours(48);
 
 /// One backup at a time: the scheduler and a button must not write the same
 /// files. One program holds a data folder, so a lock inside it is enough.
@@ -89,6 +93,11 @@ pub struct Status {
     pub second_folder: Option<String>,
     /// Which photos could not be put in a backup.
     pub photo_error: Option<String>,
+    /// Set when there has been no daily backup for too long: the day of the
+    /// last one, or of the installation if there never was one.
+    pub overdue_since: Option<Date>,
+    /// Daily backups are dated well ahead of the clock, so the clock is behind.
+    pub clock_wrong: bool,
 }
 
 /// Why a second folder is not accepted. The messages are shown to the admin.
@@ -181,22 +190,48 @@ pub async fn run_daily(
 
 pub async fn status(pool: &SqlitePool) -> anyhow::Result<Status> {
     let data_dir = data_dir_of(pool).await?;
-    let local = local_time(OffsetDateTime::now_utc(), zone(pool).await);
+    let zone = zone(pool).await;
+    let local = local_time(OffsetDateTime::now_utc(), zone);
     let mut last_error = settings::get(pool, LAST_ERROR_KEY).await?;
-    let last_ok = match list_in_background(&data_dir).await {
-        Ok(entries) => newest_daily(entries, local).map(|entry| entry.created),
+    let entries = match list_in_background(&data_dir).await {
+        Ok(entries) => entries,
         Err(error) => {
             last_error = Some(format!("{error:#}"));
-            None
+            Vec::new()
         }
     };
+    let ahead = local.saturating_add(time::Duration::DAY);
+    let clock_wrong = entries
+        .iter()
+        .any(|entry| entry.kind == Kind::Harian && entry.created > ahead);
+    let last_ok = newest_daily(entries, local).map(|entry| entry.created);
+    let since = match last_ok {
+        Some(made) => Some(made),
+        None => installed_at(pool, zone).await?,
+    };
+    let overdue_since = since
+        .filter(|since| local - *since > OVERDUE_AFTER)
+        .map(PrimitiveDateTime::date);
     Ok(Status {
         last_ok,
         last_error,
         second_error: settings::get(pool, SECOND_ERROR_KEY).await?,
         second_folder: settings::get(pool, SECOND_FOLDER_KEY).await?,
         photo_error: settings::get(pool, PHOTO_ERROR_KEY).await?,
+        overdue_since,
+        clock_wrong,
     })
+}
+
+/// When the setup wizard was completed, in local time.
+async fn installed_at(pool: &SqlitePool, zone: Zone) -> anyhow::Result<Option<PrimitiveDateTime>> {
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT created_at FROM pondok_profile WHERE id = 1")
+            .fetch_optional(pool)
+            .await?;
+    Ok(stored
+        .and_then(|stored| OffsetDateTime::parse(&stored, &Rfc3339).ok())
+        .map(|at| local_time(at, zone)))
 }
 
 async fn list_in_background(data_dir: &DataDir) -> anyhow::Result<Vec<Entry>> {

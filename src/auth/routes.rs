@@ -16,6 +16,7 @@ use sqlx::SqlitePool;
 
 use super::{CurrentUser, SESSION_COOKIE, password, rate_limit, session, session_token};
 use crate::app::AppState;
+use crate::backup::routes::Health;
 use crate::error::AppError;
 use crate::finance::settings;
 use crate::wa::registration;
@@ -50,6 +51,8 @@ struct HomePage<'a> {
     missing_account: bool,
     /// How many WhatsApp registrations wait for the admin; 0 for others.
     registrations: i64,
+    /// What is wrong with the backups; only for admins.
+    backup: Option<Health>,
 }
 
 #[derive(Deserialize)]
@@ -174,6 +177,11 @@ pub async fn home(State(state): State<AppState>, user: CurrentUser) -> Result<Re
     } else {
         0
     };
+    let backup = if user.is_admin() {
+        Some(Health::read(&state.pool).await?)
+    } else {
+        None
+    };
     render(HomePage {
         user: Some(&user),
         full_name: &user.full_name,
@@ -181,6 +189,7 @@ pub async fn home(State(state): State<AppState>, user: CurrentUser) -> Result<Re
         qr_svg: &qr_svg,
         missing_account,
         registrations,
+        backup,
     })
 }
 

@@ -9,6 +9,7 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, Request, StatusCode, header};
+use axum::response::Response;
 use openrustsimponpes::app::{AppState, build_router};
 use openrustsimponpes::auth::{password, session};
 use openrustsimponpes::config::{self, DataDir};
@@ -234,7 +235,20 @@ impl TestApp {
     }
 
     /// Sends any request, adding the client address and the stored cookies.
-    pub async fn send(&self, mut req: Request<Body>) -> TestResponse {
+    pub async fn send(&self, req: Request<Body>) -> TestResponse {
+        let res = self.respond(req).await;
+        let status = res.status();
+        let headers = res.headers().clone();
+        let bytes = to_bytes(res.into_body(), usize::MAX).await.expect("body");
+        TestResponse {
+            status,
+            headers,
+            body: String::from_utf8_lossy(&bytes).into_owned(),
+        }
+    }
+
+    /// Like [`TestApp::send`], with the body still to be read, for downloads.
+    pub async fn respond(&self, mut req: Request<Body>) -> Response {
         req.extensions_mut()
             .insert(ConnectInfo(SocketAddr::new(self.ip, 50000)));
         let cookie = self
@@ -251,15 +265,8 @@ impl TestApp {
         }
 
         let res = self.router.clone().oneshot(req).await.expect("response");
-        let status = res.status();
-        let headers = res.headers().clone();
-        self.store_cookies(&headers);
-        let bytes = to_bytes(res.into_body(), usize::MAX).await.expect("body");
-        TestResponse {
-            status,
-            headers,
-            body: String::from_utf8_lossy(&bytes).into_owned(),
-        }
+        self.store_cookies(res.headers());
+        res
     }
 
     fn store_cookies(&self, headers: &HeaderMap) {
