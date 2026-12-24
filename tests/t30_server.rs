@@ -11,6 +11,7 @@ use axum::http::{Request, StatusCode};
 use common::TestApp;
 use hmac::{Hmac, KeyInit, Mac};
 use openrustsimponpes::app::build_router;
+use openrustsimponpes::backup;
 use openrustsimponpes::config::DataDir;
 use openrustsimponpes::db;
 use openrustsimponpes::lock::{self, LockError};
@@ -59,6 +60,8 @@ async fn health(port: u16) -> Option<String> {
 
 /// A server running in this process, and the lifecycle of each of its cycles.
 struct Server {
+    /// The cycle that [`start`] already waited for.
+    first: Option<Lifecycle>,
     port: u16,
     stop: CancellationToken,
     cycles: mpsc::UnboundedReceiver<Lifecycle>,
@@ -66,26 +69,47 @@ struct Server {
 }
 
 async fn start(data_dir: PathBuf) -> Server {
-    let port = free_port();
-    let stop = CancellationToken::new();
-    let (report, cycles) = mpsc::unbounded_channel();
-    let task = tokio::spawn(server::run_observed(
-        options(data_dir, port),
-        stop.clone(),
-        move |lifecycle| {
-            let _ = report.send(lifecycle.clone());
-        },
-    ));
-    Server {
-        port,
-        stop,
-        cycles,
-        task,
+    start_on(data_dir, std::iter::repeat_with(free_port).take(10)).await
+}
+
+/// Starts on the first of `ports` that the server can take. A port found free
+/// may be taken by another test before the server gets it.
+async fn start_on(data_dir: PathBuf, ports: impl IntoIterator<Item = u16>) -> Server {
+    for port in ports {
+        let stop = CancellationToken::new();
+        let (report, mut cycles) = mpsc::unbounded_channel();
+        let task = tokio::spawn(server::run_observed(
+            options(data_dir.clone(), port),
+            stop.clone(),
+            move |lifecycle| {
+                let _ = report.send(lifecycle.clone());
+            },
+        ));
+        match timeout(LIMIT, cycles.recv()).await.expect("starts in time") {
+            Some(first) => {
+                return Server {
+                    first: Some(first),
+                    port,
+                    stop,
+                    cycles,
+                    task,
+                };
+            }
+            // It ended without ever serving.
+            None => {
+                let error = task.await.unwrap().unwrap_err().to_string();
+                assert!(error.contains("tidak bisa dipakai"), "{error}");
+            }
+        }
     }
+    panic!("no port could be taken");
 }
 
 impl Server {
     async fn next_cycle(&mut self) -> Lifecycle {
+        if let Some(first) = self.first.take() {
+            return first;
+        }
         timeout(LIMIT, self.cycles.recv())
             .await
             .expect("a cycle in time")
@@ -161,15 +185,148 @@ async fn a_folder_in_use_without_a_server_is_an_error() {
     let data_dir = DataDir::new(tmp.path().join("data"));
     data_dir.ensure().unwrap();
     let _held = lock::acquire(&data_dir).unwrap();
+    // Held and never answering, so that no other test's server can be there.
+    let silent = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let started = std::time::Instant::now();
     let run = server::run(
-        options(data_dir.root.clone(), free_port()),
+        options(data_dir.root.clone(), port),
         CancellationToken::new(),
     );
-    let error = timeout(LIMIT, run).await.unwrap().unwrap_err();
+    let error = timeout(3 * LIMIT, run).await.unwrap().unwrap_err();
     assert_eq!(
         error.to_string(),
         "Folder data sedang dipakai program lain."
     );
+    // The other program had time to finish starting.
+    assert!(started.elapsed() >= Duration::from_secs(10));
+}
+
+#[tokio::test]
+async fn a_second_run_waits_for_the_first_to_answer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = DataDir::new(tmp.path().join("data"));
+    data_dir.ensure().unwrap();
+    // The first copy: it holds the folder but does not serve yet.
+    let _held = lock::acquire(&data_dir).unwrap();
+    let port = free_port();
+    let run = tokio::spawn(server::run(
+        options(data_dir.root.clone(), port),
+        CancellationToken::new(),
+    ));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!run.is_finished(), "gave up at once");
+    let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let _ = stream.read(&mut [0; 1024]);
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nok");
+        }
+    });
+    timeout(LIMIT, run)
+        .await
+        .expect("finds it")
+        .unwrap()
+        .expect("is not an error");
+}
+
+/// Some browser launchers block until the browser is closed, so the message
+/// must be there before.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_second_start_speaks_before_it_opens_the_browser() {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::{Command, Stdio};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let mut server = start(data.clone()).await;
+    server.next_cycle().await;
+    // A launcher that takes a while. The `webbrowser` crate waits for a text
+    // browser, which it knows by name.
+    let browser = tmp.path().join("lynx");
+    std::fs::write(&browser, "#!/bin/sh\nsleep 8\n").unwrap();
+    std::fs::set_permissions(&browser, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut second = Command::new(env!("CARGO_BIN_EXE_openrustsimponpes"))
+        .arg("--data-dir")
+        .arg(&data)
+        .args(["--port", &server.port.to_string()])
+        .env("BROWSER", &browser)
+        .env("DISPLAY", ":99")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = second.stdout.take().unwrap();
+    let line = tokio::task::spawn_blocking(move || {
+        let mut line = String::new();
+        BufReader::new(stdout).read_line(&mut line).unwrap();
+        line
+    });
+    let line = timeout(LIMIT, line).await;
+    let _ = second.kill();
+    let _ = second.wait();
+    server.stop().await;
+    assert_eq!(line.expect("in time").unwrap(), "Program sudah berjalan.\n");
+}
+
+#[tokio::test]
+async fn a_port_taken_in_between_is_skipped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let taken = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+    let taken_port = taken.local_addr().unwrap().port();
+    let mut server = start_on(tmp.path().join("data"), [taken_port, free_port()]).await;
+    server.next_cycle().await;
+    assert_ne!(server.port, taken_port);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn start_empties_the_temporary_folder_but_a_second_start_does_not() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let data_dir = DataDir::new(data.clone());
+    data_dir.ensure().unwrap();
+    std::fs::write(data_dir.tmp.join("sisa"), "x").unwrap();
+    let mut server = start(data.clone()).await;
+    server.next_cycle().await;
+    assert!(!data_dir.tmp.join("sisa").exists());
+
+    std::fs::write(data_dir.tmp.join("dipakai"), "x").unwrap();
+    server::run(options(data, server.port), CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(data_dir.tmp.join("dipakai").exists());
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_started_server_makes_the_daily_backup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = DataDir::new(tmp.path().join("data"));
+    data_dir.ensure().unwrap();
+    let pool = db::connect(&data_dir).await.unwrap();
+    sqlx::query(
+        "INSERT INTO pondok_profile(id, name, created_at) \
+         VALUES (1, 'Pondok Uji', '2026-01-01T00:00:00Z')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+
+    let mut server = start(data_dir.root.clone()).await;
+    server.next_cycle().await;
+    timeout(LIMIT, async {
+        while backup::list(&data_dir).unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("a backup in time");
+    server.stop().await;
 }
 
 /// Takes half a second for everything, and says when a send has started.

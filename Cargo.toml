@@ -42,4 +42,5 @@ cfb = "0.17"
 futures-util = "0.3.34"
 rust_xlsxwriter = "0.107.0"
 tempfile = "3.27.0"
+time = { version = "0.3.55", features = ["macros"] }
 tower = { version = "0.5.3", features = ["util"] }

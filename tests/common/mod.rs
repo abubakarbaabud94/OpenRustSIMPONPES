@@ -61,7 +61,7 @@ impl TestApp {
         let data_dir = DataDir::new(tmp.path().join("data"));
         data_dir.ensure().expect("data dir");
         config::load_or_create(&data_dir).expect("config");
-        let pool = db::connect(&data_dir.db_path).await.expect("database");
+        let pool = db::connect(&data_dir).await.expect("database");
         let wa = Arc::new(FakeTransport::default());
         let state = AppState {
             pool,

@@ -15,6 +15,8 @@ pub struct DataDir {
     pub db_path: PathBuf,
     pub uploads: PathBuf,
     pub backups: PathBuf,
+    /// Work files; emptied when the server starts.
+    pub tmp: PathBuf,
     pub config_file: PathBuf,
 }
 
@@ -24,6 +26,7 @@ impl DataDir {
             db_path: root.join("data.db"),
             uploads: root.join("uploads"),
             backups: root.join("backups"),
+            tmp: root.join("tmp"),
             config_file: root.join("config.toml"),
             root,
         }
@@ -31,11 +34,24 @@ impl DataDir {
 
     /// Creates the data folder and its subfolders.
     pub fn ensure(&self) -> anyhow::Result<()> {
-        for dir in [&self.root, &self.uploads, &self.backups] {
+        for dir in [&self.root, &self.uploads, &self.backups, &self.tmp] {
             fs::create_dir_all(dir)
                 .with_context(|| format!("gagal membuat folder {}", dir.display()))?;
         }
         Ok(())
+    }
+
+    /// Removes what an earlier run left in the temporary folder. Only for the
+    /// program that holds the lock on the data folder.
+    pub fn clear_tmp(&self) -> anyhow::Result<()> {
+        match fs::remove_dir_all(&self.tmp) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                // Not worth refusing to start for.
+                eprintln!("failed to empty {}: {error}", self.tmp.display());
+            }
+            _ => {}
+        }
+        self.ensure()
     }
 }
 

@@ -1,31 +1,89 @@
 //! SQLite connection pool and embedded migrations.
 
-use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Context;
 use sqlx::SqlitePool;
+use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use time::format_description::well_known::{Iso8601, Rfc3339};
 use time::{Date, OffsetDateTime, UtcOffset};
 
-/// Opens (or creates) the database and applies pending migrations.
-pub async fn connect(path: &Path) -> anyhow::Result<SqlitePool> {
-    let options = SqliteConnectOptions::new()
-        .filename(path)
-        .create_if_missing(true)
-        .journal_mode(SqliteJournalMode::Wal)
-        .foreign_keys(true)
-        .busy_timeout(Duration::from_millis(5000));
-    let pool = SqlitePoolOptions::new()
-        .connect_with(options)
-        .await
-        .with_context(|| format!("gagal membuka database {}", path.display()))?;
-    sqlx::migrate!()
+use crate::backup::{self, Kind};
+use crate::config::DataDir;
+
+static MIGRATOR: Migrator = sqlx::migrate!();
+
+/// Opens (or creates) the database of the data folder and applies pending
+/// migrations. A database with data in it is backed up first.
+pub async fn connect(data_dir: &DataDir) -> anyhow::Result<SqlitePool> {
+    if data_dir.db_path.exists() && needs_migration(data_dir).await? {
+        backup::create_without_migrating(data_dir, Kind::Migrasi, OffsetDateTime::now_utc())
+            .await
+            .context("Backup sebelum migrasi gagal, jadi database tidak diubah.")?;
+    }
+    let pool = open(
+        data_dir,
+        options(data_dir)
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal),
+    )
+    .await?;
+    MIGRATOR
         .run(&pool)
         .await
         .context("gagal menjalankan migrasi database")?;
     Ok(pool)
+}
+
+/// Opens the existing database as it is, without migrating it.
+pub async fn open_unmigrated(data_dir: &DataDir) -> anyhow::Result<SqlitePool> {
+    open(data_dir, options(data_dir)).await
+}
+
+fn options(data_dir: &DataDir) -> SqliteConnectOptions {
+    SqliteConnectOptions::new()
+        .filename(&data_dir.db_path)
+        .foreign_keys(true)
+        .busy_timeout(Duration::from_millis(5000))
+}
+
+async fn open(data_dir: &DataDir, options: SqliteConnectOptions) -> anyhow::Result<SqlitePool> {
+    SqlitePoolOptions::new()
+        .connect_with(options)
+        .await
+        .with_context(|| format!("gagal membuka database {}", data_dir.db_path.display()))
+}
+
+/// Whether there are migrations to apply to a database that was migrated
+/// before. Fails for a database of a newer program, without touching it.
+async fn needs_migration(data_dir: &DataDir) -> anyhow::Result<bool> {
+    let pool = open_unmigrated(data_dir).await?;
+    let applied = async {
+        let migrated: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = '_sqlx_migrations')",
+        )
+        .fetch_one(&pool)
+        .await?;
+        if !migrated {
+            return Ok(Vec::new());
+        }
+        sqlx::query_scalar::<_, i64>("SELECT version FROM _sqlx_migrations WHERE success")
+            .fetch_all(&pool)
+            .await
+    }
+    .await;
+    pool.close().await;
+    let applied = applied.context("gagal membaca versi database")?;
+    let latest = MIGRATOR.iter().map(|migration| migration.version).max();
+    anyhow::ensure!(
+        applied.iter().max().copied() <= latest,
+        "Database ini dibuat oleh versi program yang lebih baru. Pakai program versi terbaru."
+    );
+    Ok(!applied.is_empty()
+        && MIGRATOR
+            .iter()
+            .any(|migration| !applied.contains(&migration.version)))
 }
 
 /// How times are stored: RFC 3339 UTC text, whole seconds.

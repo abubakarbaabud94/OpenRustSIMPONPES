@@ -1,22 +1,25 @@
-//! The background task that makes the monthly bills and the recaps of hafalan.
-//! Only the server starts it.
+//! The background task that makes the monthly bills, the recaps of hafalan and
+//! the daily backup. Only the server starts it.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use sqlx::SqlitePool;
-use time::Date;
+use time::{Date, OffsetDateTime};
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 
 use super::{billing, clock, settings};
+use crate::backup;
+use crate::config::DataDir;
 use crate::wa::notify;
 
 const EVERY: Duration = Duration::from_secs(60 * 60);
 
 /// Does the due work now and every 60 minutes after, until `stop` is cancelled;
 /// a run that has started is finished. Must be called within a tokio runtime.
-pub fn spawn(pool: SqlitePool, stop: CancellationToken) -> JoinHandle<()> {
+pub fn spawn(pool: SqlitePool, data_dir: Arc<DataDir>, stop: CancellationToken) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(EVERY);
         // After the PC slept, one run is enough.
@@ -33,6 +36,11 @@ pub fn spawn(pool: SqlitePool, stop: CancellationToken) -> JoinHandle<()> {
             match settings::zone(&pool).await {
                 Ok(zone) => run_once(&pool, clock::local_today(zone)).await,
                 Err(error) => eprintln!("failed to read the time zone: {error:?}"),
+            }
+            // After the bills, so that today's backup has them.
+            if let Err(error) = backup::run_daily(&pool, &data_dir, OffsetDateTime::now_utc()).await
+            {
+                eprintln!("failed to back up: {error:?}");
             }
         }
     })

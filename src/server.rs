@@ -9,7 +9,7 @@ use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use tokio::time::timeout;
@@ -31,8 +31,11 @@ const REQUESTS_WAIT: Duration = Duration::from_secs(10);
 const TASKS_WAIT: Duration = Duration::from_secs(45);
 /// How long the database may take to close.
 const CLOSE_WAIT: Duration = Duration::from_secs(5);
-/// How long a program that holds the data folder may take to answer.
+/// How long one request to a program that holds the data folder may take.
 const HEALTH_WAIT: Duration = Duration::from_secs(2);
+/// How long such a program is given to answer: it may still be starting, as
+/// after a double click.
+const START_WAIT: Duration = Duration::from_secs(10);
 
 pub struct ServeOptions {
     pub data_dir: PathBuf,
@@ -99,6 +102,7 @@ pub async fn run_observed(
         }
         Err(error) => return Err(error.into()),
     };
+    data_dir.clear_tmp()?;
     let config = config::load_or_create(&data_dir)?;
     let port = options.port.unwrap_or(config.port);
     // Kept open across restarts; each cycle serves a copy of it.
@@ -139,7 +143,7 @@ async fn cycle(
     open_browser: bool,
     observe: &(impl Fn(&Lifecycle) + Send),
 ) -> anyhow::Result<()> {
-    let pool = db::connect(&data_dir.db_path).await?;
+    let pool = db::connect(data_dir).await?;
     let setup_code = if setup::is_done(&pool).await? {
         SetupCode::none()
     } else {
@@ -161,8 +165,9 @@ async fn cycle(
         std::thread::spawn(move || open(&local_url));
     }
 
-    // Monthly bills, including those missed while the program was not running.
-    let scheduler = scheduler::spawn(pool.clone(), lifecycle.stop.clone());
+    // Monthly bills, including those missed while the program was not running,
+    // and the daily backup.
+    let scheduler = scheduler::spawn(pool.clone(), data_dir.clone(), lifecycle.stop.clone());
     let state = AppState {
         wa: Arc::new(GraphTransport::new(pool.clone())),
         pool: pool.clone(),
@@ -233,19 +238,22 @@ fn open(url: &str) {
 /// For a second start: if the program that holds the data folder answers on
 /// `port`, shows it; otherwise the folder is in use by something else.
 async fn point_to_running(port: u16, open_browser: bool) -> anyhow::Result<()> {
-    let running = tokio::task::spawn_blocking(move || {
-        let running = answers_health(port);
-        if running && open_browser {
+    tokio::task::spawn_blocking(move || {
+        let deadline = Instant::now() + START_WAIT;
+        while !answers_health(port) {
+            if Instant::now() >= deadline {
+                return Err(LockError::Held.into());
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        // Said first, as some browser launchers block until closed.
+        println!("Program sudah berjalan.");
+        if open_browser {
             open(&format!("http://127.0.0.1:{port}/"));
         }
-        running
+        Ok(())
     })
-    .await?;
-    if !running {
-        return Err(LockError::Held.into());
-    }
-    println!("Program sudah berjalan.");
-    Ok(())
+    .await?
 }
 
 /// Whether `GET /health` on this PC answers `ok`. Plain sockets, so that no
