@@ -168,23 +168,8 @@ didaftarkan, kecuali akun WhatsApp-nya dihapus lebih dulu.
 2. Catat **Phone Number ID** dan **WABA ID** (Messaging account ID) yang tampil di sana. Pakai
    ID nomor pondok, **bukan** ID nomor uji (test number).
 3. **Nomor itu masih harus didaftarkan ke Cloud API.** Menurut Meta, menambahkan dan
-   memverifikasi nomor di dashboard belum cukup, dan pendaftaran hanya bisa lewat API. Program
-   ini belum melakukannya. Setelah punya token (4.3), jalankan **sekali** di Command Prompt
-   Windows (bukan PowerShell) atau terminal Linux. Ganti `PHONE_NUMBER_ID`, `TOKEN`, dan
-   `123456` (PIN 6 angka; **catat PIN itu**). Untuk nomor baru, PIN-nya bebas Anda pilih. Kalau
-   nomor itu **sudah punya verifikasi dua langkah** (two-step verification), isi PIN **yang sudah
-   ada**, jangan menebak: tiap PIN yang salah memakai satu dari 10 percobaan di bawah. PIN diatur
-   di **WhatsApp Manager** → **Account tools** → **Phone numbers** → pilih nomornya →
-   **Two-step verification**. Kalau PIN-nya lupa, ikuti
-   [panduan Meta](https://developers.facebook.com/documentation/business-messaging/whatsapp/business-phone-numbers/phone-numbers).
-
-   ```sh
-   curl "https://graph.facebook.com/v26.0/PHONE_NUMBER_ID/register" -H "Authorization: Bearer TOKEN" -H "Content-Type: application/json" -d "{\"messaging_product\":\"whatsapp\",\"pin\":\"123456\"}"
-   ```
-
-   Jangan mengulang-ulang kalau gagal: Meta membatasi 10 percobaan per nomor dalam 72 jam. Kalau
-   langkah ini terlewat, pengiriman **berhenti sementara** dengan kode `(#133010)` dan pesannya
-   tetap **Menunggu** (lihat bagian 9).
+   memverifikasi nomor di dashboard belum cukup, dan pendaftaran hanya bisa lewat API. Program ini
+   melakukannya dengan tombol **Daftarkan nomor**, setelah pengaturannya diisi (bagian 4.8).
 
 ### 4.3. Membuat token tetap (System User)
 
@@ -312,49 +297,16 @@ Meta mengirim pesan dari wali ke **URL webhook** program, jadi program harus pun
 `https://` yang tetap. Alamat sementara yang berubah-ubah tidak cukup.
 
 **Yang dibuka ke internet cukup satu alamat: `/wa/webhook`.** Halaman masuk, data santri, dan
-keuangan tetap hanya bisa dibuka dari jaringan pondok. Langkah di bawah mengatur seperti itu.
+keuangan tetap hanya bisa dibuka dari jaringan pondok.
 
-Sebelum mulai:
-
-- **Selesaikan dulu pengaturan awal program** (membuat akun admin).
-- Pasang tunnel **di komputer server itu sendiri**, dan pakai **hanya `cloudflared`** dari
-  Cloudflare, bukan program tunnel lain.
-
-Sumber: [Set up Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/setup/) dan
-[Create a tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/get-started/create-remote-tunnel/)
-(diperiksa 24 Desember 2026).
-
-1. Di dashboard Cloudflare: **Networking** → **Tunnels** → **Create Tunnel**, beri nama.
-2. Pilih sistem operasi komputer server, lalu jalankan perintah **Install and Run** yang
-   ditampilkan di komputer itu. Jaga token tunnel: siapa pun yang memilikinya bisa menjalankan
-   tunnel Anda.
-3. Setelah tunnel tersambung, buka tunnel itu → **Routes** → **Add route** →
-   **Published application**.
-4. Isi subdomain (misalnya `wa`) dan pilih domain Anda.
-5. Pada isian path, tulis persis:
-
-   ```
-   ^/wa/webhook$
-   ```
-
-   **Jangan dikosongkan.** Menurut
-   [dokumentasi Cloudflare](https://developers.cloudflare.com/tunnel/advanced/local-management/configuration-file/)
-   (diperiksa 24 Desember 2026), path dibaca sebagai regular expression, dan aturan tanpa path
-   cocok dengan **semua** alamat. Tanda `^` dan `$` berarti "persis alamat ini". Dokumentasi itu
-   menjelaskan file konfigurasi `cloudflared`; aturan isian di dashboard tidak ditulis terpisah,
-   jadi **pemeriksaan di bawah wajib dilakukan**.
-6. **Service URL**: `http://localhost:8080` (sesuaikan kalau port program diubah).
-7. Tekan **Add route**.
-
-URL webhook Anda menjadi `https://wa.domainanda.com/wa/webhook`.
-
-**Periksa dari HP dengan data seluler** (bukan Wi-Fi pondok):
-
-- `https://wa.domainanda.com/login` dan `https://wa.domainanda.com/` harus **tidak ditemukan**
-  (404). Kalau halaman masuk program muncul, path belum benar: betulkan sebelum lanjut.
-- Alamat webhook-nya sendiri diuji Meta saat Anda menyimpannya di bagian 4.9. Kalau Meta tidak
-  bisa memverifikasi padahal program sudah di mode **API resmi** dan verify token-nya sama,
-  periksa lagi isian path.
+1. Selesaikan dulu pengaturan awal program (membuat akun admin).
+2. Buka menu **Akses dari luar** di program. Ikuti langkah Cloudflare Tunnel di halaman itu.
+   Penjelasan yang lebih lengkap ada di
+   [Panduan Operasional bagian 9](operasional.md#9-akses-dari-luar-tunnel).
+3. Simpan alamatnya, lalu tekan **Periksa tunnel**. Hasilnya harus **Tersambung. Hanya webhook yang
+   terbuka.**
+4. Salin **URL webhook** yang tampil di halaman itu, misalnya
+   `https://sim.pondok.id/wa/webhook`. Alamat ini dipakai di bagian 4.9.
 
 Jangan memasang halaman login Cloudflare Access di depan `/wa/webhook`, karena Meta tidak bisa
 melewatinya.
@@ -392,19 +344,22 @@ diperiksa 24 Desember 2026):
 
 1. **Buat aplikasi Access dulu**: **Zero Trust** → **Access controls** → **Applications** →
    **Create new application** → **Self-hosted and private** → **Add public hostname**. Isi
-   subdomain dan domain yang sama, kosongkan path. Di **Access policies**, izinkan hanya email
+   subdomain dan domain yang sama dengan tunnel, kosongkan path. Di **Access policies**, izinkan hanya email
    pengurus yang perlu.
 2. Buka aplikasi itu lagi (**Edit**) → **Destinations** → **Public path overrides** →
    **Manage public paths**, tambahkan `/wa/webhook` saja. Tanpa ini, pesan dari wali tidak masuk.
-3. **Baru setelah itu** ubah route di tunnel: kosongkan path.
-4. Periksa dari HP dengan data seluler: `https://wa.domainanda.com/login` harus menampilkan
-   halaman Cloudflare Access, bukan halaman masuk program.
+3. **Baru setelah itu** hapus baris `path:` dari `config.yml` milik tunnel, lalu mulai ulang
+   layanannya ([caranya](operasional.md#mengubah-pengaturan-tunnel)).
+4. Periksa dari HP dengan data seluler: `https://sim.pondok.id/login` harus menampilkan halaman
+   Cloudflare Access, bukan halaman masuk program. Kalau yang muncul halaman masuk program, segera
+   kembalikan baris `path:`.
 
 ### 4.8. Mengisi pengaturan di program
 
-**Sebelum pindah dari Manual ke API resmi, bersihkan dulu daftar Kirim pesan.** Semua pesan yang
-masih **Menunggu** dan dibuat dalam 14 hari terakhir akan langsung dikirim program. Yang tidak
-ingin dikirim: tekan **Sudah dikirim** atau **Keluarkan dari daftar**. Pesan yang lebih lama
+**Kalau masih ada pesan yang Menunggu**, program meminta Anda memilih saat pindah dari Manual ke API
+resmi: **Kirim … pesan yang menunggu**, atau **Jangan kirim, tandai gagal**. Lihat dulu daftarnya
+lewat tautan **Lihat daftar pesan**. Kalau sebagian sudah pernah dikirim dengan tangan, tekan **Sudah
+dikirim** pada pesan itu dulu. Pesan yang dibuat lebih dari 14 hari lalu tidak dikirim, tetapi
 menjadi **Gagal** dengan "Tidak terkirim dalam 14 hari".
 
 **Tunggu sampai keempat template disetujui Meta** (bagian 4.6) sebelum memilih **API resmi**.
@@ -414,7 +369,7 @@ Di **Pengaturan WhatsApp**:
 
 1. **Mode**: **API resmi**.
 2. **Token akses**, **Phone Number ID**, **App Secret**: isi (wajib). **WABA ID**: isi untuk catatan
-   (boleh kosong).
+   dan untuk tombol **Sambungkan webhook** (boleh kosong).
 3. **Verify token**: biarkan kosong, program membuatnya saat disimpan.
 4. **Versi Graph API** dan **Bahasa template**: biarkan `v26.0` dan `id`.
 5. **Batas penerima per 24 jam**: biarkan `250` (lihat bagian 5).
@@ -423,6 +378,21 @@ Di **Pengaturan WhatsApp**:
 
 Setelah disimpan, token dan App Secret hanya tampil sebagai `••••` dan empat karakter terakhir.
 Kosongkan isiannya kalau tidak diubah. Salin **Verify token** yang sekarang terisi.
+
+**Lalu daftarkan nomornya, sekali saja.** Di bawah pengaturan sekarang ada bagian **Hubungkan ke
+Meta**:
+
+1. Isi **PIN verifikasi dua langkah (6 angka)**. Untuk nomor baru, PIN-nya bebas Anda pilih.
+   **Catat PIN itu**, karena program tidak menyimpannya. Kalau nomor itu **sudah punya verifikasi
+   dua langkah** (two-step verification), isi PIN **yang sudah ada**, jangan menebak. PIN diatur di
+   **WhatsApp Manager** → **Account tools** → **Phone numbers** → pilih nomornya → **Two-step
+   verification**. Kalau PIN-nya lupa, ikuti
+   [panduan Meta](https://developers.facebook.com/documentation/business-messaging/whatsapp/business-phone-numbers/phone-numbers).
+2. Tekan **Daftarkan nomor**, lalu tunggu jawabannya.
+
+Jangan mengulang-ulang kalau gagal: Meta membatasi 10 percobaan per nomor dalam 72 jam. Kalau
+langkah ini terlewat, pengiriman **berhenti sementara** dengan kode `(#133010)` dan pesannya tetap
+**Menunggu** (lihat bagian 9).
 
 ### 4.9. Menyambungkan webhook
 
@@ -438,6 +408,9 @@ Sumber: [Create a webhook endpoint](https://developers.facebook.com/documentatio
    aplikasi, dan alamat penghapusan data
    ([rincian](https://developers.facebook.com/documentation/development/create-an-app/whatsapp-use-case)).
    Menurut Meta, sebagian pesan webhook tidak dikirim selama aplikasi masih mode pengembangan.
+5. Di **Pengaturan WhatsApp**, bagian **Hubungkan ke Meta**, tekan **Sambungkan webhook**, cukup
+   sekali. Tombolnya hanya ada kalau **WABA ID** sudah diisi dan disimpan. Tanpa langkah ini, pesan
+   dari HP wali bisa tidak sampai ke program.
 
 ### 4.10. Uji coba
 
@@ -458,12 +431,8 @@ menyetujui HP Anda bisa mengganti nomor wali itu. Pakai HP yang nomornya belum t
    dan tekan **Batalkan tagihan**, lalu di **Ubah data santri** ganti statusnya dari `aktif`
    supaya tidak ikut ditagih bulan depan.
 
-Kalau pesan uji dari dashboard Meta masuk tetapi pesan dari HP tidak, daftarkan aplikasi ke akun
-WhatsApp Business Anda, sekali saja (`WABA_ID` dan `TOKEN` diganti):
-
-```sh
-curl -X POST "https://graph.facebook.com/v26.0/WABA_ID/subscribed_apps" -H "Authorization: Bearer TOKEN"
-```
+Kalau pesan uji dari dashboard Meta masuk tetapi pesan dari HP tidak, tekan **Sambungkan webhook**
+(bagian 4.9), lalu kirim lagi dari HP.
 
 ### Coexistence dan library tidak resmi
 
@@ -654,8 +623,8 @@ pesan yang dikirim, termasuk balasan. Pesannya tetap **Menunggu**.
 
 1. Baca keterangan di pesan tersebut.
 2. Token (biasanya kode 190): buat token baru (4.3). Pembayaran (kode 131042): periksa cara
-   pembayaran. Nomor belum didaftarkan ke Cloud API (kode 133010): jalankan langkah 3 di bagian
-   4.2. Akun dibatasi (368 atau 131031): periksa pemberitahuan di akun Meta.
+   pembayaran. Nomor belum didaftarkan ke Cloud API (kode 133010): tekan **Daftarkan nomor**
+   (bagian 4.8). Akun dibatasi (368 atau 131031): periksa pemberitahuan di akun Meta.
 3. Buka **Pengaturan WhatsApp**, isi yang perlu diganti, tekan **Simpan**. Program langsung
    mencoba lagi. Tanpa disimpan pun program mencoba lagi setiap 15 menit.
 
@@ -671,7 +640,7 @@ Daftar kode: [WhatsApp error codes](https://developers.facebook.com/documentatio
 - **Kalau ada salinan yang hilang**, segera cabut token di Meta: **Business settings** →
   **Users** → **System users** → pilih → **Revoke tokens**. Ganti juga (reset)
   App Secret di **App settings** → **Basic**, lalu isi yang baru di **Pengaturan WhatsApp**.
-- Jangan membagikan token, App Secret, token tunnel, atau PIN nomor.
+- Jangan membagikan token, App Secret, file tunnel (`.json` dan `cert.pem`), atau PIN nomor.
 
 ## 11. Tanya jawab
 

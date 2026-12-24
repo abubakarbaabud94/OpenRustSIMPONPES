@@ -2,7 +2,7 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use axum::http::{StatusCode, header};
@@ -560,6 +560,21 @@ async fn temp_file_deleted_after_commit() {
     );
 }
 
+/// Opens a folder such that its time can be changed.
+fn open_folder(path: &Path) -> fs::File {
+    let mut options = fs::OpenOptions::new();
+    #[cfg(unix)]
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Without this flag Windows opens files only.
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        options.write(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+    }
+    options.open(path).unwrap()
+}
+
 #[tokio::test]
 async fn old_temp_files_are_deleted_when_the_page_is_opened() {
     let app = app_with_admin().await;
@@ -575,10 +590,7 @@ async fn old_temp_files_are_deleted_when_the_page_is_opened() {
     for i in 0..20 {
         let stuck = uploads.join(format!("import-stuck{i}"));
         fs::create_dir(&stuck).unwrap();
-        fs::File::open(&stuck)
-            .unwrap()
-            .set_modified(yesterday)
-            .unwrap();
+        open_folder(&stuck).set_modified(yesterday).unwrap();
     }
     upload(&app, &csv(&["1;A;L;;;;"])).await;
     let fresh: Vec<PathBuf> = temp_files(&app).into_iter().filter(|p| *p != old).collect();

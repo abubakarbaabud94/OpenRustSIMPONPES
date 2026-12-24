@@ -1,0 +1,4 @@
+# Every file as it is, also on Windows. The migrations are part of the program
+# with their checksums: with other line ends, a backup made on Windows would not
+# fit a program built on Linux.
+* -text

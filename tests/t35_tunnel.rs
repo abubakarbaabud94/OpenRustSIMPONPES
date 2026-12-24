@@ -495,12 +495,40 @@ async fn the_page_tells_how_to_run_the_tunnel() {
     let res = app.get(PAGE).await;
     for text in [
         "cloudflared tunnel run pondok",
-        "cloudflared service install",
-        "--config /home/NAMA/.cloudflared/config.yml service install",
-        "as-a-service/windows/",
+        "sudo cloudflared --config /home/NAMA/.cloudflared/config.yml service install",
         "tunnel: (ID tunnel dari langkah 2)",
+        "Nyalakan ulang PC, lalu tekan \"Periksa tunnel\" sekali lagi.",
     ] {
         assert_shows(&res, text);
+    }
+    // By itself it reads no configuration, on either system.
+    assert!(
+        !res.body
+            .contains("<code>cloudflared service install</code>")
+    );
+}
+
+/// The part of the guide that the page leads to is there, with the commands.
+#[tokio::test]
+async fn the_page_leads_to_the_windows_steps_of_the_guide() {
+    const HEADING: &str = "Tunnel sebagai layanan di Windows";
+    let app = logged_in("admin").await;
+    let res = app.get(PAGE).await;
+    // As GitHub makes it from the heading.
+    let anchor = HEADING.to_lowercase().replace(' ', "-");
+    assert_shows(&res, &format!("docs/operasional.md#{anchor}\""));
+    let guide = include_str!("../docs/operasional.md");
+    let steps = guide
+        .split_once(&format!("\n### {HEADING}\n"))
+        .expect("the heading")
+        .1;
+    let steps = steps.split("\n### ").next().unwrap();
+    for command in [
+        "cloudflared.exe service install",
+        r"--config=C:\Windows\System32\config\systemprofile\.cloudflared\config.yml tunnel run",
+        "as-a-service/windows/",
+    ] {
+        assert!(steps.contains(command), "{command}");
     }
 }
 

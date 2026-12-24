@@ -469,7 +469,9 @@ async fn catch_up_of_a_large_pondok_is_fast() {
     let elapsed = started.elapsed();
     println!("catch-up of 3 periods for 2000 santri: {elapsed:?}");
     assert_eq!(result.iter().map(|(_, r)| r.created).sum::<u64>(), 6000);
-    assert!(elapsed.as_secs_f64() < 5.0, "{elapsed:?}");
+    // Only to catch a mistake that grows with the square of the santri: the
+    // machines of the CI are slow.
+    assert!(elapsed.as_secs_f64() < 30.0, "{elapsed:?}");
     let sql = "SELECT COUNT(DISTINCT unique_code) FROM bills";
     assert_eq!(count(&app, sql).await, 6000);
 }

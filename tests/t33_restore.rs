@@ -933,7 +933,7 @@ async fn a_restore_without_any_copy_of_the_old_data_is_cancelled() {
     let start = tmp.path().join("awal");
     confirmed(&start).await;
     for how in [None, Some("header")] {
-        let root = tmp.path().join(format!("{how:?}"));
+        let root = tmp.path().join(how.unwrap_or("utuh"));
         copy_tree(&start, &root);
         let data_dir = DataDir::new(root);
         if let Some(how) = how {

@@ -1,6 +1,7 @@
 // Browser test of a fresh installation on a phone-sized screen: setup wizard,
 // users, master data, import, guardians, the finance pages as the treasurer,
-// what an ustadz may see, the hafalan pages and WhatsApp.
+// what an ustadz may see, the hafalan pages, WhatsApp, backup and restore, and
+// access from outside.
 //
 // Run with tests/e2e/run.sh. It also starts tests/e2e/stub.mjs in the place of
 // Meta; a server started by hand must be given that stub too, see run.sh, and
@@ -626,7 +627,13 @@ try {
   assert.match(await page.getByLabel('Verify token').inputValue(), /^[0-9a-f]{32}$/);
   await capture('wa-pengaturan-api');
 
-  // The number is registered and the webhook subscribed, once each.
+  // The number is registered, after a wrong PIN, and the webhook subscribed.
+  const WRONG_PIN = '864209';
+  await page.getByLabel('PIN verifikasi dua langkah (6 angka)').fill(WRONG_PIN);
+  await Promise.all([page.waitForNavigation(), button('Daftarkan nomor').click()]);
+  await expectText('PIN salah', '(#133005)');
+  assert.ok(!(await page.content()).includes(WRONG_PIN), 'the PIN is shown');
+  await capture('wa-pengaturan-pin-salah');
   const PIN = '482913';
   await page.getByLabel('PIN verifikasi dua langkah (6 angka)').fill(PIN);
   await Promise.all([page.waitForNavigation(), button('Daftarkan nomor').click()]);
@@ -639,13 +646,14 @@ try {
   await capture('wa-pengaturan-webhook-tersambung');
   await page.reload();
   const { registered, subscribed } = await stubLog();
-  assert.deepEqual(registered, [
-    {
+  assert.deepEqual(
+    registered,
+    [WRONG_PIN, PIN].map((pin) => ({
       path: `/v26.0/${PHONE_ID}/register`,
       authorization: `Bearer ${TOKEN}`,
-      body: { messaging_product: 'whatsapp', pin: PIN },
-    },
-  ]);
+      body: { messaging_product: 'whatsapp', pin },
+    })),
+  );
   assert.deepEqual(subscribed, [
     { path: '/v26.0/999888777666555/subscribed_apps', authorization: `Bearer ${TOKEN}`, body: '' },
   ]);
@@ -833,7 +841,19 @@ try {
   await expectText('Folder itu tidak ada.');
   await capture('backup-folder-ditolak');
 
-  // 21. The full backup is put back: a text file is refused, the backup is
+  // 21. A santri gets another name after the backup.
+  const renameTo = async (name) => {
+    await page.goto(`${own}/ubah`);
+    await page.locator('[name=full_name]').fill(name);
+    await follow(button('Simpan'), own);
+  };
+  await renameTo('Ahmad Sesudah Backup');
+  await page.goto('/santri');
+  await expectText('Ahmad Sesudah Backup');
+  assert.ok(!(await text()).includes('Ahmad Fauzi'), 'the old name is still there');
+  await follow(link('Backup'), '/backup');
+
+  // The full backup is put back: a text file is refused, the backup is
   // checked, confirmed, and the server restarts by itself.
   await page.getByLabel('File backup (.zip)').setInputFiles(FIXTURE);
   await Promise.all([page.waitForNavigation(), button('Unggah dan periksa').click()]);
@@ -856,14 +876,54 @@ try {
   await capture('pulihkan-selesai');
   await follow(button('Tutup pemberitahuan'), '/');
   assert.equal(await page.getByText('Data dipulihkan dari backup').count(), 0);
+  // The name of the backup is back, and the later one is gone.
+  await page.goto('/santri');
+  await expectText('Ahmad Fauzi');
+  assert.ok(!(await text()).includes('Ahmad Sesudah Backup'), 'a change made after the backup is still there');
+  await capture('pulihkan-nama-lama');
 
-  // 22. An ustadz may not open the WhatsApp settings or the backups.
+  // 22. Access from outside: addresses that cannot be right are refused, and
+  // one that leads nowhere is told by the check.
+  await follow(link('Akses dari luar'), '/akses-luar');
+  await expectText('Nyalakan ulang PC, lalu tekan "Periksa tunnel" sekali lagi.');
+  assert.match(
+    await link('langkah untuk Windows di panduan').getAttribute('href'),
+    /docs\/operasional\.md#tunnel-sebagai-layanan-di-windows$/,
+  );
+  assert.equal(await button('Periksa tunnel').count(), 0, 'a check without an address');
+  await capture('akses-luar');
+  const address = page.getByLabel('Alamat (kosongkan untuk menghapus)');
+  const saveAddress = async (typed) => {
+    await address.fill(typed);
+    await Promise.all([page.waitForNavigation(), button('Simpan').click()]);
+  };
+  for (const [typed, why] of [
+    ['http://sim.pondok.example', 'Alamat harus diawali https://'],
+    ['https://192.168.1.10', 'bukan alamat IP atau localhost'],
+    ['https://sim.pondok.example/wa/webhook', 'Tulis alamatnya saja'],
+  ]) {
+    await saveAddress(typed);
+    await expectText(why);
+    assert.equal(await address.inputValue(), typed, 'what was typed is lost');
+  }
+  await capture('akses-luar-ditolak');
+  await saveAddress('https://sim.pondok.example');
+  await expectText('Alamat disimpan.', 'https://sim.pondok.example/wa/webhook');
+  await capture('akses-luar-disimpan');
+  await Promise.all([page.waitForNavigation(), button('Periksa tunnel').click()]);
+  await expectText('Alamat tidak bisa dihubungi.');
+  await capture('akses-luar-tidak-terhubung');
+  // The stand-in is the proxy, so the check went there and no further.
+  assert.deepEqual((await stubLog()).outside, ['sim.pondok.example:443']);
+
+  // 23. An ustadz may not open the WhatsApp settings, the backups or this page.
   await logout();
   await login(USTADZ);
   assert.equal(await link('WhatsApp').count(), 0, 'no WhatsApp menu for an ustadz');
   await openRefused('/wa/pengaturan', 403, 'wa-pengaturan-ustadz-ditolak');
   await expectText('Akses ditolak');
   await openRefused('/backup', 403, 'backup-ustadz-ditolak');
+  await openRefused('/akses-luar', 403, 'akses-luar-ustadz-ditolak');
 
   console.log(`Lulus: ${shots} halaman, tangkapan layar di ${SCREENSHOTS}`);
 } catch (error) {

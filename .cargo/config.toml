@@ -1,0 +1,4 @@
+# The C runtime goes into the program. Without this it asks for VCRUNTIME140.dll,
+# which a new Windows does not have.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

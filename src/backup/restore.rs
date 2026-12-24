@@ -384,7 +384,9 @@ fn confirm_with(
     let marker = folder.join(MARKER);
     let written = File::create(&marker)
         .with_context(|| format!("gagal menulis {}", marker.display()))
-        .and_then(|_| sync(folder));
+        // Closed first: Windows may keep the name of an open file.
+        .map(drop)
+        .and_then(|()| sync(folder));
     let Err(error) = written else {
         return Ok(());
     };

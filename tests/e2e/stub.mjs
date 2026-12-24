@@ -3,7 +3,7 @@
 // The server under test gets this address both as the Graph API
 // (OPENRUSTSIMPONPES_GRAPH_URL) and as its HTTP(S) proxy. Message sends are
 // answered with an id and recorded, as are the registration of a number and the
-// subscription to an account; a request for any other host arrives here as a
+// subscription to an account (the PIN 864209 is a wrong one); a request for any other host arrives here as a
 // proxy request, is recorded in `outside` and refused.
 //
 // Prints its port, then serves until stopped. GET /_log returns the records.
@@ -40,7 +40,11 @@ const server = createServer((request, response) => {
         authorization: request.headers.authorization,
         body: JSON.parse(body),
       });
-      answer(200, { success: true });
+      if (JSON.parse(body).pin === '864209') {
+        answer(400, { error: { code: 133005, message: 'Two step verification PIN Mismatch' } });
+      } else {
+        answer(200, { success: true });
+      }
     } else if (request.method === 'POST' && /^\/v\d+\.\d+\/\d+\/subscribed_apps$/.test(request.url)) {
       log.subscribed.push({
         path: request.url,
