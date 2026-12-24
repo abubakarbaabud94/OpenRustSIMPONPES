@@ -104,8 +104,9 @@ pub struct Status {
     /// Set when there has been no daily backup for too long: the day of the
     /// last one, or of the restore or the installation if there is none since.
     pub overdue_since: Option<Date>,
-    /// Daily backups are dated well ahead of the clock, so the clock is behind.
-    pub clock_wrong: bool,
+    /// The daily backups dated well ahead of the clock, newest first: the clock is
+    /// behind, or was ahead when they were made.
+    pub from_future: Vec<String>,
     /// Part of the above could not be read, and is left empty.
     pub unreadable: bool,
 }
@@ -239,9 +240,11 @@ pub async fn status(pool: &SqlitePool) -> anyhow::Result<Status> {
         }
     };
     let ahead = local.saturating_add(time::Duration::DAY);
-    let clock_wrong = entries
+    let from_future: Vec<String> = entries
         .iter()
-        .any(|entry| entry.kind == Kind::Harian && entry.created > ahead);
+        .filter(|entry| entry.kind == Kind::Harian && entry.created > ahead)
+        .map(|entry| entry.name.clone())
+        .collect();
     let replaced = replaced(pool).await;
     entries.retain(|entry| !replaced.contains(&entry.name));
     let has_daily = entries.iter().any(|entry| entry.kind == Kind::Harian);
@@ -270,7 +273,7 @@ pub async fn status(pool: &SqlitePool) -> anyhow::Result<Status> {
         second_folder: readable(second_folder, &mut unreadable),
         photo_error: readable(photo_error, &mut unreadable),
         overdue_since,
-        clock_wrong,
+        from_future,
         unreadable,
     })
 }

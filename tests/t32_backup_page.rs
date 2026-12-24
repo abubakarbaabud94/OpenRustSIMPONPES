@@ -571,3 +571,26 @@ async fn a_clock_that_is_behind_is_told() {
         }
     }
 }
+
+/// It stays after the clock is put right, until the file is moved away.
+#[tokio::test]
+async fn the_file_from_the_future_is_named() {
+    let app = logged_in("admin").await;
+    let near = put_daily(&app, -Duration::days(2));
+    let far = put_daily(&app, -Duration::days(400));
+    let today = put_daily(&app, Duration::ZERO);
+    for path in ["/", "/backup"] {
+        let res = app.get(path).await;
+        assert_shows(&res, &format!("pindahkan file {far} dan 1 file lain"));
+    }
+    let backups = &app.state.data_dir.backups;
+    std::fs::remove_file(backups.join(far)).unwrap();
+    let home = app.get("/").await;
+    assert_shows(
+        &home,
+        &format!("pindahkan file {near} keluar dari folder backups"),
+    );
+    assert!(!home.body.contains(&today));
+    std::fs::remove_file(backups.join(near)).unwrap();
+    assert!(!app.get("/").await.body.contains(CLOCK_WRONG));
+}

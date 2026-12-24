@@ -74,7 +74,8 @@ pub struct Health {
     /// The status, or part of it, could not be read.
     pub unreadable: bool,
     pub overdue_since: Option<String>,
-    pub clock_wrong: bool,
+    /// The backups dated in the future, in words.
+    pub from_future: Option<String>,
     pub last_error: Option<String>,
     pub second_error: Option<String>,
     pub photo_error: Option<String>,
@@ -105,7 +106,7 @@ impl Health {
             overdue_since: status
                 .overdue_since
                 .map(|date| date_label(&date.to_string())),
-            clock_wrong: status.clock_wrong,
+            from_future: files_label(&status.from_future),
             last_error: status.last_error,
             second_error: status.second_error,
             photo_error: status.photo_error,
@@ -115,7 +116,7 @@ impl Health {
     pub fn has_warnings(&self) -> bool {
         self.unreadable
             || self.overdue_since.is_some()
-            || self.clock_wrong
+            || self.from_future.is_some()
             || self.last_error.is_some()
             || self.second_error.is_some()
             || self.photo_error.is_some()
@@ -188,6 +189,15 @@ fn time_label(at: PrimitiveDateTime) -> String {
         at.hour(),
         at.minute()
     )
+}
+
+/// The first of these files, and how many more there are.
+fn files_label(names: &[String]) -> Option<String> {
+    let (first, others) = names.split_first()?;
+    Some(match others.len() {
+        0 => first.clone(),
+        more => format!("{first} dan {more} file lain yang bertanggal setelah hari ini"),
+    })
 }
 
 fn size_label(bytes: u64) -> String {

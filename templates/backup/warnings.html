@@ -4,8 +4,8 @@
 {% if let Some(since) = backup.overdue_since %}
 <p class="error">Backup belum berhasil sejak {{ since }}.</p>
 {% endif %}
-{% if backup.clock_wrong %}
-<p class="error">Jam PC sepertinya salah. Backup harian bisa terlewat. Periksa tanggal dan jam PC.</p>
+{% if let Some(files) = backup.from_future %}
+<p class="error">Jam PC sepertinya salah. Backup harian bisa terlewat. Periksa tanggal dan jam PC. Kalau sudah benar, pindahkan file {{ files }} keluar dari folder backups. Tanggal di namanya salah.</p>
 {% endif %}
 {% if let Some(error) = backup.last_error %}
 <p class="error">Backup terakhir gagal: {{ error }}</p>
