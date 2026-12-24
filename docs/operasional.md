@@ -761,10 +761,19 @@ Tunggu beberapa menit. Kalau tetap tidak bisa, lihat galatnya ([bagian 4](#4-men
 
 ### Muncul Pengaturan awal, padahal dulu sudah diisi
 
-**Jangan diisi dulu.** Program menemukan database kosong. Mungkin folder data tertinggal saat program
-dipindah, program dijalankan dari folder lain, atau file databasenya hilang. Lihat apakah folder
-`data` di samping program memang yang lama. Kalau `data.db` di dalamnya hilang atau berukuran 0,
-ikuti [langkah di bagian 6](#program-tidak-mau-berjalan-karena-database-rusak).
+**Jangan diisi dulu.** Program tidak menemukan data lama, lalu membuat database baru yang kosong.
+Adanya file `data.db` tidak berarti apa-apa, karena file itu bisa saja yang baru.
+
+Buka folder `backups` di dalam folder data. Selama Pengaturan awal belum diisi, program tidak membuat
+backup, jadi file `.zip` di sana pasti dari data yang lama:
+
+- **Ada file `.zip`**: foldernya benar, tetapi databasenya hilang. Ikuti
+  [langkah di bagian 6](#program-tidak-mau-berjalan-karena-database-rusak).
+- **Kosong, atau foldernya tidak ada**: kemungkinan besar program memakai folder data yang salah,
+  misalnya karena program dipindah tanpa folder `data`. Cari folder `data` yang lama di PC itu. Kalau
+  ketemu, tutup program atau copot layanannya, lalu jalankan program dari tempat folder itu berada.
+  Kalau tidak ketemu, periksa **folder kedua** (flashdisk): file `.zip` terbaru di sana bisa
+  dipulihkan dengan langkah di bagian 6 yang sama.
 
 ### Layanan tidak bisa dipasang
 
