@@ -27,6 +27,16 @@ const KEEP_OTHERS: usize = 5;
 const LAST_ERROR_KEY: &str = "backup_last_error";
 const SECOND_FOLDER_KEY: &str = "backup_second_folder";
 const SECOND_ERROR_KEY: &str = "backup_second_error";
+const SECOND_ID_KEY: &str = "backup_second_id";
+const PHOTO_ERROR_KEY: &str = "backup_photo_error";
+
+/// The file in the second folder that says whose it is.
+const MARKER_FILE: &str = ".openrustsimponpes-backup";
+const SECOND_NOT_FOUND: &str =
+    "Folder backup kedua tidak ditemukan. Pasang flashdisk-nya, atau simpan ulang foldernya.";
+/// How far ahead of the clock a daily backup may be dated and still count: the
+/// clock is set back a little now and then, and a name may be a second ahead.
+const CLOCK_SLACK: time::Duration = time::Duration::minutes(5);
 
 /// One backup at a time: the scheduler and a button must not write the same
 /// files. One program holds a data folder, so a lock inside it is enough.
@@ -45,6 +55,8 @@ pub enum Kind {
 }
 
 impl Kind {
+    const ALL: [Kind; 4] = [Kind::Harian, Kind::Migrasi, Kind::Pemulihan, Kind::Lengkap];
+
     /// How it is written in file names and the manifest.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -75,6 +87,8 @@ pub struct Status {
     /// Why the latest copy to the second folder failed.
     pub second_error: Option<String>,
     pub second_folder: Option<String>,
+    /// Which photos could not be put in a backup.
+    pub photo_error: Option<String>,
 }
 
 /// Why a second folder is not accepted. The messages are shown to the admin.
@@ -84,6 +98,7 @@ pub enum FolderError {
     InsideData,
     Missing,
     NotWritable(io::Error),
+    OtherInstallation,
     Internal(anyhow::Error),
 }
 
@@ -96,6 +111,9 @@ impl std::fmt::Display for FolderError {
             FolderError::InsideData => "Folder kedua tidak boleh berada di dalam folder data.",
             FolderError::Missing => "Folder itu tidak ada. Buat dulu, lalu simpan lagi.",
             FolderError::NotWritable(_) => "Folder itu tidak bisa ditulis.",
+            FolderError::OtherInstallation => {
+                "Folder ini sudah dipakai pemasangan lain. Pilih folder lain."
+            }
             FolderError::Internal(_) => "Folder gagal disimpan.",
         })
     }
@@ -137,6 +155,7 @@ pub async fn create_without_migrating(
 }
 
 /// Makes the daily backup, unless today has one or the program is not set up.
+/// With one, only a copy that the second folder missed is made.
 pub async fn run_daily(
     pool: &SqlitePool,
     data_dir: &DataDir,
@@ -145,32 +164,127 @@ pub async fn run_daily(
     if !setup::is_done(pool).await? {
         return Ok(());
     }
-    let today = now.to_offset(zone(pool).await.offset()).date();
+    let local = local_time(now, zone(pool).await);
     let guard = BUSY.lock().await;
-    // If the folder cannot be read, making the backup says why.
-    let done = list(data_dir).is_ok_and(|entries| {
-        entries
-            .iter()
-            .any(|entry| entry.kind == Kind::Harian && entry.created.date() == today)
-    });
-    if !done {
-        create_locked(pool, data_dir, Kind::Harian, now, guard).await?;
+    // Without the list it cannot be told what is there: making a backup every
+    // hour would fill the disk.
+    let entries = list_in_background(data_dir).await?;
+    match newest_daily(entries, local) {
+        Some(entry) if entry.created.date() == local.date() => {
+            retry_second(pool, data_dir, entry.name, local.date(), guard).await
+        }
+        _ => create_locked(pool, data_dir, Kind::Harian, now, guard)
+            .await
+            .map(drop),
     }
-    Ok(())
 }
 
 pub async fn status(pool: &SqlitePool) -> anyhow::Result<Status> {
     let data_dir = data_dir_of(pool).await?;
-    let last_ok = list(&data_dir).ok().and_then(|entries| {
-        let daily = entries.into_iter().find(|entry| entry.kind == Kind::Harian);
-        daily.map(|entry| entry.created)
-    });
+    let local = local_time(OffsetDateTime::now_utc(), zone(pool).await);
+    let mut last_error = settings::get(pool, LAST_ERROR_KEY).await?;
+    let last_ok = match list_in_background(&data_dir).await {
+        Ok(entries) => newest_daily(entries, local).map(|entry| entry.created),
+        Err(error) => {
+            last_error = Some(format!("{error:#}"));
+            None
+        }
+    };
     Ok(Status {
         last_ok,
-        last_error: settings::get(pool, LAST_ERROR_KEY).await?,
+        last_error,
         second_error: settings::get(pool, SECOND_ERROR_KEY).await?,
         second_folder: settings::get(pool, SECOND_FOLDER_KEY).await?,
+        photo_error: settings::get(pool, PHOTO_ERROR_KEY).await?,
     })
+}
+
+async fn list_in_background(data_dir: &DataDir) -> anyhow::Result<Vec<Entry>> {
+    let data_dir = data_dir.clone();
+    tokio::task::spawn_blocking(move || list(&data_dir)).await?
+}
+
+/// The newest daily backup of a list that is sorted so. One dated in the future
+/// was made while the clock was wrong and says nothing about today.
+fn newest_daily(entries: Vec<Entry>, now: PrimitiveDateTime) -> Option<Entry> {
+    let latest = now.saturating_add(CLOCK_SLACK);
+    entries
+        .into_iter()
+        .find(|entry| entry.kind == Kind::Harian && entry.created <= latest)
+}
+
+fn local_time(now: OffsetDateTime, zone: Zone) -> PrimitiveDateTime {
+    let local = now.to_offset(zone.offset());
+    PrimitiveDateTime::new(local.date(), local.time())
+}
+
+/// The second folder, and the id that its marker must hold.
+struct Second {
+    folder: PathBuf,
+    id: Option<String>,
+}
+
+/// `None` if no second folder is set, which a database too old to have settings
+/// cannot have. Any other failure to read it is an error.
+async fn second_folder(pool: &SqlitePool) -> anyhow::Result<Option<Second>> {
+    let has_settings: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'app_settings')",
+    )
+    .fetch_one(pool)
+    .await?;
+    if !has_settings {
+        return Ok(None);
+    }
+    let Some(folder) = settings::get(pool, SECOND_FOLDER_KEY).await? else {
+        return Ok(None);
+    };
+    Ok(Some(Second {
+        folder: folder.into(),
+        id: settings::get(pool, SECOND_ID_KEY).await?,
+    }))
+}
+
+fn unreadable_setting(error: anyhow::Error) -> String {
+    format!("Pengaturan folder backup kedua tidak bisa dibaca: {error:#}")
+}
+
+/// Brings the second folder up to date with today's backup, if it is not.
+async fn retry_second(
+    pool: &SqlitePool,
+    data_dir: &DataDir,
+    name: String,
+    today: Date,
+    guard: MutexGuard<'static, ()>,
+) -> anyhow::Result<()> {
+    let second = match second_folder(pool).await {
+        Ok(Some(second)) => second,
+        Ok(None) => return Ok(()),
+        Err(error) => {
+            record(pool, SECOND_ERROR_KEY, Some(&unreadable_setting(error))).await;
+            return Ok(());
+        }
+    };
+    let failed = settings::get(pool, SECOND_ERROR_KEY).await?.is_some();
+    let data_dir = data_dir.clone();
+    let (copied, _guard) = tokio::task::spawn_blocking(move || {
+        let copied = (failed || !second.folder.join(&name).is_file()).then(|| {
+            let backup = data_dir.backups.join(&name);
+            copy_to_second(
+                &data_dir.uploads,
+                &backup,
+                &second,
+                Kind::Harian,
+                &name,
+                today,
+            )
+        });
+        (copied, guard)
+    })
+    .await?;
+    if let Some(error) = copied {
+        record(pool, SECOND_ERROR_KEY, error.as_deref()).await;
+    }
+    Ok(())
 }
 
 /// The backups in `backups/`, newest first.
@@ -188,7 +302,8 @@ pub async fn set_second_folder(
     if !folder.is_empty() {
         let data_dir = data_dir_of(pool).await.map_err(FolderError::Internal)?;
         let path = PathBuf::from(&folder);
-        tokio::task::spawn_blocking(move || check_folder(&path, &data_dir.root))
+        let id = installation_id(pool).await.map_err(FolderError::Internal)?;
+        tokio::task::spawn_blocking(move || claim_folder(&path, &data_dir.root, &id))
             .await
             .map_err(|error| FolderError::Internal(error.into()))??;
     }
@@ -209,7 +324,21 @@ pub async fn set_second_folder(
     save.await.map_err(FolderError::Internal)
 }
 
-fn check_folder(folder: &Path, data_root: &Path) -> Result<(), FolderError> {
+/// The random id of this installation, made once. It goes where the database
+/// goes, so a pondok restored onto a new PC keeps its second folder.
+async fn installation_id(pool: &SqlitePool) -> anyhow::Result<String> {
+    sqlx::query("INSERT OR IGNORE INTO app_settings(key, value) VALUES (?, ?)")
+        .bind(SECOND_ID_KEY)
+        .bind(format!("{:032x}", rand::random::<u128>()))
+        .execute(pool)
+        .await?;
+    settings::get(pool, SECOND_ID_KEY)
+        .await?
+        .context("id pemasangan tidak tersimpan")
+}
+
+/// Checks a second folder and marks it as ours.
+fn claim_folder(folder: &Path, data_root: &Path, id: &str) -> Result<(), FolderError> {
     if !folder.is_absolute() {
         return Err(FolderError::NotAbsolute);
     }
@@ -227,7 +356,31 @@ fn check_folder(folder: &Path, data_root: &Path) -> Result<(), FolderError> {
     let probe = real.join(format!("{PREFIX}tulis-{:032x}", rand::random::<u128>()));
     let written = fs::write(&probe, b"ok");
     let removed = fs::remove_file(&probe);
-    written.and(removed).map_err(FolderError::NotWritable)
+    written.and(removed).map_err(FolderError::NotWritable)?;
+
+    let marker = real.join(MARKER_FILE);
+    match fs::read(&marker) {
+        Ok(held) if held.trim_ascii() == id.as_bytes() => return Ok(()),
+        Ok(_) => {
+            if !list_folder(&real)
+                .map_err(FolderError::Internal)?
+                .is_empty()
+            {
+                return Err(FolderError::OtherInstallation);
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(FolderError::NotWritable(error)),
+    }
+    let temporary = archive::Scratch(real.join(archive::temporary_name(archive::MARKER)));
+    write_marker(&temporary.0, &marker, id).map_err(FolderError::NotWritable)
+}
+
+fn write_marker(temporary: &Path, marker: &Path, id: &str) -> io::Result<()> {
+    let mut file = fs::File::create(temporary)?;
+    io::Write::write_all(&mut file, id.as_bytes())?;
+    file.sync_all()?;
+    archive::publish(temporary, marker, archive::sync_folder).map_err(io::Error::other)
 }
 
 async fn delete(conn: &mut sqlx::SqliteConnection, key: &str) -> anyhow::Result<()> {
@@ -268,12 +421,18 @@ async fn create_locked(
     // A failed download is told to whoever asked for it, and a good one says
     // nothing about the backups that are kept.
     if kind == Kind::Lengkap {
-        return made.map(|made| made.path);
+        let made = made?;
+        // Its lacking photos are worth knowing; only a mirror run clears it.
+        if let Some(error) = &made.photo_error {
+            record(pool, PHOTO_ERROR_KEY, Some(error)).await;
+        }
+        return Ok(made.path);
     }
     match made {
         Ok(made) => {
             record(pool, LAST_ERROR_KEY, None).await;
             record(pool, SECOND_ERROR_KEY, made.second_error.as_deref()).await;
+            record(pool, PHOTO_ERROR_KEY, made.photo_error.as_deref()).await;
             Ok(made.path)
         }
         Err(error) => {
@@ -301,6 +460,7 @@ async fn record(pool: &SqlitePool, key: &str, error: Option<&str>) {
 struct Made {
     path: PathBuf,
     second_error: Option<String>,
+    photo_error: Option<String>,
 }
 
 async fn make(
@@ -310,17 +470,19 @@ async fn make(
     now: OffsetDateTime,
     guard: MutexGuard<'static, ()>,
 ) -> anyhow::Result<Made> {
-    let local = now.to_offset(zone(pool).await.offset());
-    let second = match kind {
-        Kind::Lengkap => None,
-        _ => settings::get(pool, SECOND_FOLDER_KEY)
-            .await
-            .ok()
-            .flatten()
-            .map(PathBuf::from),
+    let local = local_time(now, zone(pool).await);
+    let (second, unreadable) = match kind {
+        Kind::Lengkap => (None, None),
+        _ => match second_folder(pool).await {
+            Ok(second) => (second, None),
+            Err(error) => (None, Some(unreadable_setting(error))),
+        },
     };
-    fs::create_dir_all(&data_dir.tmp)
-        .with_context(|| format!("gagal membuat folder {}", data_dir.tmp.display()))?;
+    let tmp = data_dir.tmp.clone();
+    tokio::task::spawn_blocking(move || {
+        fs::create_dir_all(&tmp).with_context(|| format!("gagal membuat folder {}", tmp.display()))
+    })
+    .await??;
     let name = format!("backup-{:032x}.db", rand::random::<u128>());
     let database = archive::Scratch(data_dir.tmp.join(name));
     let migration = archive::snapshot(pool, &database.0).await?;
@@ -332,7 +494,6 @@ async fn make(
         "kind": kind.as_str(),
     }))?;
     let data_dir = data_dir.clone();
-    let local = PrimitiveDateTime::new(local.date(), local.time());
     let (made, _guard) = tokio::task::spawn_blocking(move || {
         let made = store(
             &data_dir,
@@ -340,12 +501,15 @@ async fn make(
             local,
             &database.0,
             &manifest,
-            second.as_deref(),
+            second.as_ref(),
         );
         (made, guard)
     })
     .await?;
-    made
+    made.map(|mut made| {
+        made.second_error = unreadable.or(made.second_error);
+        made
+    })
 }
 
 /// The file work of a backup whose database copy is made.
@@ -355,7 +519,7 @@ fn store(
     local: PrimitiveDateTime,
     database: &Path,
     manifest: &[u8],
-    second: Option<&Path>,
+    second: Option<&Second>,
 ) -> anyhow::Result<Made> {
     let full = kind == Kind::Lengkap;
     let folder = if full {
@@ -365,9 +529,11 @@ fn store(
     };
     fs::create_dir_all(folder)
         .with_context(|| format!("gagal membuat folder {}", folder.display()))?;
+    archive::remove_leftovers(folder);
+    let mut problems = archive::PhotoProblems::default();
     // Before the backup is listed, so that a listed one has its photos.
     if !full {
-        archive::mirror(&data_dir.uploads, folder)?;
+        archive::mirror(&data_dir.uploads, folder, &mut problems);
     }
 
     // Two in the same second must not have the same name.
@@ -378,53 +544,84 @@ fn store(
         name = file_name(kind, created);
     }
     let path = folder.join(&name);
-    let temporary = archive::Scratch(folder.join(temporary_name(kind)));
+    let temporary = archive::Scratch(folder.join(archive::temporary_name(kind.as_str())));
     let uploads = full.then_some(data_dir.uploads.as_path());
-    archive::write_zip(&temporary.0, database, manifest, uploads)
-        .and_then(|()| Ok(fs::rename(&temporary.0, &path)?))
+    archive::write_zip(&temporary.0, database, manifest, uploads, &mut problems)
+        .and_then(|()| archive::publish(&temporary.0, &path, archive::sync_folder))
         .with_context(|| format!("gagal menulis file backup di {}", folder.display()))?;
-    archive::sync_folder(folder)?;
+    let photo_error = problems.message();
     if full {
         return Ok(Made {
             path,
             second_error: None,
+            photo_error,
         });
     }
     // In case `backups` was only just made.
-    archive::sync_folder(&data_dir.root)?;
+    if let Err(error) = archive::sync_folder(&data_dir.root) {
+        eprintln!("{error:#}");
+    }
     prune(folder, kind, &name, local.date());
 
     let second_error = second.and_then(|second| {
         copy_to_second(&data_dir.uploads, &path, second, kind, &name, local.date())
-            .err()
-            .map(|error| format!("{error:#}"))
     });
-    if let Some(error) = &second_error {
-        eprintln!("failed to copy the backup to the second folder: {error}");
-    }
-    Ok(Made { path, second_error })
+    Ok(Made {
+        path,
+        second_error,
+        photo_error,
+    })
 }
 
+/// Copies a backup and the photos to the second folder. Returns what went
+/// wrong: the zip is copied even if photos could not be.
 fn copy_to_second(
     uploads: &Path,
     backup: &Path,
-    second: &Path,
+    second: &Second,
     kind: Kind,
     name: &str,
     today: Date,
-) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        second.is_dir(),
-        "Folder backup kedua tidak ditemukan: {}",
-        second.display()
-    );
-    archive::mirror(uploads, second)?;
-    let temporary = archive::Scratch(second.join(temporary_name(kind)));
-    archive::copy_file(backup, &second.join(name), &temporary)
-        .with_context(|| format!("gagal menyalin backup ke {}", second.display()))?;
-    archive::sync_folder(second)?;
-    prune(second, kind, name, today);
-    Ok(())
+) -> Option<String> {
+    let folder = &second.folder;
+    // The marker tells our drive from another one and from the empty folder
+    // that is left where a drive was. Without it nothing is written.
+    let marked = fs::read(folder.join(MARKER_FILE))
+        .ok()
+        .zip(second.id.as_ref())
+        .is_some_and(|(held, id)| held.trim_ascii() == id.as_bytes());
+    if !marked {
+        eprintln!("{SECOND_NOT_FOUND}");
+        return Some(SECOND_NOT_FOUND.to_owned());
+    }
+    archive::remove_leftovers(folder);
+    let mut problems = archive::PhotoProblems::default();
+    archive::mirror(uploads, folder, &mut problems);
+
+    let copy = || {
+        let target = folder.join(name);
+        let size = fs::metadata(backup)?.len();
+        if !fs::metadata(&target).is_ok_and(|metadata| metadata.len() == size) {
+            let temporary = archive::Scratch(folder.join(archive::temporary_name(kind.as_str())));
+            archive::write_synced(backup, &temporary.0)?;
+            archive::publish(&temporary.0, &target, archive::sync_folder)?;
+        }
+        anyhow::Ok(())
+    };
+    let error = match copy() {
+        Ok(()) => {
+            prune(folder, kind, name, today);
+            problems.message()
+        }
+        Err(error) => Some(format!(
+            "gagal menyalin backup ke {}: {error:#}",
+            folder.display()
+        )),
+    };
+    if let Some(error) = &error {
+        eprintln!("failed to copy the backup to the second folder: {error}");
+    }
+    error
 }
 
 /// Removes the old backups of one kind, now that `made` is safely stored. Daily
@@ -484,7 +681,12 @@ fn list_folder(folder: &Path) -> anyhow::Result<Vec<Entry>> {
         let Some((created, kind)) = parse_name(&name) else {
             continue;
         };
-        let metadata = item.metadata()?;
+        let metadata = match item.metadata() {
+            Ok(metadata) => metadata,
+            // Removed while the folder was read.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
         if metadata.is_file() {
             entries.push(Entry {
                 name,
@@ -512,12 +714,6 @@ fn file_name(kind: Kind, at: PrimitiveDateTime) -> String {
     )
 }
 
-/// The same for every backup of a kind, so that what a power cut leaves behind
-/// is overwritten by the next one.
-fn temporary_name(kind: Kind) -> String {
-    format!("{PREFIX}{}.tmp", kind.as_str())
-}
-
 /// The time and kind in a name written exactly as [`file_name`] writes it.
 fn parse_name(name: &str) -> Option<(PrimitiveDateTime, Kind)> {
     let rest = name.strip_prefix(PREFIX)?.strip_suffix(".zip")?;
@@ -531,8 +727,42 @@ fn parse_name(name: &str) -> Option<(PrimitiveDateTime, Kind)> {
     let month = Month::try_from(two(date, 4)?).ok()?;
     let date = Date::from_calendar_date(date[..4].parse().ok()?, month, two(date, 6)?).ok()?;
     let time = Time::from_hms(two(time, 0)?, two(time, 2)?, two(time, 4)?).ok()?;
-    let kind = [Kind::Harian, Kind::Migrasi, Kind::Pemulihan, Kind::Lengkap]
-        .into_iter()
-        .find(|known| known.as_str() == kind)?;
+    let kind = Kind::ALL.into_iter().find(|known| known.as_str() == kind)?;
     Some((PrimitiveDateTime::new(date, time), kind))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_while_zipping_leaves_the_old_backups_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = DataDir::new(tmp.path().join("data"));
+        data_dir.ensure().unwrap();
+        let day = |day: i64| {
+            let at = time::macros::datetime!(2026-03-01 10:00);
+            at + time::Duration::days(day)
+        };
+        let old: Vec<String> = (0..30).map(|i| file_name(Kind::Harian, day(i))).collect();
+        for name in &old {
+            fs::write(data_dir.backups.join(name), "lama").unwrap();
+        }
+        // The zip is begun, then its database cannot be read.
+        let missing = data_dir.tmp.join("tidak-ada.db");
+
+        let made = store(&data_dir, Kind::Harian, day(30), &missing, b"{}", None);
+
+        let error = made.err().expect("fails");
+        assert!(format!("{error:#}").contains("tidak-ada.db"), "{error:#}");
+        let mut listed: Vec<String> = list(&data_dir)
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect();
+        listed.sort();
+        assert_eq!(listed, old);
+        let files = fs::read_dir(&data_dir.backups).unwrap().count();
+        assert_eq!(files, 31, "the 30 backups and uploads/");
+    }
 }

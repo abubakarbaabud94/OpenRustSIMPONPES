@@ -355,7 +355,11 @@ async fn second_folder_gets_the_same_files() {
         fs::read(second.path().join("uploads/bukti/a.jpg")).unwrap(),
         b"foto"
     );
-    assert_eq!(names(second.path()).len(), 2);
+    assert_eq!(
+        names(second.path()).len(),
+        3,
+        "the zip, uploads/ and the marker"
+    );
     let status = backup::status(&app.state.pool).await.unwrap();
     assert_eq!(status.second_folder.as_deref(), Some(folder));
     assert_eq!(status.second_error, None);
@@ -382,7 +386,7 @@ async fn missing_second_folder_does_not_stop_the_main_backup() {
         .await
         .unwrap();
     // The stick is pulled out.
-    fs::remove_dir_all(stick.path().join("usb")).unwrap();
+    fs::rename(stick.path().join("usb"), stick.path().join("pulled")).unwrap();
 
     let made = backup::create(&app.state.pool, data_dir, Kind::Harian, MORNING)
         .await
@@ -402,7 +406,8 @@ async fn missing_second_folder_does_not_stop_the_main_backup() {
     assert!(!folder.exists());
 
     // Plugged in again.
-    fs::create_dir(&folder).unwrap();
+    fs::remove_dir(stick.path().join("usb")).unwrap();
+    fs::rename(stick.path().join("pulled"), stick.path().join("usb")).unwrap();
     backup::create(&app.state.pool, data_dir, Kind::Harian, MORNING)
         .await
         .unwrap();
@@ -438,7 +443,11 @@ async fn second_folder_is_checked_when_saved() {
     set(format!("  {}  ", other.path().display()))
         .await
         .unwrap();
-    assert_eq!(names(other.path()), ["berkas"], "the write test is removed");
+    assert_eq!(
+        names(other.path()),
+        [".openrustsimponpes-backup", "berkas"],
+        "the write test is removed"
+    );
     set(String::new()).await.unwrap();
     let status = backup::status(&app.state.pool).await.unwrap();
     assert_eq!(status.second_folder, None);
@@ -622,4 +631,358 @@ async fn newer_database_is_refused_with_a_clear_message() {
     );
     assert_eq!(fs::read(&data_dir.db_path).unwrap(), before);
     assert!(backup::list(&data_dir).unwrap().is_empty());
+}
+
+const NOT_FOUND: &str =
+    "Folder backup kedua tidak ditemukan. Pasang flashdisk-nya, atau simpan ulang foldernya.";
+const MARKER: &str = ".openrustsimponpes-backup";
+
+async fn stored(pool: &SqlitePool, key: &str) -> Option<String> {
+    sqlx::query_scalar("SELECT value FROM app_settings WHERE key = ?")
+        .bind(key)
+        .fetch_optional(pool)
+        .await
+        .unwrap()
+}
+
+/// An app whose second folder is `<tempdir>/usb`.
+async fn with_second_folder() -> (TestApp, tempfile::TempDir, PathBuf, i64) {
+    let app = TestApp::new().await;
+    let admin = app.create_user("admin", "rahasia123", &["admin"]).await;
+    let stick = tempfile::tempdir().unwrap();
+    let folder = stick.path().join("usb");
+    fs::create_dir(&folder).unwrap();
+    backup::set_second_folder(&app.state.pool, admin, folder.to_str().unwrap())
+        .await
+        .unwrap();
+    (app, stick, folder, admin)
+}
+
+#[tokio::test]
+async fn a_missed_copy_is_made_later_the_same_day() {
+    let (app, stick, folder, _) = with_second_folder().await;
+    let data_dir = &app.state.data_dir;
+    photo(data_dir, "bukti/a.jpg", b"foto");
+    let pulled = stick.path().join("pulled");
+    fs::rename(&folder, &pulled).unwrap();
+    let run = |hour| backup::run_daily(&app.state.pool, data_dir, MORNING + Duration::hours(hour));
+
+    run(0).await.unwrap();
+    run(1).await.unwrap();
+    let status = backup::status(&app.state.pool).await.unwrap();
+    assert_eq!(status.second_error.as_deref(), Some(NOT_FOUND));
+    assert!(!folder.exists());
+
+    fs::rename(&pulled, &folder).unwrap();
+    run(2).await.unwrap();
+
+    let name = "openrustsimponpes-20260301-100000-harian.zip";
+    assert_eq!(zips(&data_dir.backups), [name]);
+    assert_eq!(zips(&folder), [name]);
+    assert!(folder.join("uploads/bukti/a.jpg").exists());
+    let status = backup::status(&app.state.pool).await.unwrap();
+    assert_eq!(status.second_error, None);
+
+    // Also when the copy disappeared without an error being known.
+    fs::remove_file(folder.join(name)).unwrap();
+    run(3).await.unwrap();
+    assert_eq!(zips(&folder), [name]);
+    assert_eq!(zips(&data_dir.backups), [name]);
+}
+
+#[tokio::test]
+async fn nothing_is_written_without_the_right_marker() {
+    let (app, _stick, folder, _) = with_second_folder().await;
+    let data_dir = &app.state.data_dir;
+    photo(data_dir, "bukti/a.jpg", b"foto");
+    let id = stored(&app.state.pool, "backup_second_id").await.unwrap();
+    assert_eq!(fs::read_to_string(folder.join(MARKER)).unwrap(), id);
+
+    // The empty folder a drive leaves where it was mounted, and another drive.
+    for held in [None, Some("orang lain")] {
+        fs::remove_file(folder.join(MARKER)).ok();
+        if let Some(held) = held {
+            fs::write(folder.join(MARKER), held).unwrap();
+        }
+        let before = names(&folder);
+        backup::create(&app.state.pool, data_dir, Kind::Harian, MORNING)
+            .await
+            .unwrap();
+        assert_eq!(names(&folder), before);
+        let status = backup::status(&app.state.pool).await.unwrap();
+        assert_eq!(status.second_error.as_deref(), Some(NOT_FOUND));
+    }
+}
+
+#[tokio::test]
+async fn a_folder_of_another_installation_is_refused() {
+    let (first, _stick, folder, _) = with_second_folder().await;
+    let id = stored(&first.state.pool, "backup_second_id").await.unwrap();
+    let other = TestApp::new().await;
+    let admin = other.create_user("admin", "rahasia123", &["admin"]).await;
+    let path = folder.to_str().unwrap();
+
+    // Without backups in it, the folder may change hands.
+    backup::set_second_folder(&other.state.pool, admin, path)
+        .await
+        .unwrap();
+    let other_id = stored(&other.state.pool, "backup_second_id").await.unwrap();
+    assert_ne!(other_id, id);
+    assert_eq!(fs::read_to_string(folder.join(MARKER)).unwrap(), other_id);
+
+    backup::create(
+        &other.state.pool,
+        &other.state.data_dir,
+        Kind::Harian,
+        MORNING,
+    )
+    .await
+    .unwrap();
+    let admin: i64 = sqlx::query_scalar("SELECT id FROM users WHERE username = 'admin'")
+        .fetch_one(&first.state.pool)
+        .await
+        .unwrap();
+    let error = backup::set_second_folder(&first.state.pool, admin, path)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Folder ini sudah dipakai pemasangan lain. Pilih folder lain."
+    );
+    assert_eq!(fs::read_to_string(folder.join(MARKER)).unwrap(), other_id);
+    // Its own folder, as saved again or after a restore on a new PC, is fine.
+    let admin: i64 = sqlx::query_scalar("SELECT id FROM users WHERE username = 'admin'")
+        .fetch_one(&other.state.pool)
+        .await
+        .unwrap();
+    backup::set_second_folder(&other.state.pool, admin, path)
+        .await
+        .unwrap();
+    assert_eq!(
+        stored(&other.state.pool, "backup_second_id").await.unwrap(),
+        other_id
+    );
+}
+
+#[tokio::test]
+async fn an_unreadable_second_folder_setting_is_an_error() {
+    let (app, _stick, folder, _) = with_second_folder().await;
+    sqlx::query("UPDATE app_settings SET value = x'ff' WHERE key = 'backup_second_folder'")
+        .execute(&app.state.pool)
+        .await
+        .unwrap();
+    let made = backup::create(&app.state.pool, &app.state.data_dir, Kind::Harian, MORNING)
+        .await
+        .unwrap();
+    assert!(made.exists());
+    assert!(zips(&folder).is_empty());
+    assert!(
+        stored(&app.state.pool, "backup_second_error")
+            .await
+            .is_some()
+    );
+}
+
+/// Photos that cannot be backed up: a link to itself fails when looked at, the
+/// memory of the process when read, and a link to a drive that is gone leads
+/// nowhere.
+#[cfg(target_os = "linux")]
+fn broken_photos(data_dir: &DataDir) -> [PathBuf; 3] {
+    use std::os::unix::fs::symlink;
+    let folder = data_dir.uploads.join("bukti");
+    fs::create_dir_all(&folder).unwrap();
+    let links = ["lingkar.jpg", "memori.jpg", "putus.jpg"].map(|name| folder.join(name));
+    symlink("lingkar.jpg", &links[0]).unwrap();
+    symlink("/proc/self/mem", &links[1]).unwrap();
+    symlink("/tidak/ada", &links[2]).unwrap();
+    links
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_unreadable_photo_does_not_stop_the_backup() {
+    let app = TestApp::new().await;
+    let data_dir = &app.state.data_dir;
+    photo(data_dir, "bukti/a.jpg", b"foto");
+    photo(data_dir, "bukti/z.jpg", b"foto terakhir");
+    let links = broken_photos(data_dir);
+
+    let made = backup::create(&app.state.pool, data_dir, Kind::Harian, MORNING)
+        .await
+        .unwrap();
+
+    assert!(made.exists());
+    let mirror = data_dir.backups.join("uploads/bukti");
+    assert_eq!(names(&mirror), ["a.jpg", "z.jpg"]);
+    let status = backup::status(&app.state.pool).await.unwrap();
+    assert_eq!(status.last_error, None);
+    let problem = status.photo_error.unwrap();
+    assert!(
+        problem.starts_with("3 foto tidak bisa dibackup"),
+        "{problem}"
+    );
+
+    for link in links {
+        fs::remove_file(link).unwrap();
+    }
+    backup::create(&app.state.pool, data_dir, Kind::Harian, MORNING)
+        .await
+        .unwrap();
+    let status = backup::status(&app.state.pool).await.unwrap();
+    assert_eq!(status.photo_error, None);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_full_backup_says_which_photos_it_lacks() {
+    let app = TestApp::new().await;
+    let data_dir = &app.state.data_dir;
+    photo(data_dir, "bukti/a.jpg", b"foto");
+    photo(data_dir, "bukti/z.jpg", b"foto terakhir");
+    broken_photos(data_dir);
+
+    let zip = backup::create(&app.state.pool, data_dir, Kind::Lengkap, MORNING)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        entries(&zip),
+        [
+            "data.db",
+            "manifest.json",
+            "uploads/bukti/a.jpg",
+            "uploads/bukti/z.jpg"
+        ]
+    );
+    assert_eq!(entry(&zip, "uploads/bukti/z.jpg"), b"foto terakhir");
+    let status = backup::status(&app.state.pool).await.unwrap();
+    assert!(status.photo_error.is_some());
+}
+
+#[tokio::test]
+async fn photos_that_cannot_reach_the_second_folder_do_not_stop_the_copy() {
+    let (app, _stick, folder, _) = with_second_folder().await;
+    let data_dir = &app.state.data_dir;
+    photo(data_dir, "bukti/a.jpg", b"foto");
+    fs::write(folder.join("uploads"), "x").unwrap();
+
+    backup::create(&app.state.pool, data_dir, Kind::Harian, MORNING)
+        .await
+        .unwrap();
+
+    assert_eq!(zips(&folder).len(), 1);
+    let status = backup::status(&app.state.pool).await.unwrap();
+    assert!(status.second_error.unwrap().contains("foto"));
+    assert_eq!(status.photo_error, None);
+}
+
+#[tokio::test]
+async fn a_photo_problem_does_not_stop_a_migration() {
+    let (_tmp, data_dir) = old_database(3).await;
+    fs::write(data_dir.backups.join("uploads"), "x").unwrap();
+    photo(&data_dir, "bukti/a.jpg", b"foto");
+    let pool = db::connect(&data_dir).await.unwrap();
+    assert_eq!(count(&pool, VERSION).await, 4);
+    assert!(stored(&pool, "backup_photo_error").await.is_some());
+}
+
+/// Makes a file look as if it was last written `hours` ago.
+fn aged(path: &Path, hours: u64) {
+    fs::write(path, "sisa").unwrap();
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(hours * 3600);
+    File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(then)
+        .unwrap();
+}
+
+#[tokio::test]
+async fn only_old_leftovers_are_removed() {
+    let (app, _stick, folder, _) = with_second_folder().await;
+    let data_dir = &app.state.data_dir;
+    photo(data_dir, "bukti/a.jpg", b"foto");
+    let hex = "0123456789abcdef0123456789abcdef";
+    let mirrors = [
+        data_dir.backups.join("uploads/bukti"),
+        folder.join("uploads/bukti"),
+    ];
+    let mut old = Vec::new();
+    let mut stay = Vec::new();
+    for place in [&data_dir.backups, &folder] {
+        old.push(place.join(format!("openrustsimponpes-harian-{hex}.tmp")));
+        // A process that is still ending may be writing this one.
+        stay.push((
+            place.join(format!("openrustsimponpes-migrasi-{hex}.tmp")),
+            23,
+        ));
+        // Not names the program gives.
+        for name in [
+            "openrustsimponpes-harian.tmp",
+            "openrustsimponpes-catatan-0123456789abcdef0123456789abcdef.tmp",
+            "openrustsimponpes-harian-0123.tmp",
+            "catatan.tmp",
+        ] {
+            stay.push((place.join(name), 48));
+        }
+    }
+    for mirror in &mirrors {
+        fs::create_dir_all(mirror).unwrap();
+        old.push(mirror.join(format!("openrustsimponpes-foto-{hex}.tmp")));
+    }
+    for path in &old {
+        aged(path, 25);
+    }
+    for (path, hours) in &stay {
+        aged(path, *hours);
+    }
+
+    backup::create(&app.state.pool, data_dir, Kind::Harian, MORNING)
+        .await
+        .unwrap();
+
+    for path in old {
+        assert!(!path.exists(), "{}", path.display());
+    }
+    for (path, _) in stay {
+        assert!(path.exists(), "{}", path.display());
+    }
+}
+
+#[tokio::test]
+async fn a_folder_that_cannot_be_listed_is_reported_and_not_backed_up_to() {
+    let app = TestApp::new().await;
+    let data_dir = &app.state.data_dir;
+    fs::remove_dir_all(&data_dir.backups).unwrap();
+    fs::write(&data_dir.backups, "x").unwrap();
+
+    let status = backup::status(&app.state.pool).await.unwrap();
+    assert!(status.last_error.unwrap().contains("gagal membaca"));
+
+    // No backup is even begun: that would fail on the temporary folder first.
+    fs::remove_dir_all(&data_dir.tmp).unwrap();
+    fs::write(&data_dir.tmp, "x").unwrap();
+    let error = backup::run_daily(&app.state.pool, data_dir, MORNING)
+        .await
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("gagal membaca"), "{error:#}");
+}
+
+#[tokio::test]
+async fn a_backup_from_the_future_does_not_count() {
+    let app = TestApp::new().await;
+    let data_dir = &app.state.data_dir;
+    // The clock was wrong, once by hours and once by decades.
+    for ahead in [Duration::hours(3), Duration::days(365 * 70)] {
+        backup::create(&app.state.pool, data_dir, Kind::Harian, MORNING + ahead)
+            .await
+            .unwrap();
+    }
+    backup::run_daily(&app.state.pool, data_dir, MORNING)
+        .await
+        .unwrap();
+    assert_eq!(backup::list(data_dir).unwrap().len(), 3);
+    let status = backup::status(&app.state.pool).await.unwrap();
+    assert_eq!(status.last_ok, Some(datetime!(2026-03-01 13:00)));
 }

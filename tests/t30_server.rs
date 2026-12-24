@@ -4,6 +4,7 @@ use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use axum::body::Body;
@@ -209,21 +210,30 @@ async fn a_second_run_waits_for_the_first_to_answer() {
     data_dir.ensure().unwrap();
     // The first copy: it holds the folder but does not serve yet.
     let _held = lock::acquire(&data_dir).unwrap();
-    let port = free_port();
+    // Its port is taken all along, so that no other test can get it.
+    let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let ready = Arc::new(AtomicBool::new(false));
+    let serving = ready.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let _ = stream.read(&mut [0; 1024]);
+            let status = if serving.load(Ordering::SeqCst) {
+                "200 OK"
+            } else {
+                "503 Service Unavailable"
+            };
+            let _ = write!(stream, "HTTP/1.1 {status}\r\nConnection: close\r\n\r\nok");
+        }
+    });
     let run = tokio::spawn(server::run(
         options(data_dir.root.clone(), port),
         CancellationToken::new(),
     ));
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(!run.is_finished(), "gave up at once");
-    let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).unwrap();
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let mut stream = stream.unwrap();
-            let _ = stream.read(&mut [0; 1024]);
-            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nok");
-        }
-    });
+    ready.store(true, Ordering::SeqCst);
     timeout(LIMIT, run)
         .await
         .expect("finds it")
@@ -277,7 +287,9 @@ async fn a_port_taken_in_between_is_skipped() {
     let tmp = tempfile::tempdir().unwrap();
     let taken = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
     let taken_port = taken.local_addr().unwrap().port();
-    let mut server = start_on(tmp.path().join("data"), [taken_port, free_port()]).await;
+    let others = std::iter::repeat_with(free_port).take(10);
+    let ports = std::iter::once(taken_port).chain(others);
+    let mut server = start_on(tmp.path().join("data"), ports).await;
     server.next_cycle().await;
     assert_ne!(server.port, taken_port);
     server.stop().await;
