@@ -66,8 +66,7 @@ fn data_dir(given: Option<PathBuf>) -> anyhow::Result<PathBuf> {
     }
 }
 
-#[tokio::main]
-async fn serve(args: ServeArgs) -> anyhow::Result<()> {
+fn serve(args: ServeArgs) -> anyhow::Result<()> {
     let data_dir = data_dir(args.data_dir)?;
     let options = ServeOptions {
         data_dir,
@@ -77,19 +76,28 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     };
     let stop = CancellationToken::new();
     stop_on_signal(stop.clone())?;
-    server::run(options, stop).await
+    server::block_on(server::run(options, stop))?
 }
 
 /// Cancels `stop` at Ctrl+C, and at SIGTERM on Unix. A second signal ends the
-/// program at once.
+/// program at once. It listens on a thread of its own, which is there until the
+/// program has ended.
 fn stop_on_signal(stop: CancellationToken) -> anyhow::Result<()> {
-    let mut signals = Signals::new()?;
-    tokio::spawn(async move {
-        signals.next().await;
-        println!("Menghentikan program. Tekan Ctrl+C sekali lagi untuk mematikan langsung.");
-        stop.cancel();
-        signals.next().await;
-        std::process::exit(1);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let mut signals = {
+        let _inside = runtime.enter();
+        Signals::new()?
+    };
+    std::thread::spawn(move || {
+        runtime.block_on(async move {
+            signals.next().await;
+            println!("Menghentikan program. Tekan Ctrl+C sekali lagi untuk mematikan langsung.");
+            stop.cancel();
+            signals.next().await;
+            std::process::exit(1);
+        });
     });
     Ok(())
 }

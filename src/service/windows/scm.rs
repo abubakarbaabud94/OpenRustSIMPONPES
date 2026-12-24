@@ -481,8 +481,7 @@ fn serve_until_stopped(handle: &ServiceStatusHandle) -> anyhow::Result<()> {
         open_browser: false,
         as_service: true,
     };
-    let runtime = tokio::runtime::Runtime::new()?;
-    let served = runtime.block_on(async {
+    server::block_on(async {
         let mut server = std::pin::pin!(server::run(options, STOP.clone()));
         tokio::select! {
             served = &mut server => return served,
@@ -490,9 +489,7 @@ fn serve_until_stopped(handle: &ServiceStatusHandle) -> anyhow::Result<()> {
         }
         report(handle, ServiceState::StopPending, 0)?;
         server.await
-    });
-    runtime.shutdown_timeout(Duration::from_secs(5));
-    served
+    })?
 }
 
 /// Tells Windows how the service is doing. An exit code other than 0 makes

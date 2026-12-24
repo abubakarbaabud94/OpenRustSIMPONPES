@@ -377,6 +377,87 @@ async fn a_started_server_makes_the_daily_backup() {
     server.stop().await;
 }
 
+/// A copy to a drive that does not answer never ends.
+#[test]
+fn file_work_that_hangs_does_not_hold_up_the_end() {
+    let started = std::time::Instant::now();
+    let answer = server::block_on(async {
+        tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_secs(20)));
+        7
+    });
+    assert_eq!(answer.unwrap(), 7);
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+/// While the first one is still being followed.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_second_signal_ends_the_program_at_once() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+
+    let app = TestApp::new().await;
+    let admin = app.create_user("admin", "rahasia123", &["admin"]).await;
+    let second = tempfile::tempdir().unwrap();
+    backup::set_second_folder(&app.state.pool, admin, second.path().to_str().unwrap())
+        .await
+        .unwrap();
+    app.state.pool.close().await;
+    // Reading it waits for a writer that never comes, like a drive that hangs.
+    let marker = second.path().join(".openrustsimponpes-backup");
+    std::fs::remove_file(&marker).unwrap();
+    assert!(
+        Command::new("mkfifo")
+            .arg(&marker)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let data_dir = app.state.data_dir.clone();
+    let port = free_port().to_string();
+    let mut program = Command::new(env!("CARGO_BIN_EXE_openrustsimponpes"))
+        .arg("--data-dir")
+        .arg(&data_dir.root)
+        .args(["--port", &port, "--no-browser"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let id = program.id().to_string();
+    let interrupt = move || {
+        let sent = Command::new("kill").args(["-INT", &id]).status();
+        assert!(sent.unwrap().success());
+    };
+    let mut lines = BufReader::new(program.stdout.take().unwrap()).lines();
+    let ended = tokio::task::spawn_blocking(move || {
+        let deadline = std::time::Instant::now() + 2 * LIMIT;
+        while backup::list(&data_dir).unwrap().is_empty() {
+            assert!(std::time::Instant::now() < deadline, "no backup in time");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        interrupt();
+        let told = lines.any(|line| line.unwrap().starts_with("Menghentikan program."));
+        assert!(told);
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(program.try_wait().unwrap().is_none(), "the backup runs");
+        interrupt();
+        let deadline = std::time::Instant::now() + LIMIT;
+        loop {
+            if let Some(status) = program.try_wait().unwrap() {
+                break Some(status);
+            }
+            if std::time::Instant::now() > deadline {
+                program.kill().unwrap();
+                program.wait().unwrap();
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+    let status = ended.await.unwrap().expect("ends at once");
+    assert_eq!(status.code(), Some(1));
+}
+
 /// Takes half a second for everything, and says when a send has started.
 #[derive(Default)]
 struct SlowTransport {

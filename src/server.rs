@@ -35,6 +35,8 @@ const REQUESTS_WAIT: Duration = Duration::from_secs(10);
 const TASKS_WAIT: Duration = Duration::from_secs(45);
 /// How long the database may take to close.
 const CLOSE_WAIT: Duration = Duration::from_secs(5);
+/// How long file work that was left behind may still take at the very end.
+const LEFTOVER_WAIT: Duration = Duration::from_secs(5);
 /// How long one request to a program that holds the data folder may take.
 const HEALTH_WAIT: Duration = Duration::from_secs(2);
 /// How long such a program is given to answer: it may still be starting, as
@@ -82,6 +84,16 @@ impl Lifecycle {
         self.tasks.close();
         self.tasks.wait().await;
     }
+}
+
+/// Runs the program's own async work to its end. File work that is left behind
+/// then, as when a drive hangs, holds up the end of the program only briefly.
+pub fn block_on<F: Future>(work: F) -> anyhow::Result<F::Output> {
+    let runtime = tokio::runtime::Runtime::new()?;
+    let ended = runtime.block_on(work);
+    // Dropped, it would wait for that file work without end.
+    runtime.shutdown_timeout(LEFTOVER_WAIT);
+    Ok(ended)
 }
 
 /// Serves until `stop` is cancelled. Runs the cycle again when a restart is
