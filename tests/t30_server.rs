@@ -278,6 +278,48 @@ async fn a_service_fails_while_another_copy_holds_the_folder() {
     server.stop().await;
 }
 
+/// `openrustsimponpes | tee log` loses its `tee` at Ctrl+C, before the program
+/// says that it stops.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_closed_output_keeps_nothing_from_working() {
+    use std::process::{Command, Stdio};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let port = free_port();
+    let mut program = Command::new(env!("CARGO_BIN_EXE_openrustsimponpes"))
+        .arg("--data-dir")
+        .arg(tmp.path().join("data"))
+        .args(["--no-browser", "--port", &port.to_string()])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Nobody reads what it writes from now on.
+    drop((program.stdout.take(), program.stderr.take()));
+    let served = timeout(LIMIT, async {
+        while health(port).await.is_none() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    let pid = program.id().to_string();
+    let _ = Command::new("kill").args(["-TERM", &pid]).status();
+    let ended = timeout(LIMIT, async {
+        loop {
+            if let Some(status) = program.try_wait().unwrap() {
+                break status;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    let _ = program.kill();
+    let _ = program.wait();
+    served.expect("it serves");
+    assert!(ended.expect("it stops").success());
+}
+
 /// Some browser launchers block until the browser is closed, so the message
 /// must be there before.
 #[cfg(unix)]

@@ -43,7 +43,7 @@ impl PhotoProblems {
             self.first = format!("{}: {error}", path.display());
         }
         self.count += 1;
-        eprintln!("failed to copy {}: {error}", path.display());
+        say_error!("failed to copy {}: {error}", path.display());
     }
 
     /// What to tell the admin, if anything.
@@ -103,7 +103,7 @@ pub(super) fn remove_leftovers(folder: &Path) {
                     .is_ok_and(|age| age > LEFTOVER_AGE)
             });
         if old && let Err(error) = fs::remove_file(entry.path()) {
-            eprintln!("failed to remove {}: {error}", entry.path().display());
+            say_error!("failed to remove {}: {error}", entry.path().display());
         }
     }
 }
@@ -313,7 +313,7 @@ fn copy_photos(uploads: &Path, found: &[PathBuf], target: &Path, problems: &mut 
     // The copies are there; only a power cut could still lose them.
     for folder in changed {
         if let Err(error) = sync_folder(&folder) {
-            eprintln!("{error:#}");
+            say_error!("{error:#}");
         }
     }
 }
@@ -360,7 +360,7 @@ pub(super) fn bring_back(
     }
     for folder in changed {
         if let Err(error) = sync_folder(&folder) {
-            eprintln!("{error:#}");
+            say_error!("{error:#}");
         }
     }
 }
@@ -469,7 +469,7 @@ pub(super) fn publish(
     if let Some(folder) = target.parent()
         && let Err(error) = sync(folder)
     {
-        eprintln!("{error:#}");
+        say_error!("{error:#}");
     }
     Ok(())
 }

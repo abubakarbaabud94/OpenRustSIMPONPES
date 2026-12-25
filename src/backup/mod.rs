@@ -285,7 +285,7 @@ pub async fn status(pool: &SqlitePool) -> anyhow::Result<Status> {
 /// not hide the others: it is logged and marked.
 fn readable<T>(read: anyhow::Result<Option<T>>, unreadable: &mut bool) -> Option<T> {
     read.unwrap_or_else(|error| {
-        eprintln!("failed to read the backup status: {error:?}");
+        say_error!("failed to read the backup status: {error:?}");
         *unreadable = true;
         None
     })
@@ -322,7 +322,7 @@ async fn replaced(pool: &SqlitePool) -> HashSet<String> {
     let names = settings::get(pool, REPLACED_KEY)
         .await
         .unwrap_or_else(|error| {
-            eprintln!("failed to read which backups are from before the restore: {error:?}");
+            say_error!("failed to read which backups are from before the restore: {error:?}");
             None
         });
     let names = names.unwrap_or_default();
@@ -617,7 +617,7 @@ async fn record(pool: &SqlitePool, key: &str, error: Option<&str>) {
         }
     };
     if let Err(problem) = write.await {
-        eprintln!("failed to record the backup status: {problem:?}");
+        say_error!("failed to record the backup status: {problem:?}");
     }
 }
 
@@ -746,7 +746,7 @@ fn store(
     }
     // In case `backups` was only just made.
     if let Err(error) = archive::sync_folder(&data_dir.root) {
-        eprintln!("{error:#}");
+        say_error!("{error:#}");
     }
     prune(folder, kind, &name, replaced, local.date());
 
@@ -783,7 +783,7 @@ fn copy_to_second(
     let folder = &second.folder;
     // Without the marker nothing is written.
     if !second.is_marked(folder) {
-        eprintln!("{SECOND_NOT_FOUND}");
+        say_error!("{SECOND_NOT_FOUND}");
         return Some(SECOND_NOT_FOUND.to_owned());
     }
     archive::remove_leftovers(folder);
@@ -811,7 +811,7 @@ fn copy_to_second(
         )),
     };
     if let Some(error) = &error {
-        eprintln!("failed to copy the backup to the second folder: {error}");
+        say_error!("failed to copy the backup to the second folder: {error}");
     }
     error
 }
@@ -825,7 +825,7 @@ fn prune(folder: &Path, kind: Kind, made: &str, replaced: &HashSet<String>, toda
     let entries = match list_folder(folder) {
         Ok(entries) => entries,
         Err(error) => {
-            eprintln!("failed to remove old backups: {error:?}");
+            say_error!("failed to remove old backups: {error:?}");
             return;
         }
     };
@@ -860,7 +860,7 @@ fn prune(folder: &Path, kind: Kind, made: &str, replaced: &HashSet<String>, toda
             kept <= KEEP_OTHERS
         };
         if !keep && let Err(error) = fs::remove_file(folder.join(&entry.name)) {
-            eprintln!("failed to remove the old backup {}: {error}", entry.name);
+            say_error!("failed to remove the old backup {}: {error}", entry.name);
         }
     }
 }

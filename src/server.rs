@@ -174,7 +174,7 @@ pub async fn run_observed(
         let now = OffsetDateTime::now_utc();
         let applied = restore::apply_after(&site.data_dir, now, old_pool.as_ref()).await?;
         if applied.is_some() {
-            println!("Backup sudah dipulihkan.");
+            say!("Backup sudah dipulihkan.");
         }
         let pool = cycle(&site, &lifecycle, first, open_browser, &observe).await?;
         if stop.is_cancelled() || !lifecycle.restart.load(Ordering::SeqCst) {
@@ -214,14 +214,14 @@ async fn cycle(
     if first {
         print_addresses(data_dir, port, &local_url);
         if site.demo {
-            println!("{}", demo::NOTICE);
-            println!("Akun contoh : {local_url}demo");
+            say!("{}", demo::NOTICE);
+            say!("Akun contoh : {local_url}demo");
         }
     } else {
-        println!("Program dimulai ulang.");
+        say!("Program dimulai ulang.");
     }
     if let Some(code) = setup_code.current() {
-        println!("Kode pengaturan awal: {code}");
+        say!("Kode pengaturan awal: {code}");
     }
     if open_browser {
         // Some browser launchers block until closed, so do not wait for them.
@@ -262,7 +262,7 @@ async fn cycle(
         () = lifecycle.stop.cancelled() => match timeout(REQUESTS_WAIT, server).await {
             Ok(served) => served,
             Err(_) => {
-                eprintln!("Permintaan yang belum selesai ditinggalkan.");
+                say_error!("Permintaan yang belum selesai ditinggalkan.");
                 Ok(())
             }
         },
@@ -274,36 +274,36 @@ async fn cycle(
     let background = async {
         for task in [scheduler, worker] {
             if let Err(error) = task.await {
-                eprintln!("a background task failed: {error}");
+                say_error!("a background task failed: {error}");
             }
         }
         lifecycle.finish_tasks().await;
     };
     if timeout(TASKS_WAIT, background).await.is_err() {
-        eprintln!("Pekerjaan latar yang belum selesai ditinggalkan.");
+        say_error!("Pekerjaan latar yang belum selesai ditinggalkan.");
         scheduler_abort.abort();
         worker_abort.abort();
     }
     if timeout(CLOSE_WAIT, pool.close()).await.is_err() {
-        eprintln!("Database belum tertutup seluruhnya.");
+        say_error!("Database belum tertutup seluruhnya.");
     }
     served?;
     Ok(pool)
 }
 
 pub(crate) fn print_addresses(data_dir: &DataDir, port: u16, local_url: &str) {
-    println!("OpenRustSIMPONPES berjalan.");
-    println!("Folder data : {}", data_dir.root.display());
-    println!("Di PC ini   : {local_url}");
+    say!("OpenRustSIMPONPES berjalan.");
+    say!("Folder data : {}", data_dir.root.display());
+    say!("Di PC ini   : {local_url}");
     match local_ip_address::local_ip() {
-        Ok(ip) => println!("Dari HP/LAN : http://{}/", SocketAddr::new(ip, port)),
-        Err(_) => println!("Alamat LAN tidak ditemukan. Periksa sambungan jaringan."),
+        Ok(ip) => say!("Dari HP/LAN : http://{}/", SocketAddr::new(ip, port)),
+        Err(_) => say!("Alamat LAN tidak ditemukan. Periksa sambungan jaringan."),
     }
 }
 
 fn open(url: &str) {
     if let Err(error) = webbrowser::open(url) {
-        eprintln!("Browser tidak bisa dibuka otomatis: {error}");
+        say_error!("Browser tidak bisa dibuka otomatis: {error}");
     }
 }
 
@@ -320,7 +320,7 @@ async fn point_to_running(port: u16, demo: bool, open_browser: bool) -> anyhow::
             std::thread::sleep(Duration::from_millis(200));
         }
         // Said first, as some browser launchers block until closed.
-        println!("Program sudah berjalan.");
+        say!("Program sudah berjalan.");
         if open_browser {
             open(&format!("http://127.0.0.1:{port}/"));
         }

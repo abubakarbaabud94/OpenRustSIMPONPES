@@ -405,7 +405,7 @@ fn confirm_with(
     match removed {
         Ok(()) => Err(error),
         Err(removing) => {
-            eprintln!("failed to remove the marker of the restore: {removing:?}");
+            say_error!("failed to remove the marker of the restore: {removing:?}");
             Err(error.context(MarkerStays))
         }
     }
@@ -506,7 +506,7 @@ impl Notice {
     pub async fn read(pool: &SqlitePool, data_dir: &DataDir) -> Notice {
         let restored = settings::get(pool, RESTORED_FROM_KEY).await;
         let restored = restored.unwrap_or_else(|error| {
-            eprintln!("failed to read the restore notice: {error:?}");
+            say_error!("failed to read the restore notice: {error:?}");
             None
         });
         let restored = restored.and_then(|at| OffsetDateTime::parse(&at, &Rfc3339).ok());

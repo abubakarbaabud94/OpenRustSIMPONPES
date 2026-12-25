@@ -1,5 +1,6 @@
 //! Command line entry point.
 
+use std::io::Write;
 use std::path::PathBuf;
 
 use anyhow::Context;
@@ -114,8 +115,13 @@ fn stop_on_signal(stop: CancellationToken) -> anyhow::Result<()> {
     std::thread::spawn(move || {
         runtime.block_on(async move {
             signals.next().await;
-            println!("Menghentikan program. Tekan Ctrl+C sekali lagi untuk mematikan langsung.");
             stop.cancel();
+            // Not `println!`, which panics if the output is closed: then a second
+            // signal would do nothing.
+            let _ = writeln!(
+                std::io::stdout(),
+                "Menghentikan program. Tekan Ctrl+C sekali lagi untuk mematikan langsung."
+            );
             signals.next().await;
             std::process::exit(1);
         });

@@ -165,7 +165,7 @@ impl Run<'_> {
             // Never confirmed, or a restore that was done but for the cleaning up.
             // Without the marker it does nothing, so it may also stay.
             if let Err(error) = clear(data_dir).await {
-                eprintln!("failed to remove what was staged: {error:?}");
+                say_error!("failed to remove what was staged: {error:?}");
             }
             return Ok(None);
         }
@@ -173,7 +173,7 @@ impl Run<'_> {
             Ok(applied) => Ok(Some(applied)),
             Err(Ended::PowerCut) => Ok(None),
             Err(Ended::Cancelled(error)) => {
-                eprintln!("Pemulihan dibatalkan: {error:?}");
+                say_error!("Pemulihan dibatalkan: {error:?}");
                 cancel(data_dir, &error, self.wait).await?;
                 Ok(None)
             }
@@ -263,11 +263,11 @@ impl Run<'_> {
         })
         .await;
         if let Err(error) = finished {
-            eprintln!("failed to finish the restore: {error:?}");
+            say_error!("failed to finish the restore: {error:?}");
         }
         self.reach(Moment::MarkerRemoved)?;
         if let Err(error) = clear(self.data_dir).await {
-            eprintln!("failed to clean up after the restore: {error:?}");
+            say_error!("failed to clean up after the restore: {error:?}");
         }
         Ok(Applied { kept })
     }
@@ -286,7 +286,7 @@ impl Run<'_> {
         let names: Vec<String> = listed
             .unwrap_or_else(|error| {
                 // Not worth keeping the old data for.
-                eprintln!("failed to list the backups from before the restore: {error:?}");
+                say_error!("failed to list the backups from before the restore: {error:?}");
                 Vec::new()
             })
             .into_iter()
@@ -541,7 +541,7 @@ impl Run<'_> {
             .context("database lama tidak bisa diganti")?;
             for folder in [&data_dir.root, &data_dir.restore] {
                 if let Err(error) = archive::sync_folder(folder) {
-                    eprintln!("{error:#}");
+                    say_error!("{error:#}");
                 }
             }
             Ok(())
@@ -613,7 +613,7 @@ async fn is_damaged(database: &Path) -> bool {
     match check.await {
         Ok(damaged) => damaged,
         Err(error) => {
-            eprintln!("failed to check the current database: {error}");
+            say_error!("failed to check the current database: {error}");
             is_damage(&error) || code(&error) == Some(ERROR)
         }
     }
@@ -675,14 +675,14 @@ async fn cancel(data_dir: &DataDir, error: &anyhow::Error, wait: Duration) -> an
             // Too late to cancel: the restored database is in place. If the
             // marker stays, the next start finds that too, so that harms nothing.
             if let Err(error) = remove_marker(&work) {
-                eprintln!("failed to finish the restore: {error:?}");
+                say_error!("failed to finish the restore: {error:?}");
             }
             return Ok(true);
         }
         // Shown only when it is true, so kept here until then. On a full disk
         // the restore is cancelled without it.
         if let Err(error) = write_file(folder, REASON, reason.as_bytes()) {
-            eprintln!("{error:?}");
+            say_error!("{error:?}");
         }
         // First of all the restore is made harmless, in one move: from then on
         // no start does it any more, whatever fails after this.
@@ -737,13 +737,13 @@ async fn finish_cancelling(data_dir: &DataDir, wait: Duration) -> anyhow::Result
     let (work, first) = (data_dir.clone(), lines.clone());
     let told = in_background(move || tell(&work, &first)).await;
     if let Err(error) = clear(data_dir).await {
-        eprintln!("failed to clean up after the restore: {error:?}");
+        say_error!("failed to clean up after the restore: {error:?}");
     }
     if told.is_err() {
         // The disk may have been full until now.
         let work = data_dir.clone();
         if let Err(error) = in_background(move || tell(&work, &lines)).await {
-            eprintln!("failed to keep why the restore was cancelled: {error:?}");
+            say_error!("failed to keep why the restore was cancelled: {error:?}");
         }
     }
     Ok(())

@@ -66,7 +66,7 @@ impl DataDir {
         match fs::remove_dir_all(&self.tmp) {
             Err(error) if error.kind() != ErrorKind::NotFound => {
                 // Not worth refusing to start for.
-                eprintln!("failed to empty {}: {error}", self.tmp.display());
+                say_error!("failed to empty {}: {error}", self.tmp.display());
             }
             _ => {}
         }

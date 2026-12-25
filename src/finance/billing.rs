@@ -286,9 +286,9 @@ async fn periods_due(pool: &SqlitePool, today: Date) -> anyhow::Result<Vec<Strin
     let last = stored.as_deref().and_then(month_index);
     if let Some(value) = &stored {
         if last.is_none() {
-            eprintln!("warning: ignoring invalid {LAST_PERIOD}: {value:?}");
+            say_error!("warning: ignoring invalid {LAST_PERIOD}: {value:?}");
         } else if last > month_index(&clock::period_of(today)) {
-            eprintln!(
+            say_error!(
                 "warning: {LAST_PERIOD} {value} is later than this month: \
                  the PC clock was ahead, or is behind now"
             );

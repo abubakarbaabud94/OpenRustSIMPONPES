@@ -230,6 +230,11 @@ async fn an_unfinished_demo_is_finished() {
     fs::write(tmp.path().join("demo"), "").unwrap();
     let data_dir = DataDir::new(tmp.path().to_path_buf());
     data_dir.ensure().unwrap();
+    // Created, but nothing is in it yet.
+    fs::write(&data_dir.db_path, "").unwrap();
+    start(tmp.path(), true).await.stop().await;
+    fs::remove_file(&data_dir.db_path).unwrap();
+    // Migrated, but without the example data.
     db::connect(&data_dir).await.unwrap().close().await;
     start(tmp.path(), true).await.stop().await;
     let pool = db::connect(&data_dir).await.unwrap();
@@ -254,7 +259,11 @@ async fn neither_kind_goes_inside_the_other() {
     start(&root, true).await.stop().await;
     let before = snapshot(&root);
     for inside in ["uploads", "asli"] {
-        assert_eq!(refusal(&root.join(inside), false).await, IS_DEMO);
+        let error = refusal(&root.join(inside), false).await;
+        assert_eq!(
+            error,
+            "Folder ini berada di dalam folder demo. Pilih folder lain."
+        );
     }
     assert_eq!(snapshot(&root), before);
 }
@@ -275,6 +284,73 @@ async fn the_database_must_be_of_the_same_kind() {
     fs::remove_file(root.join("demo")).unwrap();
     let error = refusal(&root, false).await;
     assert!(error.contains("berasal dari mode demo"), "{error}");
+}
+
+/// What cannot be looked at may be real, as while another program holds it: that
+/// may let go right after the check.
+#[tokio::test]
+async fn demo_refuses_a_database_that_it_cannot_check() {
+    let tmp = tempfile::tempdir().unwrap();
+    let real = real_folder(&tmp.path().join("data")).await;
+    fs::write(real.root.join("demo"), "").unwrap();
+    let before = fs::read(&real.db_path).unwrap();
+
+    let pool = db::open_unmigrated(&real).await.unwrap();
+    let mut holder = pool.acquire().await.unwrap();
+    // Also leaves a log, without which nothing waits for a lock.
+    sqlx::raw_sql(
+        "PRAGMA locking_mode = EXCLUSIVE; \
+         INSERT INTO app_settings(key, value) VALUES ('uji', '1'); BEGIN EXCLUSIVE",
+    )
+    .execute(&mut *holder)
+    .await
+    .unwrap();
+    let error = refusal(&real.root, true).await;
+    sqlx::raw_sql("ROLLBACK")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let marked = app_settings::get_in(&mut holder, "demo").await;
+    assert_eq!(marked.unwrap(), None);
+    drop(holder);
+    pool.close().await;
+    assert!(error.contains("tidak bisa diperiksa"), "{error}");
+    assert!(backup::list(&real).unwrap().is_empty());
+
+    // One that nobody can read stays as it is.
+    for content in [b"bukan database, tetapi mungkin pernah".to_vec(), {
+        let mut damaged = before.clone();
+        damaged[100..4096].fill(0xff);
+        damaged
+    }] {
+        fs::write(&real.db_path, &content).unwrap();
+        let error = refusal(&real.root, true).await;
+        assert!(error.contains("tidak bisa diperiksa"), "{error}");
+        assert_eq!(fs::read(&real.db_path).unwrap(), content);
+    }
+}
+
+/// A real database that turns up after the check, as by a restore.
+#[tokio::test]
+async fn a_real_database_is_never_filled() {
+    let app = TestApp::new().await;
+    set(&app.state.pool, "backup_second_folder", "/media/usb").await;
+    let error = demo::fill(&app.state.pool).await.unwrap_err();
+    assert_eq!(error.to_string(), NOT_DEMO);
+    let folder = app_settings::get(&app.state.pool, "backup_second_folder").await;
+    assert_eq!(folder.unwrap().as_deref(), Some("/media/usb"));
+}
+
+/// The check for a demo must not stand in the way of the real program: what is
+/// wrong with its database is told as before.
+#[tokio::test]
+async fn a_damaged_real_database_is_told_as_before() {
+    let tmp = tempfile::tempdir().unwrap();
+    let real = real_folder(&tmp.path().join("data")).await;
+    fs::write(&real.db_path, "bukan database").unwrap();
+    let expected = db::connect(&real).await.unwrap_err().to_string();
+    assert_eq!(refusal(&real.root, false).await, expected);
+    assert!(!expected.contains("demo"), "{expected}");
 }
 
 #[cfg(unix)]

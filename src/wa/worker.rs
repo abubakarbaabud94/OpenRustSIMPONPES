@@ -90,7 +90,7 @@ pub fn spawn(state: AppState) -> JoinHandle<()> {
             }
             let now = OffsetDateTime::now_utc();
             if let Err(error) = tick_until(&state.pool, state.wa.as_ref(), now, &stop).await {
-                eprintln!("failed to send WhatsApp messages: {error:?}");
+                say_error!("failed to send WhatsApp messages: {error:?}");
             }
         }
     })

@@ -1,5 +1,8 @@
 //! OpenRustSIMPONPES: single-binary information system for pesantren.
 
+#[macro_use]
+mod console;
+
 pub mod app;
 pub mod assets;
 pub mod audit;

@@ -28,7 +28,7 @@ pub fn spawn(pool: SqlitePool, data_dir: Arc<DataDir>, stop: CancellationToken) 
             // runs.
             match settings::zone(&pool).await {
                 Ok(zone) => run_once(&pool, clock::local_today(zone)).await,
-                Err(error) => eprintln!("failed to read the time zone: {error:?}"),
+                Err(error) => say_error!("failed to read the time zone: {error:?}"),
             }
         }
     };
@@ -37,7 +37,7 @@ pub fn spawn(pool: SqlitePool, data_dir: Arc<DataDir>, stop: CancellationToken) 
         async move {
             let made = backup::run_daily(&pool, &data_dir, OffsetDateTime::now_utc()).await;
             if let Err(error) = made {
-                eprintln!("failed to back up: {error:?}");
+                say_error!("failed to back up: {error:?}");
             }
         }
     };
@@ -77,7 +77,7 @@ async fn run_every<W, B>(
         if backups.is_empty() {
             backups.spawn(back_up());
         } else {
-            eprintln!("the backup before this one has not ended yet");
+            say_error!("the backup before this one has not ended yet");
         }
     }
     while let Some(ended) = backups.join_next().await {
@@ -87,7 +87,7 @@ async fn run_every<W, B>(
 
 fn log_failure(ended: Result<(), JoinError>) {
     if let Err(error) = ended {
-        eprintln!("the backup task failed: {error}");
+        say_error!("the backup task failed: {error}");
     }
 }
 
@@ -95,10 +95,10 @@ fn log_failure(ended: Result<(), JoinError>) {
 /// work, and is tried again at the next run.
 pub async fn run_once(pool: &SqlitePool, today: Date) {
     if let Err(error) = billing::generate_due(pool, today).await {
-        eprintln!("failed to create monthly bills: {error:?}");
+        say_error!("failed to create monthly bills: {error:?}");
     }
     if let Err(error) = notify::hafalan_due(pool, today).await {
-        eprintln!("failed to queue the hafalan recaps: {error:?}");
+        say_error!("failed to queue the hafalan recaps: {error:?}");
     }
 }
 

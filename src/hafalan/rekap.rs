@@ -66,7 +66,7 @@ pub struct IdleRow {
 fn parse_date(text: &str) -> Option<Date> {
     let date = Date::parse(text, &Iso8601::DATE).ok();
     if date.is_none() {
-        eprintln!("setoran: invalid date {text:?}, skipped");
+        say_error!("setoran: invalid date {text:?}, skipped");
     }
     date
 }
