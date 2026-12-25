@@ -41,9 +41,9 @@ Selama halaman Releases masih kosong, buku ini bisa dibaca di GitHub atau
 
 ## Yang belum ada
 
-- **Program siap pakai belum diterbitkan.** Nanti tempatnya di halaman
-  [Releases](https://github.com/abubakarbaabud94/OpenRustSIMPONPES/releases). Sebelum itu, program
-  harus dibangun sendiri dari kode sumber. Caranya ada di
+- Kalau halaman [Releases](https://github.com/abubakarbaabud94/OpenRustSIMPONPES/releases) masih
+  kosong, **program siap pakai belum diterbitkan**. Sebelum ada, program harus dibangun sendiri dari
+  kode sumber. Caranya ada di
   [Kontributor](kontributor.md#membangun-program), dan perlu orang yang terbiasa dengan terminal.
 - Sebagian langkah belum pernah kami coba di keadaan sungguhan, misalnya pendaftaran ke Meta,
   tunnel Cloudflare, dan Raspberry Pi. Bab yang bersangkutan menyebutkannya.

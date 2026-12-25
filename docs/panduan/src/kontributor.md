@@ -207,8 +207,6 @@ Langkah di bagian ini disusun dari dokumentasi GitHub dan belum dicoba di reposi
    berhenti.
 5. Periksa drafnya. Pemilik repositori yang menerbitkannya.
 
-Sampai panduan ini ditulis, belum ada rilis yang diterbitkan.
-
 ## Lisensi
 
 Program ini berlisensi AGPL-3.0-or-later. Kalau Anda menjalankan versi yang sudah diubah untuk orang

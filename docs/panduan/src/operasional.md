@@ -488,8 +488,8 @@ net stop openrustsimponpes
 move /Y openrustsimponpes.exe openrustsimponpes-lama.exe
 ```
 
-**Salin** (copy, bukan pindahkan) `openrustsimponpes.exe` yang baru ke `C:\OpenRustSIMPONPES`. Ganti
-juga folder `panduan` dengan yang baru, lalu:
+**Salin** (copy, bukan pindahkan) `openrustsimponpes.exe` yang baru ke `C:\OpenRustSIMPONPES`. Hapus
+folder `panduan` yang lama di sana, salin yang baru, lalu:
 
 ```bat
 openrustsimponpes.exe --version
@@ -497,12 +497,13 @@ net start openrustsimponpes
 ```
 
 **Linux.** Ganti nama file unduhannya. Di sistem berbahasa Indonesia, foldernya bisa bernama
-`~/Unduhan`, bukan `~/Downloads`:
+`~/Unduhan`, bukan `~/Downloads`. Perintah `rm` hanya menghapus buku panduan yang lama:
 
 ```sh
 cd ~/openrustsimponpes
 sudo systemctl stop openrustsimponpes
 mv openrustsimponpes openrustsimponpes-lama
+rm -rf ~/openrustsimponpes/panduan
 tar -xzf ~/Downloads/openrustsimponpes-v0.2.0-x86_64-linux.tar.gz --strip-components=1
 ./openrustsimponpes --version
 sudo systemctl start openrustsimponpes

@@ -165,5 +165,5 @@ jobs:
           gh release create "$TAG" --draft --verify-tag --title "OpenRustSIMPONPES $TAG" \
             --notes "Cara memasang dan memperbarui: https://github.com/$GH_REPO/blob/$TAG/docs/panduan/src/operasional.md
 
-          Panduan lengkap ada di dalam arsip: buka index.html di folder panduan." \
+          Panduan lengkap ada di dalam arsip: ekstrak dulu arsipnya, lalu buka index.html di folder panduan." \
             ./*

@@ -16,7 +16,7 @@ permissions:
 
 # The newest guide wins, but a deployment that has begun is never cut off.
 concurrency:
-  group: panduan
+  group: panduan-${{ github.ref }}
   cancel-in-progress: false
 
 defaults:
