@@ -6,7 +6,8 @@ Lembar ini untuk pondok yang memakai WhatsApp mode **API resmi**. Untuk mode **M
 [lembar yang lain](wali-manual.md), karena di mode itu program tidak menjawab pesan.
 
 1. Buka halaman ini di browser komputer dari buku yang sudah jadi, bukan dari GitHub.
-   Untuk saat ini, buku itu [dibangun sendiri](kontributor.md#membangun-buku).
+   Buku itu ada di folder `panduan` di dalam [unduhan program](index.md#membaca-tanpa-internet).
+   Selama program belum diterbitkan, [bangun sendiri](kontributor.md#membangun-buku).
 2. Tekan Ctrl+P. Pilih kertas **A4**. Kotak ini tidak ikut tercetak, dan hasilnya satu halaman.
 3. Isi nama dan nomor pondok dengan pulpen, lalu fotokopi. NIS diisi wali sendiri.
 

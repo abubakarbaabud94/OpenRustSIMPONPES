@@ -3,13 +3,27 @@
 Sistem informasi pesantren open source dalam satu file program (Axum, Askama, htmx, SQLite).
 Masih dalam pengembangan.
 
+## Coba dulu
+
+```sh
+openrustsimponpes --demo
+```
+
+Perintah ini membuka seluruh program dengan data contoh, termasuk simulator WhatsApp, tanpa akun
+Meta. Data pondok yang asli tidak tersentuh. Selama belum ada
+[rilis](https://github.com/abubakarbaabud94/OpenRustSIMPONPES/releases), jalankan dari kode sumber:
+`cargo run -- --demo`. Langkah lengkapnya: [Mencoba dengan mode demo](docs/panduan/src/demo.md).
+
 ## Panduan
 
 Panduan lengkap bergambar ada di [docs/panduan/src](docs/panduan/src/index.md). Mulai dari:
 
 - [Mulai cepat](docs/panduan/src/mulai-cepat.md): dari memasang sampai tagihan pertama
-- [Mencoba dengan mode demo](docs/panduan/src/demo.md): data contoh dan simulator WhatsApp, tanpa akun
-  Meta
+- [Mencoba dengan mode demo](docs/panduan/src/demo.md): skenario dari pendaftaran wali sampai
+  konfirmasi pembayaran
+
+Buku yang sama ikut di dalam arsip rilis, dan bisa dibaca tanpa internet: buka `index.html` di folder
+`panduan`.
 
 ## Memasang
 
@@ -69,6 +83,8 @@ Struktur kode, uji Rust dan uji browser, gambar panduan, dan cara membuat rilis:
 ## Pustaka yang disertakan
 
 - [htmx](https://htmx.org) 2.0.11 (`static/htmx.min.js`)
+- Folder `panduan` di arsip rilis dibuat dengan [mdBook](https://github.com/rust-lang/mdBook) 0.5.4
+  (MPL-2.0) dan memuat tema serta pustakanya
 
 ## Lisensi
 

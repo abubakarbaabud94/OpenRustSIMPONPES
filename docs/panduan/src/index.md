@@ -29,6 +29,16 @@ WhatsApp.
 - Semua gambar diambil dari mode demo. Nama, nomor, dan rekening di dalamnya rekaan. Garis kuning
   **MODE DEMO** di gambar tidak ada di program biasa.
 
+## Membaca tanpa internet
+
+Unduhan program dari halaman
+[Releases](https://github.com/abubakarbaabud94/OpenRustSIMPONPES/releases) juga berisi buku ini,
+lengkap dengan gambarnya, di folder `panduan`. Ekstrak dulu unduhannya. Lalu buka `index.html` di
+folder itu dengan browser. Kalau dibuka langsung dari dalam file `.zip`, gambarnya tidak tampil.
+
+Selama halaman Releases masih kosong, buku ini bisa dibaca di GitHub atau
+[dibangun sendiri](kontributor.md#membangun-buku).
+
 ## Yang belum ada
 
 - **Program siap pakai belum diterbitkan.** Nanti tempatnya di halaman

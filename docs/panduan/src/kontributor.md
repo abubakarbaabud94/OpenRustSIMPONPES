@@ -126,7 +126,9 @@ menjalankannya.
 ### Membangun buku
 
 Buku ini dibuat dengan [mdBook](https://github.com/rust-lang/mdBook/releases/tag/v0.5.4) versi 0.5.4.
-Isinya berkas Markdown di `docs/panduan/src/`. Unduh mdBook untuk sistem Anda, lalu:
+Isinya berkas Markdown di `docs/panduan/src/`. Unduh mdBook untuk sistem Anda, lalu jalankan perintah
+di bawah. CI dan rilis memasangnya dengan `.github/install-mdbook.sh`, yang mematok versi dan
+SHA-256-nya.
 
 ```sh
 mdbook build docs/panduan
@@ -168,6 +170,26 @@ gambar lebih dari 150 KB, atau semuanya lebih dari 2,5 MB. Tanggal di gambar men
 Lihat setiap gambar sebelum menyimpannya, dan cocokkan dengan teks di sekitarnya. Setiap gambar perlu
 teks alternatif, dan setiap langkah harus tetap jelas tanpa gambar.
 
+### Menerbitkan panduan sebagai situs
+
+Panduan selalu bisa dibaca di GitHub, jadi situs ini tidak wajib. Workflow **Panduan**
+menerbitkannya ke GitHub Pages, dan dilewati selama belum dinyalakan. Pemilik repositori
+menyalakannya di GitHub:
+
+1. Buka **Settings** → **Pages**. Di bagian **Build and deployment**, **Source**, pilih **GitHub Actions**.
+2. Buka **Settings** → **Secrets and variables** → **Actions**, tab **Variables**. Tekan **New
+   repository variable**. Isi nama `PANDUAN_SITUS` dan nilai `ya`.
+3. Buka **Actions** → **Panduan** → **Run workflow**, dan pilih branch `main`.
+
+Alamatnya `https://abubakarbaabud94.github.io/OpenRustSIMPONPES/`. Setelah itu, situs diperbarui
+sendiri setiap kali isi `docs/panduan/` di `main` berubah.
+
+Untuk mematikannya, hapus variabel `PANDUAN_SITUS`. Situs lalu tidak diperbarui lagi, tetapi yang
+sudah terbit masih bisa dibuka. Untuk menurunkannya juga, buka **Settings** → **Pages**, tekan tombol
+titik tiga di samping alamat situs, lalu pilih **Unpublish site**.
+
+Langkah di bagian ini disusun dari dokumentasi GitHub dan belum dicoba di repositori ini.
+
 ## Membuat rilis
 
 1. Ubah `version` di `Cargo.toml`, lalu jalankan `cargo build` supaya `Cargo.lock` ikut berubah.
@@ -180,7 +202,8 @@ teks alternatif, dan setiap langkah harus tetap jelas tanpa gambar.
    ```
 
 4. Workflow **Release** membangun program untuk Windows, Linux, dan Linux ARM64, lalu membuat **draf** di
-   halaman Releases, lengkap dengan `SHA256SUMS`. Kalau tag tidak sama dengan versinya, workflow
+   halaman Releases, lengkap dengan `SHA256SUMS`. Setiap arsip berisi program, `README.md`,
+   `LICENSE`, dan buku ini di folder `panduan`. Kalau tag tidak sama dengan versinya, workflow
    berhenti.
 5. Periksa drafnya. Pemilik repositori yang menerbitkannya.
 

@@ -9,4 +9,6 @@ language = "id"
 # Messages and commands stay as the program writes them, also `--demo`.
 smart-punctuation = false
 additional-css = ["cetak.css"]
+# Only for 404.html: the address of the site on GitHub Pages.
+site-url = "/OpenRustSIMPONPES/"
 git-repository-url = "https://github.com/abubakarbaabud94/OpenRustSIMPONPES"

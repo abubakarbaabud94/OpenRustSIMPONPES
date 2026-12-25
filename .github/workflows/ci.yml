@@ -43,6 +43,12 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
+      - name: Check the links and pictures of the guide
+        run: node docs/panduan/periksa.mjs
+      - name: Install mdBook
+        run: .github/install-mdbook.sh "$RUNNER_TEMP/mdbook"
+      - name: Build the guide
+        run: mdbook build docs/panduan
       - name: Install Playwright and its Chromium
         run: |
           npm install --global playwright@1.63.0

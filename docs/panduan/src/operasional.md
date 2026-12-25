@@ -57,6 +57,8 @@ program atau membaca folder data bisa membuka data pondok.
 
 1. Buat folder `C:\OpenRustSIMPONPES`.
 2. Buka file `.zip` yang diunduh, lalu salin `openrustsimponpes.exe` ke folder itu.
+3. Salin juga folder `panduan` ke sana. Isinya buku ini, untuk
+   [dibaca tanpa internet](index.md#membaca-tanpa-internet).
 
 Jangan menjalankan program dari folder Downloads: layanan tidak mau dipasang dari sana. Jangan
 juga menaruhnya langsung di `C:\` atau di drive jaringan.
@@ -171,7 +173,8 @@ cd ~/openrustsimponpes
 ```
 
 Baris pertama memeriksa keaslian file dan perlu file `SHA256SUMS` dari halaman rilis yang sama.
-Hasilnya harus `OK`.
+Hasilnya harus `OK`. Folder `panduan` di sana berisi buku ini, untuk
+[dibaca tanpa internet](index.md#membaca-tanpa-internet).
 
 ### Memasang layanan
 
@@ -485,7 +488,8 @@ net stop openrustsimponpes
 move /Y openrustsimponpes.exe openrustsimponpes-lama.exe
 ```
 
-**Salin** (copy, bukan pindahkan) `openrustsimponpes.exe` yang baru ke `C:\OpenRustSIMPONPES`, lalu:
+**Salin** (copy, bukan pindahkan) `openrustsimponpes.exe` yang baru ke `C:\OpenRustSIMPONPES`. Ganti
+juga folder `panduan` dengan yang baru, lalu:
 
 ```bat
 openrustsimponpes.exe --version

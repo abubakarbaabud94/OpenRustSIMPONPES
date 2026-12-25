@@ -42,9 +42,29 @@ jobs:
             exit 1
           fi
 
+  # Once, for all three archives: the guide is the same on every system.
+  guide:
+    name: Guide
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install mdBook
+        run: .github/install-mdbook.sh "$RUNNER_TEMP/mdbook"
+      - run: mdbook build docs/panduan
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: panduan
+          path: docs/panduan/book
+          if-no-files-found: error
+          retention-days: 7
+
   build:
     name: ${{ matrix.system }}
-    needs: check
+    needs: guide
     strategy:
       matrix:
         include:
@@ -67,6 +87,10 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
       - run: cargo build --locked --release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: panduan
+          path: panduan
       - name: Check the program
         run: |
           program=target/release/openrustsimponpes
@@ -83,6 +107,9 @@ jobs:
           folder="openrustsimponpes-$TAG-$SYSTEM"
           mkdir -p "paket/$folder"
           cp "$program" LICENSE README.md "paket/$folder/"
+          # The guide, to read without internet.
+          [ -s panduan/index.html ]
+          cp -R panduan "paket/$folder/"
       - name: Pack for Linux
         if: runner.os == 'Linux'
         run: |
@@ -96,7 +123,7 @@ jobs:
           Compress-Archive -Path "paket/$folder" -DestinationPath "$folder.zip"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.system }}
+          name: paket-${{ matrix.system }}
           path: |
             openrustsimponpes-*.tar.gz
             openrustsimponpes-*.zip
@@ -113,6 +140,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          # Not the guide: it is in every archive already.
+          pattern: paket-*
           path: rilis
           merge-multiple: true
       - name: Make the draft
@@ -134,5 +163,7 @@ jobs:
           sha256sum -- * > ../SHA256SUMS
           mv ../SHA256SUMS .
           gh release create "$TAG" --draft --verify-tag --title "OpenRustSIMPONPES $TAG" \
-            --notes "Cara memasang dan memperbarui: https://github.com/$GH_REPO/blob/$TAG/docs/panduan/src/operasional.md" \
+            --notes "Cara memasang dan memperbarui: https://github.com/$GH_REPO/blob/$TAG/docs/panduan/src/operasional.md
+
+          Panduan lengkap ada di dalam arsip: buka index.html di folder panduan." \
             ./*

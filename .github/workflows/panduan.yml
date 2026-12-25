@@ -1,0 +1,64 @@
+# Publishes the guide, docs/panduan, as the GitHub Pages site of this repository.
+#
+# Off until the owner turns it on: the jobs are skipped unless the repository
+# variable PANDUAN_SITUS is `ya`. See docs/panduan/src/kontributor.md. No other
+# workflow needs this one.
+name: Panduan
+
+on:
+  push:
+    branches: [main]
+    paths: ['docs/panduan/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# The newest guide wins, but a deployment that has begun is never cut off.
+concurrency:
+  group: panduan
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build the guide
+    # Started by hand, a workflow can run on any branch. The site is `main`.
+    if: vars.PANDUAN_SITUS == 'ya' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Check the links and pictures of the guide
+        run: node docs/panduan/periksa.mjs
+      - name: Install mdBook
+        run: .github/install-mdbook.sh "$RUNNER_TEMP/mdbook"
+      - run: mdbook build docs/panduan
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: docs/panduan/book
+
+  # The only job that may publish. It runs nothing of this repository.
+  deploy:
+    name: Publish the guide
+    needs: build
+    if: vars.PANDUAN_SITUS == 'ya' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
