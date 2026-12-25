@@ -23,10 +23,28 @@ Buka **Keuangan** → **Pengaturan**.
 
 Nama dan alamat pondok (yang tercetak di kuitansi) sudah diisi saat pengaturan awal program.
 
+Tagihan bulan ini dibuat kalau tanggal itu **hari ini atau sudah lewat**. Jadi kalau tagihan bulan ini
+belum ada dan Anda mengisi tanggal seperti itu, tagihannya dibuat paling lama satu jam kemudian.
+
+### Menunda tagihan pertama
+
+Setelah jenis tagihan **Bulanan** yang pertama disimpan, tagihan bisa langsung dibuat menurut aturan di
+atas. Kalau persetujuan wali atau potongan belum selesai dicatat:
+
+- **Hari ini tanggal 1 sampai 27**: isi **Tanggal pembuatan tagihan bulanan (1 sampai 28)** dengan
+  tanggal **sesudah hari ini**, lalu tekan **Simpan**. Setelah itu jenis tagihan boleh dibuat.
+  Selesaikan semuanya sebelum tanggal itu tiba.
+- **Hari ini tanggal 28 atau sesudahnya**: tidak ada tanggal yang bisa menunda. **Jangan membuat jenis
+  tagihan Bulanan dulu.** Kalau yang belum selesai hanya persetujuan wali, buat jenisnya setelah
+  persetujuan itu dicatat. Kalau ada potongan, tunggu sampai bulan berganti, lalu ikuti cara tanggal
+  1 sampai 27, karena potongan baru bisa diisi setelah jenis tagihannya ada.
+
+Setelah semuanya siap, **kembalikan tanggalnya** ke tanggal yang Anda inginkan untuk setiap bulan.
+
 ### Rekening tujuan
 
-Di halaman yang sama, tekan **Tambah rekening**, isi **Nama bank**, **Nomor rekening**, dan
-**Atas nama**, lalu **Simpan**. Rekening yang tidak dipakai lagi dibuka lalu ditekan
+Buka **Keuangan** → **Pengaturan**. Tekan **Tambah rekening**, isi **Nama bank**, **Nomor rekening**,
+dan **Atas nama**, lalu **Simpan**. Rekening yang tidak dipakai lagi dibuka lalu ditekan
 **Nonaktifkan**. Selama belum ada rekening, **Beranda** menampilkan pengingat.
 
 ### Jenis tagihan

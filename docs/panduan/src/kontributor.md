@@ -123,21 +123,26 @@ menjalankannya.
 
 ## Mengubah panduan ini
 
+### Membangun buku
+
 Buku ini dibuat dengan [mdBook](https://github.com/rust-lang/mdBook/releases/tag/v0.5.4) versi 0.5.4.
 Isinya berkas Markdown di `docs/panduan/src/`. Unduh mdBook untuk sistem Anda, lalu:
 
 ```sh
-mdbook serve docs/panduan --open
+mdbook build docs/panduan
 ```
 
-Sebelum menyimpan perubahan:
+Buku yang sudah jadi ada di `docs/panduan/book/`. Buka `index.html` di folder itu dengan browser.
+
+### Memeriksa perubahan
+
+`mdbook serve docs/panduan --open` menampilkan buku dan memperbaruinya setiap kali berkas disimpan.
+Sebelum menyimpan perubahan ke Git, bangun bukunya, lalu periksa tautan, jangkar, dan gambarnya.
+Pemeriksaan ini tidak memakai internet:
 
 ```sh
-mdbook build docs/panduan
 node docs/panduan/periksa.mjs
 ```
-
-Perintah kedua memeriksa tautan, jangkar, dan gambar, tanpa internet.
 
 Aturannya:
 

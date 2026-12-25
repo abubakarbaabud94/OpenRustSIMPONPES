@@ -110,7 +110,8 @@ dihidupkan, layanan baru mulai beberapa saat setelah Windows siap. Tunggu bebera
 ### Menjalankan tanpa layanan
 
 Untuk mencoba dengan data contoh, pakai [mode demo](demo.md). Untuk menjalankan program yang asli
-tanpa layanan, klik dua kali `openrustsimponpes.exe`. Browser terbuka sendiri. Program berjalan selama jendela hitamnya terbuka. Untuk berhenti, tekan Ctrl+C di jendela itu.
+tanpa layanan, klik dua kali `openrustsimponpes.exe`. Browser terbuka sendiri. Program berjalan selama
+jendela hitamnya terbuka. Untuk berhenti, tekan Ctrl+C di jendela itu.
 
 Windows bisa bertanya apakah program boleh memakai jaringan. **Izinkan**, untuk jaringan pribadi
 (private). Kalau dibatalkan, Windows membuat aturan yang memblokir program, sehingga HP tidak bisa

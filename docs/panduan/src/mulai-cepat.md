@@ -71,15 +71,15 @@ tagihan hanya dibuat untuk wali yang sudah terdaftar pada saat itu. Jadi kerjaka
 1. **Persetujuan WhatsApp wali**: langkah [Pilih cara kirim WhatsApp](#pilih-cara-kirim-whatsapp).
 2. **Teks pesan tagihan**: di mode Manual,
    [hapus kalimat "Balas SPP"](whatsapp.md#kalimat-balas-spp-di-pesan-tagihan).
-3. **Tanggal tagihan**: di **Keuangan** → **Pengaturan**, isi
-   **Tanggal pembuatan tagihan bulanan (1 sampai 28)**. Tagihan otomatis dibuat mulai tanggal itu.
-   Kalau belum siap menagih, isi tanggal yang belum lewat bulan ini.
+3. **Tanggal tagihan**: kalau belum siap menagih, atau ada santri yang mendapat keringanan, ikuti
+   [Menunda tagihan pertama](keuangan.md#menunda-tagihan-pertama). Mulai tanggal 28, caranya berbeda.
 
 ### Buat jenis tagihan
 
 1. Ikuti [Jenis tagihan](keuangan.md#jenis-tagihan).
 2. Kalau ada santri yang mendapat keringanan, isi [potongannya](keuangan.md#potongan-beasiswa-keringanan)
    sebelum tagihan dibuat.
+3. Kalau tadi tanggal tagihan diundur, kembalikan ke tanggal yang Anda inginkan setelah semuanya siap.
 
 ### Pilih jenis setoran hafalan
 

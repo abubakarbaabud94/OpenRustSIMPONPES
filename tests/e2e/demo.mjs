@@ -38,12 +38,14 @@ context.setDefaultTimeout(60_000);
 
 /** Script errors, error responses and requests for elsewhere. */
 const problems = [];
-context.on('request', (request) => {
-  const url = new URL(request.url());
-  if (url.protocol.startsWith('http') && url.origin !== new URL(BASE_URL).origin) {
-    problems.push(`request for elsewhere: ${request.url()}`);
-  }
-});
+// Never let out, and still a problem.
+await context.route(
+  (url) => url.origin !== new URL(BASE_URL).origin,
+  (route) => {
+    problems.push(`request for elsewhere: ${route.request().url()}`);
+    return route.abort();
+  },
+);
 context.on('response', (response) => {
   const found = `${response.status()} ${new URL(response.url()).pathname}`;
   // The browser asks for an icon by itself; the program has none.
@@ -185,9 +187,11 @@ try {
   await office.getByText('Cocok dengan kode unik:').waitFor();
   await expectText(office, title, `Alokasi untuk ${GUARDIAN.santri}`);
   await capture(office, 'bukti');
-  const confirmation = await answered('No. kuitansi', () =>
-    follow(button(office, 'Terima dan catat pembayaran'), /^\/(pembayaran|keuangan\/transfer)\/?\d*$/),
-  );
+  const confirmation = await answered('No. kuitansi', async () => {
+    // The page keeps its address; only its status tells that the money is recorded.
+    await button(office, 'Terima dan catat pembayaran').click();
+    await office.locator('dd').getByText('Diterima', { exact: true }).waitFor();
+  });
   assert.ok(confirmation.includes(`Pembayaran ${title} untuk ${GUARDIAN.santri} sebesar ${amount}`), confirmation);
   await capture(office, 'diterima');
   await capture(phone, 'hp-konfirmasi');

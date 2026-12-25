@@ -28,6 +28,9 @@ Di **Pengaturan WhatsApp**, bagian **Mode**:
 
 ![Pengaturan WhatsApp dengan pilihan mode Manual dan API resmi](gambar/whatsapp-mode.png)
 
+*Gambar dari mode demo, yang memakai **API resmi**. Di program yang baru dipasang, pilihannya
+**Manual**.*
+
 Ingin melihat cara kerja mode API sebelum menyiapkannya? Coba di [mode demo](demo.md), tanpa akun
 Meta.
 
@@ -84,6 +87,9 @@ Perhatikan:
 2. Tekan **Buka WhatsApp**. WhatsApp terbuka dengan nomor dan teks yang sudah terisi.
 3. Kirim pesannya di WhatsApp.
 4. Kembali ke program, tekan **Sudah dikirim**. Statusnya menjadi **Ditandai manual**.
+
+Daftarnya menampilkan 50 pesan per halaman. Kerjakan selalu dari **halaman pertama**: pesan yang
+ditandai hilang dari daftar, dan pesan berikutnya naik menggantikannya.
 
 Program tidak tahu apakah pesan benar-benar terkirim. Ia hanya mencatat bahwa Anda menekan
 **Sudah dikirim**.
@@ -604,8 +610,8 @@ Di **Pengaturan WhatsApp**, **Rekap hafalan**: **Mati** (bawaan), **Mingguan**, 
 - **Bulanan**: rekap bulan lalu, hanya dibuat pada tanggal 1 sampai 7.
 - **Saat dinyalakan, rekap periode terakhir langsung dibuat bila belum pernah dibuat** (dalam satu
   jam) untuk **semua** santri aktif yang walinya terdaftar (untuk **Bulanan**, hanya kalau hari
-  itu tanggal 1 sampai 7; kalau tidak, menunggu bulan depan). Di mode API pesan itu langsung terkirim dan dikenai
-  biaya.
+  itu tanggal 1 sampai 7; kalau tidak, menunggu bulan depan). Di mode API pesan itu langsung terkirim
+  dan dikenai biaya.
 - **"Ayat disetor" ikut menghitung ulangan.**
 - Rekap baru **menggantikan** rekap lama santri itu yang belum terkirim; yang lama menjadi
   **Ditandai manual** dengan keterangan "Diganti rekap yang lebih baru".

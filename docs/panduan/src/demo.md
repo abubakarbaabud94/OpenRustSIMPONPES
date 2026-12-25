@@ -43,6 +43,10 @@ Pertama kali, program menyiapkan data contoh. Tunggu sebentar. Lalu browser terb
 `http://127.0.0.1:8081/`. Kalau tidak terbuka, ketik sendiri alamat itu. Biarkan jendela hitamnya
 terbuka selama Anda mencoba.
 
+Untuk membuka demo dari HP, sambungkan HP ke Wi-Fi yang sama, lalu ketik alamat di belakang tulisan
+"Dari HP/LAN" di jendela hitam. Kalau Windows bertanya soal jaringan,
+[izinkan](operasional.md#menjalankan-tanpa-layanan).
+
 Untuk berhenti, tekan Ctrl+C di jendela itu. Isi demo tetap ada sampai dijalankan lagi.
 
 ![Halaman Masuk di mode demo, dengan daftar akun contoh dan passwordnya](gambar/demo-masuk.png)
@@ -143,7 +147,8 @@ Simulator berisi beberapa wali dengan keadaan yang berbeda. Keterangannya ada di
 
 ## Yang tidak bisa dicoba di demo
 
-- Menghubungkan nomor ke Meta, memeriksa tunnel, dan memakai folder backup kedua. Program menjawab "Tidak tersedia di mode demo."
+- Menghubungkan nomor ke Meta, memeriksa tunnel, dan memakai folder backup kedua. Program menjawab
+  "Tidak tersedia di mode demo."
 - Memasang demo sebagai layanan.
 - Memindahkan data demo ke program asli. Backup demo ditolak oleh program asli, dan sebaliknya.
 
@@ -164,6 +169,7 @@ lagi.
 | Tulisan di jendela hitam | Yang dilakukan |
 |---|---|
 | Database di folder ini tidak bisa diperiksa, … | Tutup demo lain yang masih berjalan, lalu coba lagi. Kalau tetap muncul, data demo rusak: hapus folder `data-demo`, lalu jalankan lagi. **Jangan menghapus folder `data`**, itu data pondok yang asli. |
+| Folder data sedang dipakai program lain. | Demo sudah berjalan di jendela lain, mungkin dengan port lain. Pakai yang itu, atau tutup dulu. |
 | Folder ini bukan folder demo. Mode demo tidak menyentuh data asli. | Anda memakai `--data-dir` ke folder yang bukan milik demo. Jalankan tanpa `--data-dir`. |
 | Folder ini berisi data demo. Jalankan dengan --demo, atau pilih folder lain. | Program biasa dijalankan pada folder demo. Pakai folder data yang benar. |
 | port 8081 tidak bisa dipakai | Program lain memakai port itu. Tambahkan port lain, misalnya `--demo --port 8082`. Jangan memakai 8080. |

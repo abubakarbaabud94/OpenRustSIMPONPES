@@ -132,7 +132,8 @@ Biasanya dilakukan saat kenaikan kelas.
 2. Centang santri yang naik.
 3. Di bawah daftar, pilih **Kelas tujuan**.
 4. Tekan **Pindahkan yang dicentang**.
-5. Ulangi untuk halaman berikutnya, kalau ada.
+5. Setelah dipindah, layar menampilkan kelas tujuan. Kalau kelas asalnya lebih dari 50 santri, pilih
+   lagi kelas asal, tekan **Cari**, dan ulangi sampai tidak ada yang perlu dipindah.
 
 Mulailah dari kelas **paling tinggi**, supaya santri yang baru naik tidak tercampur dengan yang belum
 dipindah.
