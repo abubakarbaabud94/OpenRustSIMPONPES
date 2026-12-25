@@ -134,5 +134,5 @@ jobs:
           sha256sum -- * > ../SHA256SUMS
           mv ../SHA256SUMS .
           gh release create "$TAG" --draft --verify-tag --title "OpenRustSIMPONPES $TAG" \
-            --notes "Cara memasang dan memperbarui: https://github.com/$GH_REPO/blob/$TAG/docs/operasional.md" \
+            --notes "Cara memasang dan memperbarui: https://github.com/$GH_REPO/blob/$TAG/docs/panduan/src/operasional.md" \
             ./*

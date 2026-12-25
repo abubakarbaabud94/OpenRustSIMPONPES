@@ -8,7 +8,7 @@ Masih dalam pengembangan.
 Program siap pakai untuk Windows, Linux, dan Raspberry Pi 64-bit ada di halaman
 [Releases](https://github.com/abubakarbaabud94/OpenRustSIMPONPES/releases) setelah versi pertama
 diterbitkan. Cara memasang, backup, pindah PC, memperbarui, dan membuka akses dari luar:
-[Panduan Operasional untuk Admin](docs/operasional.md).
+[Panduan Operasional untuk Admin](docs/panduan/src/operasional.md).
 
 Supaya program menyala sendiri bersama PC, jalankan `openrustsimponpes install-service` (di Windows
 dari Command Prompt sebagai administrator, di Linux dengan `sudo`).
@@ -30,14 +30,14 @@ Server berjalan di port `8080`. Pilihan yang tersedia:
 Jenis tagihan dan potongan, tagihan bulanan otomatis atau manual, pembayaran tunai dan cicilan,
 kuitansi A5, verifikasi foto bukti transfer dengan kode unik, kelebihan bayar, pembatalan,
 laporan tunggakan dan rekap pemasukan, serta ekspor CSV. Cara pakainya:
-[Panduan Keuangan untuk Bendahara](docs/keuangan.md).
+[Panduan Keuangan untuk Bendahara](docs/panduan/src/keuangan.md).
 
 ## Hafalan
 
 Setoran hafalan per santri dengan isian otomatis, jenis dan nilai setoran yang bisa diatur,
 pembatalan, rekap santri (total ayat, perkiraan halaman dan juz, grafik mingguan), dan daftar
 santri yang belum setor. Cara pakainya:
-[Panduan Hafalan untuk Ustadz dan Admin](docs/hafalan.md).
+[Panduan Hafalan untuk Ustadz dan Admin](docs/panduan/src/hafalan.md).
 
 ## WhatsApp
 
@@ -45,7 +45,7 @@ Pesan tagihan, konfirmasi pembayaran, bukti ditolak, dan rekap hafalan ke wali, 
 lewat tautan wa.me atau otomatis lewat WhatsApp Cloud API resmi. Di mode API, wali mendaftar
 dengan `DAFTAR <NIS>`, bisa menanyakan `SPP` dan `HAFALAN`, mengirim foto bukti transfer, dan
 berhenti dengan `BERHENTI`. Cara pakainya:
-[Panduan WhatsApp untuk Admin dan Bendahara](docs/whatsapp.md).
+[Panduan WhatsApp untuk Admin dan Bendahara](docs/panduan/src/whatsapp.md).
 
 ## Ukuran program
 

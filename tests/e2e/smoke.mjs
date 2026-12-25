@@ -904,7 +904,7 @@ try {
   await expectText('Nyalakan ulang PC, lalu tekan "Periksa tunnel" sekali lagi.');
   assert.match(
     await link('langkah untuk Windows di panduan').getAttribute('href'),
-    /docs\/operasional\.md#tunnel-sebagai-layanan-di-windows$/,
+    /docs\/panduan\/src\/operasional\.md#tunnel-sebagai-layanan-di-windows$/,
   );
   assert.equal(await button('Periksa tunnel').count(), 0, 'a check without an address');
   await capture('akses-luar');

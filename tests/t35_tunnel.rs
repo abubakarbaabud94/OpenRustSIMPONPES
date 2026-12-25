@@ -516,8 +516,8 @@ async fn the_page_leads_to_the_windows_steps_of_the_guide() {
     let res = app.get(PAGE).await;
     // As GitHub makes it from the heading.
     let anchor = HEADING.to_lowercase().replace(' ', "-");
-    assert_shows(&res, &format!("docs/operasional.md#{anchor}\""));
-    let guide = include_str!("../docs/operasional.md");
+    assert_shows(&res, &format!("docs/panduan/src/operasional.md#{anchor}\""));
+    let guide = include_str!("../docs/panduan/src/operasional.md");
     let steps = guide
         .split_once(&format!("\n### {HEADING}\n"))
         .expect("the heading")
@@ -563,7 +563,7 @@ async fn the_address_is_saved_and_removed() {
     let res = app.get(PAGE).await;
     assert_shows(&res, NAV_LINK);
     assert_shows(&res, "cloudflared");
-    assert_shows(&res, "docs/operasional.md");
+    assert_shows(&res, "docs/panduan/src/operasional.md");
     assert!(!res.body.contains(CHECK_FORM), "{}", res.body);
 
     let res = app
