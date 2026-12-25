@@ -5,6 +5,7 @@ use common::{TestApp, TestResponse};
 use openrustsimponpes::finance::fees::{
     self, DiscountKind, FeeType, Recurrence, applies_to, discount_amount,
 };
+use openrustsimponpes::finance::{clock, settings};
 
 const PASSWORD: &str = "rahasia123";
 const NAME_REQUIRED: &str = "Nama jenis tagihan wajib diisi";
@@ -67,12 +68,18 @@ async fn all_fees(app: &TestApp) -> Vec<FeeType> {
     fees::list(&app.state.pool).await.unwrap()
 }
 
+/// This month, the answer to when the first monthly fee begins.
+async fn this_month(app: &TestApp) -> String {
+    let zone = settings::zone(&app.state.pool).await.unwrap();
+    clock::period_of(clock::local_today(zone))
+}
+
 /// Adds a monthly fee for everyone through the form; returns its id.
 async fn add_fee(app: &TestApp, name: &str) -> i64 {
-    let res = app
-        .post_form(NEW, &fee(name, "300000", "bulanan", ""))
-        .await;
-    assert_redirects(&res, LIST);
+    let start = this_month(app).await;
+    let mut fields = fee(name, "300000", "bulanan", "");
+    fields.push(("start", &start));
+    assert_redirects(&app.post_form(NEW, &fields).await, LIST);
     let found = all_fees(app).await;
     found.iter().find(|f| f.name == name).unwrap().id
 }
@@ -104,10 +111,10 @@ async fn fee_type_crud() {
     let form = app.get(NEW).await;
     assert!(form.body.contains(r#"name="class_id""#), "{}", form.body);
 
-    let res = app
-        .post_form(NEW, &fee(" SPP ", "Rp 300.000", "bulanan", ""))
-        .await;
-    assert_redirects(&res, LIST);
+    let start = this_month(&app).await;
+    let mut fields = fee(" SPP ", "Rp 300.000", "bulanan", "");
+    fields.push(("start", &start));
+    assert_redirects(&app.post_form(NEW, &fields).await, LIST);
     let page = app.get(LIST).await;
     assert!(
         page.body.contains("Rp 300.000 · Bulanan · Semua santri"),
@@ -440,9 +447,10 @@ async fn class_used_by_a_fee_type_cannot_be_deleted() {
     assert_redirects(&app.login("admin", PASSWORD).await, "/");
     let class = class_id(&app, "1A").await;
     let id = class.to_string();
+    let start = this_month(&app).await;
     for name in ["Daftar", "Makan", "SPP", "Seragam"] {
         let mut fields = fee(name, "1000", "bulanan", "");
-        fields.push(("class_id", &id));
+        fields.extend([("class_id", id.as_str()), ("start", &start)]);
         assert_redirects(&app.post_form(NEW, &fields).await, LIST);
     }
     // An inactive fee type counts too.

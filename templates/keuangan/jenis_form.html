@@ -43,6 +43,17 @@
     Aktif (dipakai untuk tagihan baru)
   </label>
   {% endif %}
+  {% if let Some(question) = question.as_ref() %}
+  <fieldset class="choices start">
+    <legend>Mulai menagih</legend>
+    <p class="muted">Wajib dipilih untuk tagihan bulanan yang pertama. Sesudah itu tagihan dibuat otomatis setiap bulan.</p>
+    <label><input type="radio" name="start" value="{{ question.this_month }}"{% if fields.start == question.this_month %} checked{% endif %}>Bulan ini ({{ clock::period_label(&question.this_month) }})</label>
+    <label><input type="radio" name="start" value="{{ question.next_month }}"{% if fields.start == question.next_month %} checked{% endif %}>Bulan depan ({{ clock::period_label(&question.next_month) }})</label>
+    {% if question.unregistered > 0 %}
+    <p>{{ question.unregistered }} santri aktif belum punya wali yang terdaftar di WhatsApp. Tagihan yang dibuat sebelum wali terdaftar tidak dikirimi pesan.</p>
+    {% endif %}
+  </fieldset>
+  {% endif %}
   <button type="submit">Simpan</button>
 </form>
 {% endblock %}

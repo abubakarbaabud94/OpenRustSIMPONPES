@@ -131,9 +131,9 @@ async fn the_steps_are_in_order_and_each_opens() {
         (USERS, "/pengguna/baru", false),
         (HALAQAHS, "/halaqah", false),
         (ACCOUNT, "/keuangan/pengaturan", false),
+        (WHATSAPP, "/wa/pengaturan", true),
         (FEES, "/keuangan/jenis", false),
         (TYPES, "/hafalan/pengaturan", true),
-        (WHATSAPP, "/wa/pengaturan", true),
         (BACKUP, "/backup", true),
     ];
     assert_eq!(listed, expected);

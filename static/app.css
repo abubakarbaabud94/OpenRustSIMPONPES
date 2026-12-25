@@ -80,6 +80,10 @@ input[type="radio"] { width: auto; margin-right: 0.5rem; }
 .logo { max-width: 6rem; max-height: 4.5rem; flex-shrink: 0; vertical-align: middle; }
 .pondok { display: flex; align-items: center; gap: 1rem; }
 .pondok p { margin: 0; font-size: 1.2rem; font-weight: bold; }
+/* The question about the first monthly fee, where the form has none to ask about. */
+form:has(option[value="sekali"]:checked) .start,
+form:has(input[name="active"]:not(:checked)) .start { display: none; }
+
 .proof { display: block; max-width: 100%; height: auto; }
 .tabs { display: flex; flex-wrap: wrap; gap: 1.5rem; }
 .tabs [aria-current] { font-weight: bold; }

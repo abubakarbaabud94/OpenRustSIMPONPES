@@ -252,6 +252,20 @@ fn due_periods(last: Option<i32>, today: Date, billing_day: u8) -> Vec<String> {
     (first..=latest).map(period_at).collect()
 }
 
+/// Whether monthly bills were ever made automatically or with the button.
+pub(super) async fn has_begun_in(conn: &mut SqliteConnection) -> anyhow::Result<bool> {
+    let last = settings::get_in(conn, LAST_PERIOD).await?;
+    Ok(last.as_deref().and_then(month_index).is_some())
+}
+
+/// Leaves `period` to the button: the automatic run begins with the one after it.
+pub(super) async fn begin_after_in(
+    conn: &mut SqliteConnection,
+    period: &str,
+) -> anyhow::Result<()> {
+    settings::set_in(conn, LAST_PERIOD, period).await
+}
+
 /// Makes the monthly bills that are due on `today`, one transaction per period,
 /// and returns what was done for each.
 pub async fn generate_due(
@@ -346,6 +360,11 @@ async fn generate_monthly(
     if last.is_none() && fee_ids.is_empty() {
         return Ok(GenerateReport::default());
     }
+    // The setting may have changed after the periods were read, by another run or
+    // by the answer that billing begins next month.
+    if actor.is_none() && last >= month_index(period) {
+        return Ok(GenerateReport::default());
+    }
     let santri = targeted(&mut tx, &Target::AllActive).await?;
 
     let mut report = GenerateReport::default();
@@ -401,4 +420,36 @@ async fn generate_monthly(
     notify::bills_created_in(&mut tx, &created).await?;
     tx.commit().await?;
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::DataDir;
+    use crate::db;
+
+    /// The answer "Bulan depan" can come between the two halves of a run.
+    #[tokio::test]
+    async fn a_period_that_was_left_to_the_button_is_not_billed_automatically() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = DataDir::new(tmp.path().join("data"));
+        data_dir.ensure().unwrap();
+        let pool = db::connect(&data_dir).await.unwrap();
+        for sql in [
+            "INSERT INTO fee_types(name, default_amount, recurrence, created_at) \
+             VALUES ('SPP', 300000, 'bulanan', '2027-01-01T00:00:00Z')",
+            "INSERT INTO santri(nis, full_name, gender, created_at, updated_at) \
+             VALUES ('1', 'Ahmad', 'L', '2027-01-01T00:00:00Z', '2027-01-01T00:00:00Z')",
+        ] {
+            sqlx::query(sql).execute(&pool).await.unwrap();
+        }
+        let mut conn = pool.acquire().await.unwrap();
+        begin_after_in(&mut conn, "2027-01").await.unwrap();
+        drop(conn);
+
+        let read_before = vec!["2027-01".to_owned(), "2027-02".to_owned()];
+        let made = generate_automatic(&pool, read_before).await.unwrap();
+        let made: Vec<_> = made.iter().map(|(_, report)| report.created).collect();
+        assert_eq!(made, [0, 1]);
+    }
 }

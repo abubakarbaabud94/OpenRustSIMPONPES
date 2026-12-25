@@ -61,7 +61,8 @@ fn line(parts: &[String]) -> String {
     first.into_iter().chain(letters).collect()
 }
 
-/// The steps in their order, the optional ones last.
+/// The steps in their order. WhatsApp is optional but comes before the fees: only
+/// guardians registered by then get a message about the first bills.
 pub async fn steps(pool: &SqlitePool) -> anyhow::Result<Vec<Step>> {
     let counts: Counts = sqlx::query_as(
         "SELECT (SELECT COUNT(*) FROM santri) AS santri, \
@@ -150,6 +151,25 @@ pub async fn steps(pool: &SqlitePool) -> anyhow::Result<Vec<Step>> {
             optional: false,
         },
         Step {
+            title: "Pilih cara kirim WhatsApp",
+            help: "Mode awalnya Manual: pesan ke wali Anda kirim satu per satu, dan tidak ada yang \
+                   perlu diubah di halaman Pengaturan WhatsApp. Untuk setiap wali yang setuju, \
+                   buka santrinya di menu Santri, tekan Ubah wali, centang \"Wali sudah setuju \
+                   menerima pesan WhatsApp\", isi Cara persetujuan, lalu tekan Simpan. Mode API \
+                   resmi mengirim otomatis, tetapi perlu akun Meta.",
+            done: mode == Mode::Api || counts.guardians > 0,
+            detail: format!(
+                "Mode {}, {}",
+                match mode {
+                    Mode::Manual => "Manual",
+                    Mode::Api => "API resmi",
+                },
+                some(counts.guardians, "wali terdaftar")
+            ),
+            href: "/wa/pengaturan",
+            optional: true,
+        },
+        Step {
             title: "Buat jenis tagihan",
             help: "Tentukan apa saja yang ditagih dan berapa nominalnya, misalnya SPP setiap bulan.",
             done: counts.fees > 0,
@@ -168,25 +188,6 @@ pub async fn steps(pool: &SqlitePool) -> anyhow::Result<Vec<Step>> {
                 false => type_names.join(", "),
             },
             href: "/hafalan/pengaturan",
-            optional: true,
-        },
-        Step {
-            title: "Pilih cara kirim WhatsApp",
-            help: "Mode awalnya Manual: pesan ke wali Anda kirim satu per satu, dan tidak ada yang \
-                   perlu diubah di halaman Pengaturan WhatsApp. Untuk setiap wali yang setuju, \
-                   buka santrinya di menu Santri, tekan Ubah wali, centang \"Wali sudah setuju \
-                   menerima pesan WhatsApp\", isi Cara persetujuan, lalu tekan Simpan. Mode API \
-                   resmi mengirim otomatis, tetapi perlu akun Meta.",
-            done: mode == Mode::Api || counts.guardians > 0,
-            detail: format!(
-                "Mode {}, {}",
-                match mode {
-                    Mode::Manual => "Manual",
-                    Mode::Api => "API resmi",
-                },
-                some(counts.guardians, "wali terdaftar")
-            ),
-            href: "/wa/pengaturan",
             optional: true,
         },
         Step {

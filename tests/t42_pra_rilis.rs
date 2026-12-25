@@ -8,8 +8,11 @@ use std::fs;
 
 use axum::http::{StatusCode, header};
 use common::{TestApp, TestResponse};
+use openrustsimponpes::finance::{billing, clock, settings};
+use openrustsimponpes::mulai;
 use openrustsimponpes::wa::registration::{self, ApproveChoice};
 use openrustsimponpes::wa::template::{self, Kind};
+use time::{Date, Duration};
 
 const PASSWORD: &str = "rahasia123";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nisi gambar";
@@ -504,4 +507,220 @@ async fn messages_of_manual_mode_do_not_offer_an_answer() {
     assert_redirects(&save_wa(&app, "api", "").await, WA);
     let welcome = approve(2, "6280011114444").await;
     assert!(welcome.contains("Perintah yang bisa dipakai:"), "{welcome}");
+}
+
+// --- The first automatic bills -----------------------------------------------
+
+const FEES: &str = "/keuangan/jenis";
+const NEW_FEE: &str = "/keuangan/jenis/baru";
+const QUESTION: &str = "Mulai menagih";
+const CHOOSE: &str = "Pilih mulai menagih: bulan ini atau bulan depan";
+const LAST_PERIOD: &str = "SELECT value FROM app_settings WHERE key = 'last_generated_period'";
+
+async fn save_fee(app: &TestApp, path: &str, more: &[(&str, &str)]) -> TestResponse {
+    let mut fields = vec![("name", "SPP"), ("default_amount", "300000")];
+    fields.extend(more);
+    app.post_form(path, &fields).await
+}
+
+async fn number(app: &TestApp, sql: &'static str) -> i64 {
+    sqlx::query_scalar(sql)
+        .fetch_one(&app.state.pool)
+        .await
+        .unwrap()
+}
+
+/// Today in the zone of the pondok, this month and the next one.
+async fn months(app: &TestApp) -> (Date, String, String) {
+    let today = clock::local_today(settings::zone(&app.state.pool).await.unwrap());
+    let period = clock::period_of(today);
+    let next = clock::next_period(&period);
+    (today, period, next)
+}
+
+/// How many bills the automatic run makes.
+async fn bill_on(app: &TestApp, day: Date) -> u64 {
+    let made = billing::generate_due(&app.state.pool, day).await.unwrap();
+    made.iter().map(|(_, report)| report.created).sum()
+}
+
+#[tokio::test]
+async fn the_first_monthly_fee_asks_when_to_begin() {
+    let app = as_admin().await;
+    // Not where the server is, but where the pondok is.
+    run(&app, "INSERT INTO app_settings VALUES ('zone', 'WIT')").await;
+    let (_, period, next) = months(&app).await;
+    let page = app.get(NEW_FEE).await.body;
+    let (this_month, next_month) = (clock::period_label(&period), clock::period_label(&next));
+    for shown in [
+        QUESTION,
+        &format!("Bulan ini ({this_month})"),
+        &format!("Bulan depan ({next_month})"),
+    ] {
+        assert!(page.contains(shown), "{shown}: {page}");
+    }
+    assert!(!page.contains("checked"), "nothing is preselected: {page}");
+    assert!(!page.contains("belum punya wali"), "{page}");
+
+    // Answers of a form that was open for more than a month, and nonsense.
+    for start in [None, Some(""), Some("2020-01"), Some("ya")] {
+        let answer = start.map(|start| ("start", start));
+        let mut fields = vec![("recurrence", "bulanan")];
+        fields.extend(answer);
+        let res = save_fee(&app, NEW_FEE, &fields).await;
+        assert_refused(&res, CHOOSE);
+        assert!(res.body.contains(QUESTION) && res.body.contains(r#"value="SPP""#));
+    }
+    assert_eq!(number(&app, "SELECT COUNT(*) FROM fee_types").await, 0);
+
+    // The answer stays when something else is wrong.
+    let fields = [("recurrence", "bulanan"), ("start", &next), ("name", " ")];
+    let res = save_fee(&app, NEW_FEE, &fields).await;
+    assert_refused(&res, "Nama jenis tagihan wajib diisi");
+    let chosen = format!(r#"value="{next}" checked"#);
+    assert!(res.body.contains(&chosen), "{}", res.body);
+    assert_eq!(text(&app, LAST_PERIOD).await, None);
+}
+
+#[tokio::test]
+async fn next_month_leaves_this_month_to_the_button() {
+    let app = as_admin().await;
+    app.create_santri("1", "Ahmad", "L", None).await;
+    let (today, period, next) = months(&app).await;
+    let late = today.replace_day(28).unwrap();
+    let fields = [("recurrence", "bulanan"), ("start", next.as_str())];
+    assert_redirects(&save_fee(&app, NEW_FEE, &fields).await, FEES);
+    assert_eq!(text(&app, LAST_PERIOD).await, Some(period.clone()));
+    let logged = "SELECT detail FROM audit_log WHERE entity = 'fee_type'";
+    let logged = text(&app, logged).await.unwrap();
+    assert!(logged.contains(&format!(r#""start":"{next}""#)), "{logged}");
+    assert_eq!(bill_on(&app, late).await, 0);
+
+    // The button makes them all the same, and next month comes by itself.
+    app.post_form("/keuangan/tagihan/buat-bulan-ini", &[]).await;
+    let bills = "SELECT COUNT(*) FROM bills";
+    assert_eq!(number(&app, bills).await, 1);
+    let next_month = late + Duration::days(7);
+    assert_eq!(bill_on(&app, next_month).await, 1);
+    assert_eq!(text(&app, LAST_PERIOD).await, Some(next));
+
+    // Billing has begun, so nothing asks any more, not even the first again.
+    assert!(!app.get(NEW_FEE).await.body.contains(QUESTION));
+    run(&app, "UPDATE fee_types SET active = 0").await;
+    assert!(!app.get(NEW_FEE).await.body.contains(QUESTION));
+    let path = "/keuangan/jenis/1";
+    assert!(!app.get(path).await.body.contains(QUESTION));
+    let fields = [("recurrence", "bulanan"), ("active", "on")];
+    assert_redirects(&save_fee(&app, path, &fields).await, FEES);
+}
+
+#[tokio::test]
+async fn this_month_is_billed_as_ever() {
+    let app = as_admin().await;
+    app.create_santri("1", "Ahmad", "L", None).await;
+    let (today, period, next) = months(&app).await;
+    let fields = [("recurrence", "bulanan"), ("start", period.as_str())];
+    assert_redirects(&save_fee(&app, NEW_FEE, &fields).await, FEES);
+    assert_eq!(text(&app, LAST_PERIOD).await, None);
+
+    // There is one now, so neither another nor a later edit asks, and an answer
+    // from a form that was still open changes nothing.
+    for path in [NEW_FEE, "/keuangan/jenis/1"] {
+        assert!(!app.get(path).await.body.contains(QUESTION), "{path}");
+    }
+    let fields = [
+        ("name", "Makan"),
+        ("recurrence", "bulanan"),
+        ("start", next.as_str()),
+    ];
+    assert_redirects(&save_fee(&app, NEW_FEE, &fields).await, FEES);
+    let fields = [("recurrence", "bulanan"), ("active", "on")];
+    assert_redirects(&save_fee(&app, "/keuangan/jenis/1", &fields).await, FEES);
+    assert_eq!(text(&app, LAST_PERIOD).await, None);
+
+    assert_eq!(bill_on(&app, today.replace_day(28).unwrap()).await, 2);
+    assert_eq!(text(&app, LAST_PERIOD).await, Some(period));
+}
+
+#[tokio::test]
+async fn a_fee_billed_once_asks_nothing_and_a_reactivated_one_does() {
+    let app = as_admin().await;
+    let (_, period, next) = months(&app).await;
+    let once = [("name", "Seragam"), ("recurrence", "sekali")];
+    assert_redirects(&save_fee(&app, NEW_FEE, &once).await, FEES);
+    let seragam = "/keuangan/jenis/1";
+    assert!(!app.get(seragam).await.body.contains(QUESTION));
+    let once = [once[0], once[1], ("active", "on"), ("start", &next)];
+    assert_redirects(&save_fee(&app, seragam, &once).await, FEES);
+    assert_eq!(text(&app, LAST_PERIOD).await, None);
+
+    // One that becomes monthly is the first one too.
+    let monthly = [
+        ("name", "Seragam"),
+        ("recurrence", "bulanan"),
+        ("active", "on"),
+    ];
+    let res = save_fee(&app, seragam, &monthly).await;
+    assert_refused(&res, CHOOSE);
+    assert!(res.body.contains(QUESTION), "{}", res.body);
+
+    run(
+        &app,
+        "INSERT INTO fee_types(name, default_amount, recurrence, active, created_at) \
+         VALUES ('SPP', 300000, 'bulanan', 0, '2026-01-01T00:00:00Z')",
+    )
+    .await;
+    let spp = "/keuangan/jenis/2";
+    assert!(app.get(spp).await.body.contains(QUESTION));
+    // Nothing begins while it stays inactive.
+    let fields = [("recurrence", "bulanan")];
+    assert_redirects(&save_fee(&app, spp, &fields).await, FEES);
+    let fields = [("recurrence", "bulanan"), ("active", "on")];
+    assert_refused(&save_fee(&app, spp, &fields).await, CHOOSE);
+    let active = "SELECT COUNT(*) FROM fee_types WHERE active = 1 AND recurrence = 'bulanan'";
+    assert_eq!(number(&app, active).await, 0);
+    let fields = [fields[0], fields[1], ("start", &next)];
+    assert_redirects(&save_fee(&app, spp, &fields).await, FEES);
+    assert_eq!(number(&app, active).await, 1);
+    assert_eq!(text(&app, LAST_PERIOD).await, Some(period));
+}
+
+/// The same santri as get no message: those without a registered main contact.
+#[tokio::test]
+async fn the_question_tells_how_many_would_get_no_message() {
+    let app = as_admin().await;
+    for nis in ["1", "2", "3", "4"] {
+        app.create_santri(nis, nis, "L", None).await;
+    }
+    run(&app, "UPDATE santri SET status = 'keluar' WHERE nis = '4'").await;
+    run(
+        &app,
+        "INSERT INTO guardians(full_name, wa_number, wa_status, created_at) VALUES \
+         ('Ani', '6280011112222', 'terdaftar', '2026-01-01T00:00:00Z'), \
+         ('Budi', '6280011113333', 'belum', '2026-01-01T00:00:00Z')",
+    )
+    .await;
+    run(
+        &app,
+        "INSERT INTO santri_guardians(santri_id, guardian_id, relation, is_primary) \
+         VALUES (1, 1, 'Ibu', 1), (2, 2, 'Ayah', 1)",
+    )
+    .await;
+    let page = app.get(NEW_FEE).await.body;
+    let line = "2 santri aktif belum punya wali yang terdaftar di WhatsApp. \
+                Tagihan yang dibuat sebelum wali terdaftar tidak dikirimi pesan.";
+    assert!(page.contains(line), "{page}");
+    run(&app, "UPDATE santri SET status = 'keluar' WHERE id > 1").await;
+    let page = app.get(NEW_FEE).await.body;
+    assert!(page.contains(QUESTION) && !page.contains("belum punya wali"));
+}
+
+#[tokio::test]
+async fn whatsapp_comes_before_the_fee_on_mulai() {
+    let app = as_admin().await;
+    let steps = mulai::steps(&app.state.pool).await.unwrap();
+    let place = |title| steps.iter().position(|step| step.title == title).unwrap();
+    let whatsapp = place("Pilih cara kirim WhatsApp");
+    assert_eq!(whatsapp + 1, place("Buat jenis tagihan"));
+    assert!(steps[whatsapp].optional && !steps[whatsapp + 1].optional);
 }

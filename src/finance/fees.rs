@@ -5,10 +5,12 @@ use std::str::FromStr;
 
 use serde_json::json;
 use sqlx::{AssertSqlSafe, SqliteConnection, SqlitePool};
-use time::OffsetDateTime;
+use time::{Date, OffsetDateTime};
 
+use super::billing::{self, YEARS};
 use super::money::{self, parse_rupiah};
-use crate::{audit, db};
+use super::{clock, settings};
+use crate::{audit, db, wa::outbox};
 
 /// The longest fee type name, in characters.
 const MAX_NAME_CHARS: usize = 100;
@@ -132,6 +134,10 @@ pub enum FeeError {
     NotFound,
     NameTaken,
     UnknownClass,
+    /// The first monthly fee, and nobody chose when to begin with it.
+    ChooseStart,
+    /// The clock of the PC cannot be right, so no month can be named.
+    ClockWrong,
     Internal(anyhow::Error),
 }
 
@@ -243,14 +249,77 @@ async fn write_classes(
     Ok(())
 }
 
-/// Adds a fee type (`id` is `None`) or changes one, and returns its id.
+/// What the form asks before the first monthly fee: whether its bills begin this
+/// month or the next. Months are periods, `YYYY-MM`.
+#[derive(Debug)]
+pub struct StartQuestion {
+    pub this_month: String,
+    pub next_month: String,
+    /// How many active santri have nobody who would get a message about a bill.
+    pub unregistered: usize,
+}
+
+/// Whether the next active monthly fee is the first one: without the question its
+/// bills would come within the hour, or on the billing day.
+async fn none_yet_in(conn: &mut SqliteConnection) -> anyhow::Result<bool> {
+    let any: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM fee_types WHERE active = 1 AND recurrence = 'bulanan')",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(!any && !billing::has_begun_in(conn).await?)
+}
+
+/// The question, while it has to be asked.
+pub async fn start_question(pool: &SqlitePool) -> anyhow::Result<Option<StartQuestion>> {
+    let conn = &mut *pool.acquire().await?;
+    if !none_yet_in(conn).await? {
+        return Ok(None);
+    }
+    let this_month = clock::period_of(clock::local_today(settings::zone_in(conn).await?));
+    let active: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM santri WHERE status = 'aktif'")
+        .fetch_one(&mut *conn)
+        .await?;
+    let reached = outbox::active_recipients_in(conn).await?.len();
+    Ok(Some(StartQuestion {
+        next_month: clock::next_period(&this_month),
+        this_month,
+        unregistered: usize::try_from(active).unwrap_or(0).saturating_sub(reached),
+    }))
+}
+
+/// Whether the automatic bills begin the month after `today`. `start` is the month
+/// chosen on the form; one that is over by now is asked again.
+fn begins_next_month(start: Option<&str>, today: Date) -> Result<bool, FeeError> {
+    if !YEARS.contains(&today.year()) {
+        return Err(FeeError::ClockWrong);
+    }
+    let this_month = clock::period_of(today);
+    match start {
+        Some(start) if start == this_month => Ok(false),
+        Some(start) if start == clock::next_period(&this_month) => Ok(true),
+        _ => Err(FeeError::ChooseStart),
+    }
+}
+
+/// Adds a fee type (`id` is `None`) or changes one, and returns its id. `start`
+/// answers the [`StartQuestion`], and is ignored when that is not asked.
 pub async fn save(
     pool: &SqlitePool,
     actor: i64,
     id: Option<i64>,
     input: FeeInput,
+    start: Option<&str>,
 ) -> Result<i64, FeeError> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut detail = input.detail();
+    if input.active && input.recurrence == Recurrence::Bulanan && none_yet_in(&mut tx).await? {
+        let today = clock::local_today(settings::zone_in(&mut tx).await?);
+        if begins_next_month(start, today)? {
+            billing::begin_after_in(&mut tx, &clock::period_of(today)).await?;
+        }
+        detail["start"] = json!(start);
+    }
     let (action, id) = match id {
         None => {
             let id = sqlx::query(
@@ -289,15 +358,7 @@ pub async fn save(
         }
     };
     write_classes(&mut tx, id, &input.class_ids).await?;
-    audit::log(
-        &mut *tx,
-        Some(actor),
-        action,
-        "fee_type",
-        Some(id),
-        input.detail(),
-    )
-    .await?;
+    audit::log(&mut *tx, Some(actor), action, "fee_type", Some(id), detail).await?;
     tx.commit().await?;
     Ok(id)
 }
@@ -608,4 +669,35 @@ pub async fn delete_discount(pool: &SqlitePool, actor: i64, id: i64) -> anyhow::
     .await?;
     tx.commit().await?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use time::Month;
+
+    use super::*;
+
+    #[test]
+    fn the_month_chosen_is_the_month_billed_first() {
+        let day = |year, month, day| Date::from_calendar_date(year, month, day).unwrap();
+        let shown_on = day(2026, Month::December, 31);
+        let begins = |start, today| begins_next_month(Some(start), today);
+        assert!(matches!(begins("2026-12", shown_on), Ok(false)));
+        assert!(matches!(begins("2027-01", shown_on), Ok(true)));
+        // Sent after midnight: January is this month now, December is over.
+        let sent_on = day(2027, Month::January, 1);
+        assert!(matches!(begins("2027-01", sent_on), Ok(false)));
+        assert!(matches!(
+            begins("2026-12", sent_on),
+            Err(FeeError::ChooseStart)
+        ));
+        assert!(matches!(
+            begins_next_month(None, sent_on),
+            Err(FeeError::ChooseStart)
+        ));
+        assert!(matches!(
+            begins("1970-01", day(1970, Month::January, 1)),
+            Err(FeeError::ClockWrong)
+        ));
+    }
 }

@@ -357,8 +357,18 @@ try {
   await follow(link('Tambah jenis tagihan'), '/keuangan/jenis/baru');
   await page.getByLabel('Nama', { exact: true }).fill('SPP');
   await page.getByLabel('Nominal (Rp)').fill('300.000');
+  // The first monthly fee asks when to begin; one that is billed once does not.
+  const start = page.getByRole('group', { name: 'Mulai menagih' });
+  await page.getByLabel('Pengulangan').selectOption('sekali');
+  assert.ok(await start.isHidden(), 'a fee billed once asks when to begin');
   await page.getByLabel('Pengulangan').selectOption('bulanan');
+  await expectText('Mulai menagih', '2 santri aktif belum punya wali yang terdaftar di WhatsApp.');
+  assert.equal(await start.locator('input:checked').count(), 0, 'an answer is preselected');
   await capture('jenis-baru');
+  await Promise.all([page.waitForNavigation(), button('Simpan').click()]);
+  await expectText('Pilih mulai menagih: bulan ini atau bulan depan');
+  await capture('jenis-baru-mulai');
+  await page.getByLabel(/^Bulan depan \(/).check();
   await follow(button('Simpan'), '/keuangan/jenis');
   await expectText('SPP', 'Rp 300.000 · Bulanan · Semua santri');
   await capture('jenis-daftar');

@@ -8,10 +8,12 @@ use axum::{Form, Router};
 use serde::Deserialize;
 
 use super::clock::Zone;
-use super::fees::{self, DiscountError, DiscountInput, FeeError, FeeInput, FeeType, Recurrence};
-use super::money;
+use super::fees::{
+    self, DiscountError, DiscountInput, FeeError, FeeInput, FeeType, Recurrence, StartQuestion,
+};
 use super::require_finance;
 use super::settings::{self, AccountInput, BankAccount};
+use super::{billing, clock, money};
 use crate::app::AppState;
 use crate::auth::CurrentUser;
 use crate::error::AppError;
@@ -22,6 +24,7 @@ const SETTINGS_PATH: &str = "/keuangan/pengaturan";
 const FEES_PATH: &str = "/keuangan/jenis";
 const FEE_NAME_TAKEN: &str = "Jenis tagihan dengan nama ini sudah ada";
 const UNKNOWN_CLASS: &str = "Kelas tidak ditemukan";
+const CHOOSE_START: &str = "Pilih mulai menagih: bulan ini atau bulan depan";
 const BAD_DAY: &str = "Tanggal pembuatan tagihan harus 1 sampai 28";
 const BAD_ZONE: &str = "Pilih zona waktu dari daftar";
 
@@ -310,6 +313,8 @@ struct FeePage<'a> {
     id: Option<i64>,
     fields: &'a FeeFields,
     classes: &'a [ClassOption],
+    /// Asked before the first monthly fee only.
+    question: Option<StartQuestion>,
     error: Option<&'a str>,
 }
 
@@ -328,6 +333,8 @@ pub struct FeeFields {
     gender: String,
     class_ids: Vec<String>,
     active: bool,
+    /// The month to begin with, see [`StartQuestion`].
+    start: String,
 }
 
 impl FeeFields {
@@ -343,6 +350,7 @@ impl FeeFields {
                 "gender" => fields.gender = value,
                 "class_id" => fields.class_ids.push(value),
                 "active" => fields.active = true,
+                "start" => fields.start = value,
                 _ => {}
             }
         }
@@ -357,6 +365,7 @@ impl FeeFields {
             gender: fee.gender.clone().unwrap_or_default(),
             class_ids: fee.class_ids.iter().map(i64::to_string).collect(),
             active: fee.active,
+            start: String::new(),
         }
     }
 
@@ -443,11 +452,16 @@ async fn show_fee_form(
             checked: fields.class_ids.contains(&class.to_string()),
         })
         .collect();
+    let question = match fields.recurrence.parse() {
+        Ok(Recurrence::Sekali) => None,
+        _ => fees::start_question(&state.pool).await?,
+    };
     render(FeePage {
         user: Some(user),
         id,
         fields,
         classes: &classes,
+        question,
         error,
     })
 }
@@ -460,10 +474,12 @@ async fn submit_fee(
     fields: &FeeFields,
 ) -> Result<Response, AppError> {
     let error = match fields.input() {
-        Ok(input) => match fees::save(&state.pool, user.id, id, input).await {
+        Ok(input) => match fees::save(&state.pool, user.id, id, input, Some(&fields.start)).await {
             Ok(_) => return Ok(Redirect::to(FEES_PATH).into_response()),
             Err(FeeError::NameTaken) => FEE_NAME_TAKEN,
             Err(FeeError::UnknownClass) => UNKNOWN_CLASS,
+            Err(FeeError::ChooseStart) => CHOOSE_START,
+            Err(FeeError::ClockWrong) => billing::CLOCK_WRONG,
             Err(FeeError::NotFound) => return Err(AppError::NotFound),
             Err(FeeError::Internal(error)) => return Err(error.into()),
         },
