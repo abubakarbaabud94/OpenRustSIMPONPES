@@ -9,9 +9,12 @@ di halaqahnya sendiri. Admin melihat semua santri. Hanya santri aktif yang muncu
 
 ### Persiapan halaqah
 
-1. Buat akun ustadz lewat **Pengguna** → **Tambah pengguna**, lalu centang **Ustadz**.
-2. Buat halaqah lewat **Halaqah** → **Tambah halaqah**, lalu pilih **Ustadz**-nya.
-3. Masukkan santri ke halaqah: **Santri** → nama santri → **Ubah data santri** → **Halaqah**.
+1. [Buat akun](admin.md#menambah-pengguna) untuk setiap ustadz, dengan peran **Ustadz**.
+2. Buka **Halaqah**. Kalau halaqahnya sudah dibuat oleh impor, tekan namanya. Kalau belum, tekan
+   **Tambah halaqah** dan isi **Nama**.
+3. Pilih **Ustadz**-nya, lalu tekan **Simpan**.
+4. Masukkan santri yang belum punya halaqah: **Santri** → nama santri → **Ubah data santri** →
+   **Halaqah** → **Simpan**.
 
 ### Memilih susunan jenis setoran (sekali di awal)
 
@@ -66,6 +69,10 @@ menentukan isian awal di formulir setoran. Ustadz tetap bisa memilih surah lain.
 4. **Catatan (boleh kosong)** paling banyak 200 huruf. **Tanggal setoran** sudah berisi hari
    ini; boleh dimundurkan, tidak boleh tanggal yang belum tiba.
 5. Tekan **Simpan**. Muncul **Setoran … tersimpan** beserta tautan **Lihat**.
+
+![Menu Hafalan di HP: daftar santri halaqah dengan tombol Setor](gambar/hafalan.png)
+
+![Formulir Setor di HP: jenis, surah dan ayat, nilai, dan tanggal](gambar/setor.png)
 
 Admin melihat satu halaqah pada satu waktu; ganti lewat pilihan **Halaqah**. Pencarian mencari
 di semua halaqah. Daftar paling banyak menampilkan 100 santri; kalau muncul
@@ -129,6 +136,8 @@ Isinya:
 - **Setoran 12 minggu terakhir**: grafik jumlah setoran per minggu (semua jenis, tidak termasuk
   yang dibatalkan). Tanggal di bawah batang adalah hari Senin.
 - **Riwayat**: semua setoran, terbaru di atas, termasuk yang dibatalkan.
+
+![Rekap hafalan di HP: total, grafik 12 minggu, dan riwayat](gambar/rekap-santri.png)
 
 Yang masuk total hanya setoran yang sah (tidak dibatalkan), berjenis menambah hafalan,
 dan nilainya dihitung.

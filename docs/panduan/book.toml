@@ -1,0 +1,12 @@
+# Panduan pengguna. Dibangun dengan mdBook: lihat src/kontributor.md.
+
+[book]
+title = "Panduan OpenRustSIMPONPES"
+description = "Panduan memasang dan memakai OpenRustSIMPONPES, sistem informasi pesantren"
+language = "id"
+
+[output.html]
+# Messages and commands stay as the program writes them, also `--demo`.
+smart-punctuation = false
+additional-css = ["cetak.css"]
+git-repository-url = "https://github.com/abubakarbaabud94/OpenRustSIMPONPES"

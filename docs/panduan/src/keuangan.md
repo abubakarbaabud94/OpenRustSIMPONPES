@@ -3,11 +3,13 @@
 Panduan ini untuk bendahara pondok. Tulisan **tebal** adalah nama menu, tombol, atau isian yang
 ada di layar.
 
-Menu **Keuangan** hanya terlihat oleh akun **Admin** dan **Bendahara**. Akun bendahara dibuat oleh
-admin lewat **Pengguna** → **Tambah pengguna**, lalu centang **Bendahara**.
+Menu **Keuangan** hanya terlihat oleh akun **Admin** dan **Bendahara**. Akun bendahara
+[dibuat oleh admin](admin.md#menambah-pengguna).
 
 Halaman depan **Keuangan** menampilkan **Uang masuk hari ini**, **Uang masuk bulan ini**,
 **Tunggakan**, **Transfer menunggu verifikasi**, dan **Kelebihan belum dikembalikan**.
+
+![Halaman depan Keuangan: ringkasan di atas dan menu di bawahnya](gambar/keuangan.png)
 
 ## 1. Persiapan (sekali di awal)
 
@@ -39,6 +41,8 @@ Buka **Keuangan** → **Jenis tagihan** → **Tambah jenis tagihan**.
 | **Berlaku untuk** | **Semua**, **Putra (L)**, atau **Putri (P)** |
 | **Kelas** | Kosongkan untuk semua kelas |
 
+![Formulir Tambah jenis tagihan](gambar/jenis-tagihan.png)
+
 Mengubah nominal hanya berlaku untuk tagihan **baru**. Tagihan yang sudah dibuat tidak berubah.
 Jenis yang tidak dipakai lagi: hilangkan centang **Aktif (dipakai untuk tagihan baru)**.
 
@@ -63,6 +67,8 @@ yang potongannya menutup seluruh tagihan tidak ditagih.
    **Tanggal bayar**, isi **Catatan** bila perlu.
 5. Tekan **Simpan**.
 
+![Formulir Bayar dengan metode Tunai](gambar/bayar.png)
+
 Satu pembayaran untuk satu tagihan. Kalau wali membayar dua tagihan, ulangi untuk tagihan kedua.
 
 ### Cicilan
@@ -75,6 +81,8 @@ Setiap cicilan punya kuitansi sendiri yang mencantumkan sisa tagihan.
 Setelah menyimpan, tekan **Cetak kuitansi**, lalu **Cetak**. Di jendela cetak pilih kertas **A5**.
 Menu dan tombol tidak ikut tercetak. Kuitansi lama bisa dibuka lagi dari **Riwayat pembayaran**
 di halaman **Bayar** santri.
+
+![Kuitansi dengan tombol Cetak](gambar/kuitansi.png)
 
 ### Memverifikasi transfer
 
@@ -160,6 +168,8 @@ nominal khusus.
 **Keuangan** → **Laporan tunggakan**. Saring menurut **Kelas**, **Kamar**, **Jenis tagihan**,
 atau **Jatuh tempo sampai bulan** (bawaan: bulan ini), lalu tekan **Tampilkan**. Santri dengan
 tunggakan terbesar ada di atas.
+
+![Laporan tunggakan: saringan, total, dan rincian per santri](gambar/tunggakan.png)
 
 ### Rekap pemasukan
 

@@ -1,0 +1,93 @@
+/* The guide on paper, and the sheets for guardians: wali.md and wali-manual.md.
+   Each sheet has to stay on one A4 page. */
+
+.content main img {
+  box-sizing: border-box;
+  border: 1px solid #ccc;
+  max-height: 85vh;
+}
+
+.lembar {
+  border: 1px solid #ccc;
+  padding: 0 1.5em 1em;
+}
+
+.lembar hr.gunting {
+  border: 0;
+  border-top: 2px dashed #666;
+  margin: 1.5em 0;
+}
+
+/* A blank to fill in with a pen, as wide as the sheet. The dots are for GitHub,
+   which does not have this file. */
+.isian {
+  display: flex;
+  gap: 0.5em;
+}
+
+.isian span {
+  flex: 1;
+  overflow: hidden;
+  height: 1.4em;
+  border-bottom: 1px dotted #555;
+  color: transparent;
+  user-select: none;
+}
+
+@media print {
+  @page {
+    size: A4;
+    margin: 15mm;
+  }
+
+  .tidak-dicetak {
+    display: none;
+  }
+
+  .content main img {
+    max-height: 180mm;
+    break-inside: avoid;
+  }
+
+  h1, h2, h3, h4 {
+    break-after: avoid;
+  }
+
+  tr {
+    break-inside: avoid;
+  }
+
+  .lembar {
+    border: 0;
+    padding: 0;
+    break-inside: avoid;
+    font-size: 10.5pt;
+    line-height: 1.4;
+  }
+
+  /* The sheet begins with its own title. */
+  h1:has(+ .tidak-dicetak) {
+    display: none;
+  }
+
+  .content .lembar :is(h2, h3) {
+    margin-block: 1em 0.4em;
+  }
+
+  .content .lembar :is(p, ul, table) {
+    margin-block: 0.6em;
+  }
+
+  .content .lembar p.isian {
+    margin-block: 0.9em;
+  }
+
+  .content .lembar blockquote {
+    margin-block: 0.6em;
+    padding-block: 0.1em;
+  }
+
+  .content .lembar table {
+    width: 100%;
+  }
+}

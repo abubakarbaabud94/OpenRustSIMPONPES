@@ -26,6 +26,11 @@ Di **Pengaturan WhatsApp**, bagian **Mode**:
 | Wali daftar sendiri (`DAFTAR`), perintah `SPP`, kirim foto bukti | Tidak | Ya |
 | **Kotak masuk** dan **Pendaftaran** | Tidak terisi | Terisi |
 
+![Pengaturan WhatsApp dengan pilihan mode Manual dan API resmi](gambar/whatsapp-mode.png)
+
+Ingin melihat cara kerja mode API sebelum menyiapkannya? Coba di [mode demo](demo.md), tanpa akun
+Meta.
+
 **Mode manual disarankan sampai sekitar 300 santri.** Di atas itu, menekan tombol satu per satu
 akan memakan banyak waktu, terutama kalau rekap hafalan mingguan dinyalakan.
 
@@ -54,14 +59,17 @@ didukung. Silakan hubungi admin pondok."
 ### Mencatat persetujuan wali
 
 Di mode manual, persetujuan dicatat **per wali**, satu per satu, oleh admin. Lakukan **hanya
-setelah wali benar-benar setuju** (formulir kertas, atau pesan dari wali sendiri). Contoh
-formulir ada di bagian 6.
+setelah wali benar-benar setuju** (formulir kertas, atau pesan dari wali sendiri). Formulir siap
+cetak ada di [lembar untuk wali](wali-manual.md).
 
 1. Buka **Santri** → nama santri → **Ubah wali**. Kalau walinya belum ada, **Tambah wali** dulu,
    simpan, lalu buka **Ubah wali** (centang persetujuan hanya ada di halaman ubah).
 2. Centang **Wali sudah setuju menerima pesan WhatsApp**.
 3. Isi **Cara persetujuan**, misalnya `formulir kertas 2026-12-01`.
-4. Tekan **Simpan**. Status di halaman santri menjadi **Terdaftar**.
+4. Tekan **Simpan**. Status di halaman santri menjadi **Terdaftar**. Ini berlaku untuk semua anak
+   wali itu.
+
+![Ubah wali: centang persetujuan dan isian Cara persetujuan](gambar/wali-setuju.png)
 
 Perhatikan:
 
@@ -86,6 +94,19 @@ hilang dari daftar. Pesan itu tetap tercatat sebagai **Ditandai manual**.
 **Kalau pembayaran dibatalkan**, konfirmasinya yang belum terkirim otomatis ditahan (lihat
 "Pesan yang ditahan"). Konfirmasi yang **sudah terkirim tidak bisa ditarik**: bendahara harus
 memberi tahu wali sendiri bahwa pembayarannya dibatalkan.
+
+### Kalimat "Balas SPP" di pesan tagihan
+
+Teks bawaan pesan tagihan berakhir dengan "Balas SPP untuk melihat tagihan kapan saja." Di mode
+manual, program tidak menjawab balasan itu. Sebelum mengirim tagihan pertama, hapus kalimatnya:
+
+1. Buka **WhatsApp**. Gulir ke **Teks pesan**, bagian **Tagihan bulanan baru**.
+2. Hapus kalimat itu dari isian **Teks**. Biarkan bagian yang memakai kurung kurawal, misalnya
+   `{wali}`.
+3. Tekan **Simpan**.
+
+Pesan yang sudah dibuat tidak berubah. Kalau nanti pindah ke mode **API resmi**, teks yang dikirim
+adalah [template di Meta](#46-membuat-empat-template).
 
 ### Pesan tagihan
 
@@ -471,7 +492,8 @@ Cara program menghitung:
 
 ### Teks siap cetak untuk wali
 
-Ganti bagian dalam kurung siku.
+Lembar A4 siap cetak ada di [Lembar untuk wali](wali.md). Untuk dikirim lewat HP, salin teks ini
+dan ganti bagian dalam kurung siku.
 
 > **Informasi WhatsApp [Nama Pondok]**
 >
@@ -488,9 +510,7 @@ Ganti bagian dalam kurung siku.
 > - Kirim foto bukti transfer: untuk diperiksa bendahara
 > - `BERHENTI`: berhenti menerima pesan dari pondok
 
-Untuk mode manual, pakai formulir kertas, misalnya: "Saya, ……, wali dari ……, setuju menerima
-pesan WhatsApp dari [Nama Pondok] di nomor ……. Saya bisa berhenti kapan saja. Tanggal, tanda
-tangan."
+Untuk mode manual, pakai [lembar dengan formulir persetujuan](wali-manual.md).
 
 ### Menyetujui
 

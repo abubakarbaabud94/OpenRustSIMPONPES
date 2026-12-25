@@ -3,6 +3,14 @@
 Sistem informasi pesantren open source dalam satu file program (Axum, Askama, htmx, SQLite).
 Masih dalam pengembangan.
 
+## Panduan
+
+Panduan lengkap bergambar ada di [docs/panduan/src](docs/panduan/src/index.md). Mulai dari:
+
+- [Mulai cepat](docs/panduan/src/mulai-cepat.md): dari memasang sampai tagihan pertama
+- [Mencoba dengan mode demo](docs/panduan/src/demo.md): data contoh dan simulator WhatsApp, tanpa akun
+  Meta
+
 ## Memasang
 
 Program siap pakai untuk Windows, Linux, dan Raspberry Pi 64-bit ada di halaman
@@ -24,6 +32,8 @@ Server berjalan di port `8080`. Pilihan yang tersedia:
 - `--data-dir <folder>`: folder data (bawaan: `data/` di samping file program)
 - `--port <nomor>`: port server (bawaan: isi `config.toml`)
 - `--no-browser`: tidak membuka browser otomatis
+
+Mode demo berjalan dengan `cargo run -- --demo`, di port `8081` dan folder data sendiri (`data-demo/`).
 
 ## Keuangan
 
@@ -51,27 +61,10 @@ berhenti dengan `BERHENTI`. Cara pakainya:
 
 Program hasil `cargo build --release` (Linux x86_64) berukuran 23,5 MB. Target: ≤ 25 MB.
 
-## Uji browser
+## Mengembangkan
 
-Uji menyeluruh di layar selebar 360 px, termasuk alur keuangan bendahara, hafalan, WhatsApp,
-backup dan pemulihan, dan akses dari luar (memakai tiruan server Meta, jadi tidak ada yang dikirim ke Meta). Butuh Node.js serta paket `playwright` dan Chromium-nya
-yang dipasang di luar repositori ini. Untuk pemasangan global, `run.sh` mengisi `NODE_PATH`
-dengan `npm root -g` kalau belum diisi; kalau menjalankan `smoke.mjs` langsung, awali dengan
-`NODE_PATH="$(npm root -g)"`.
-
-```sh
-tests/e2e/run.sh
-```
-
-Skrip membangun versi release, menjalankannya dengan folder data sementara, lalu menyimpan
-tangkapan layar di `target/screenshots/`.
-
-## Uji layanan dan rilis
-
-`tests/service/linux.sh` dan `tests/service/windows.ps1` memasang layanan sungguhan, jadi hanya
-jalan di CI. Untuk membuat rilis: samakan versi di `Cargo.toml`, tunggu CI di `main` hijau, lalu
-buat tag `v<versi>`. Hasilnya berupa **draf** di halaman Releases, yang diterbitkan pemilik
-repositori.
+Struktur kode, uji Rust dan uji browser, gambar panduan, dan cara membuat rilis:
+[Kontributor](docs/panduan/src/kontributor.md).
 
 ## Pustaka yang disertakan
 

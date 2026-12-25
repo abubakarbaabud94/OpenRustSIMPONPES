@@ -34,7 +34,9 @@ Yang diperlukan:
 - HP dan komputer lain tersambung ke jaringan yang sama dengan PC server.
 
 Unduh program dari halaman
-[Releases](https://github.com/abubakarbaabud94/OpenRustSIMPONPES/releases). Pilih file sesuai PC:
+[Releases](https://github.com/abubakarbaabud94/OpenRustSIMPONPES/releases). Selama halaman itu masih
+kosong, belum ada versi yang diterbitkan, dan program harus
+[dibangun dari kode sumber](kontributor.md#membangun-program). Pilih file sesuai PC:
 
 | PC server | File |
 |---|---|
@@ -107,8 +109,8 @@ dihidupkan, layanan baru mulai beberapa saat setelah Windows siap. Tunggu bebera
 
 ### Menjalankan tanpa layanan
 
-Untuk sekadar mencoba, klik dua kali `openrustsimponpes.exe`. Browser terbuka sendiri. Program
-berjalan selama jendela hitamnya terbuka. Untuk berhenti, tekan Ctrl+C di jendela itu.
+Untuk mencoba dengan data contoh, pakai [mode demo](demo.md). Untuk menjalankan program yang asli
+tanpa layanan, klik dua kali `openrustsimponpes.exe`. Browser terbuka sendiri. Program berjalan selama jendela hitamnya terbuka. Untuk berhenti, tekan Ctrl+C di jendela itu.
 
 Windows bisa bertanya apakah program boleh memakai jaringan. **Izinkan**, untuk jaringan pribadi
 (private). Kalau dibatalkan, Windows membuat aturan yang memblokir program, sehingga HP tidak bisa
@@ -119,8 +121,10 @@ Tutup program ini sebelum memasang layanan.
 ### Pengaturan awal
 
 1. Di **PC server**, buka `http://127.0.0.1:8080/` di browser.
-2. Isi data pondok dan akun admin pertama, lalu tekan **Simpan**.
-3. Login, lalu coba buka alamat "Dari HP/LAN" dari HP.
+2. Isi data pondok dan akun admin pertama ([arti setiap isian](admin.md#pengaturan-awal)), lalu tekan
+   **Simpan**. Anda langsung masuk, dan halaman **Mulai** terbuka.
+3. Coba buka alamat "Dari HP/LAN" dari HP.
+4. Lanjutkan dengan [Mulai cepat](mulai-cepat.md#4-ikuti-halaman-mulai).
 
 Lakukan dari PC server. Kalau dibuka dari HP, halaman meminta **Kode pengaturan awal**, dan kode
 itu tidak bisa dilihat kalau program berjalan sebagai layanan Windows.
@@ -260,6 +264,8 @@ Untuk layanan Windows, folder data harus berada di disk PC itu sendiri, bukan dr
 mengirimnya lewat grup.
 
 Menu **Backup** hanya terlihat oleh akun **Admin**.
+
+![Halaman Backup: Unduh backup lengkap, Buat backup sekarang, dan Folder kedua](gambar/backup.png)
 
 ### Backup otomatis
 
@@ -404,7 +410,7 @@ backup itu hilang.
 2. Jalankan program tanpa layanan, dan biarkan jendelanya terbuka: `openrustsimponpes.exe` di
    Windows, `./openrustsimponpes` di Linux. Browser membuka pengaturan awal. Kalau tidak, buka
    alamat "Di PC ini" yang tampil di jendela itu.
-3. Isi pengaturan awal dengan **akun sementara**, lalu login.
+3. Isi pengaturan awal dengan **akun sementara**. Anda langsung masuk.
 4. Buka **Backup**. Di **File backup (.zip)**, pilih file terbaru dari `data-lama/backups`, atau dari
    folder kedua kalau yang di sana lebih baru. Tanggalnya ada di nama file. Lanjutkan seperti
    langkah 3 sampai 5 di awal bagian ini.
@@ -818,5 +824,5 @@ seperti di panduan.
 
 ### Lupa password admin
 
-Minta admin lain membuka **Pengguna**, memilih akun itu, lalu menekan **Atur ulang password**.
-Karena itu sebaiknya pondok punya **dua akun admin**.
+Minta admin lain [mengatur ulang passwordnya](admin.md#lupa-password-atau-orangnya-berhenti). Karena
+itu sebaiknya pondok punya **dua akun admin**.
