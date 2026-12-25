@@ -676,8 +676,9 @@ impl Maker {
 
     async fn add_fees(&mut self) -> anyhow::Result<()> {
         let (pool, admin) = (self.pool(), self.admin);
-        // Billing begins at once: the bills of the months before are made below.
-        let now = clock::period_of(clock::local_today(settings::zone(pool).await?));
+        // Billing begins with the first month that is made below.
+        let first = self.months[0];
+        let start = clock::period_of(first);
         let mut ids = [0; 3];
         for (id, (name, amount, recurrence)) in ids.iter_mut().zip([
             (SPP, "300.000", "bulanan"),
@@ -685,9 +686,16 @@ impl Maker {
             (DAFTAR_ULANG, "750.000", "sekali"),
         ]) {
             let fee = FeeInput::new(name, amount, recurrence, "", Vec::new(), true);
-            *id = fees::save(pool, admin, None, fee.map_err(refused)?, Some(&now))
-                .await
-                .map_err(refused)?;
+            *id = fees::save_on(
+                pool,
+                admin,
+                None,
+                fee.map_err(refused)?,
+                Some(&start),
+                first,
+            )
+            .await
+            .map_err(refused)?;
         }
         self.fees = ids;
         for (santri, kind, value, reason, fee) in DISCOUNTS {

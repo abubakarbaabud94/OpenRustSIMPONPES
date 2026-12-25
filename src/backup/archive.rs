@@ -321,13 +321,13 @@ fn copy_photos(uploads: &Path, found: &[PathBuf], target: &Path, problems: &mut 
 /// Puts the photos of `source` that `uploads` does not have yet there. Nothing
 /// in `uploads` is replaced or removed. With `take` they are moved where that is
 /// possible, which needs no room on the disk. Stops after `most` photos. Leaves
-/// out `logo`, see [`replace_logo`].
+/// out every logo, also an older one that the backup still has: [`replace_logo`]
+/// takes care of the one that counts.
 pub(super) fn bring_back(
     source: &Path,
     uploads: &Path,
     take: bool,
     most: usize,
-    logo: &str,
     problems: &mut PhotoProblems,
 ) {
     if !source.is_dir() {
@@ -338,7 +338,7 @@ pub(super) fn bring_back(
         .into_iter()
         // Also a link that leads nowhere is left as it is.
         .filter(|relative| fs::symlink_metadata(uploads.join(relative)).is_err())
-        .filter(|relative| relative != Path::new(logo))
+        .filter(|relative| !relative.to_str().is_some_and(is_logo))
         .take(most);
     for relative in missing {
         let from = source.join(&relative);
@@ -400,6 +400,22 @@ pub(super) fn replace_logo(
     };
     if let Err(error) = put() {
         problems.add(&from, format!("{error:#}"));
+    }
+}
+
+/// Removes every logo from `uploads` but the one with the name `keep`. One that
+/// stays, for example because it is open, is shown nowhere and goes at the next
+/// change.
+pub(crate) fn remove_other_logos(uploads: &Path, keep: Option<&str>) {
+    for entry in fs::read_dir(uploads).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        // On Windows both spellings of a name are the same file.
+        let other = name.to_str().is_some_and(|name| {
+            is_logo(name) && !keep.is_some_and(|keep| keep.eq_ignore_ascii_case(name))
+        });
+        if other && let Err(error) = fs::remove_file(entry.path()) {
+            say_error!("failed to remove {}: {error}", entry.path().display());
+        }
     }
 }
 

@@ -136,6 +136,8 @@ pub enum FeeError {
     UnknownClass,
     /// The first monthly fee, and nobody chose when to begin with it.
     ChooseStart,
+    /// An answer to that, from a form that was still open, against what is set.
+    StartIsSet,
     /// The clock of the PC cannot be right, so no month can be named.
     ClockWrong,
     Internal(anyhow::Error),
@@ -303,7 +305,7 @@ fn begins_next_month(start: Option<&str>, today: Date) -> Result<bool, FeeError>
 }
 
 /// Adds a fee type (`id` is `None`) or changes one, and returns its id. `start`
-/// answers the [`StartQuestion`], and is ignored when that is not asked.
+/// answers the [`StartQuestion`]; when that is not asked it may only say the same.
 pub async fn save(
     pool: &SqlitePool,
     actor: i64,
@@ -311,14 +313,35 @@ pub async fn save(
     input: FeeInput,
     start: Option<&str>,
 ) -> Result<i64, FeeError> {
+    let today = clock::local_today(settings::zone(pool).await?);
+    save_on(pool, actor, id, input, start, today).await
+}
+
+/// [`save`] as on the day `today`, also for the demo.
+pub(crate) async fn save_on(
+    pool: &SqlitePool,
+    actor: i64,
+    id: Option<i64>,
+    input: FeeInput,
+    start: Option<&str>,
+    today: Date,
+) -> Result<i64, FeeError> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let mut detail = input.detail();
-    if input.active && input.recurrence == Recurrence::Bulanan && none_yet_in(&mut tx).await? {
-        let today = clock::local_today(settings::zone_in(&mut tx).await?);
-        if begins_next_month(start, today)? {
-            billing::begin_after_in(&mut tx, &clock::period_of(today)).await?;
+    if input.active && input.recurrence == Recurrence::Bulanan {
+        if none_yet_in(&mut tx).await? {
+            let this_month = clock::period_of(today);
+            if begins_next_month(start, today)? {
+                billing::begin_after_in(&mut tx, &this_month).await?;
+            } else {
+                billing::begin_with_in(&mut tx, &this_month).await?;
+            }
+            detail["start"] = json!(start);
+        } else if let Some(start) = start.filter(|start| !start.is_empty())
+            && billing::next_automatic_in(&mut tx, today).await?.as_deref() != Some(start)
+        {
+            return Err(FeeError::StartIsSet);
         }
-        detail["start"] = json!(start);
     }
     let (action, id) = match id {
         None => {

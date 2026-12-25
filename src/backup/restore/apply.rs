@@ -404,23 +404,15 @@ impl Run<'_> {
     /// not stop the restore, as they do not stop a backup.
     async fn photos_back(&self) -> Result<Option<String>, Ended> {
         let data_dir = self.data_dir.clone();
-        let logo = self.logo().await?;
         let cut = self.power_cut == Some(Moment::FirstPhotoBack);
         let most = if cut { 1 } else { usize::MAX };
         let problems = in_background(move || {
             let mut problems = PhotoProblems::default();
             let staged = data_dir.restore.join(PHOTOS);
-            archive::bring_back(&staged, &data_dir.uploads, true, most, &logo, &mut problems);
+            archive::bring_back(&staged, &data_dir.uploads, true, most, &mut problems);
             if !cut {
                 let mirror = data_dir.backups.join(PHOTOS);
-                archive::bring_back(
-                    &mirror,
-                    &data_dir.uploads,
-                    false,
-                    most,
-                    &logo,
-                    &mut problems,
-                );
+                archive::bring_back(&mirror, &data_dir.uploads, false, most, &mut problems);
             }
             Ok(problems)
         })
@@ -429,21 +421,22 @@ impl Run<'_> {
         Ok(photo_notice(&problems))
     }
 
-    /// The logo of the restored profile, relative to `uploads`; may be empty.
-    async fn logo(&self) -> anyhow::Result<String> {
-        Ok(staged(self.data_dir).await?.unwrap_or_default().logo)
-    }
-
-    /// [`Run::photos_back`] for the logo.
+    /// Puts the logo of the restored profile in place, and removes that of the
+    /// data before. Returns the same as [`Run::photos_back`].
     async fn logo_back(&self) -> anyhow::Result<Option<String>> {
-        let (data_dir, logo) = (self.data_dir.clone(), self.logo().await?);
-        if logo.is_empty() {
+        let data_dir = self.data_dir.clone();
+        // Without the record nobody knows which one counts, so all stay.
+        let Some(record) = staged(&data_dir).await? else {
             return Ok(None);
-        }
+        };
         in_background(move || {
             let mut problems = PhotoProblems::default();
-            let staged = data_dir.restore.join(PHOTOS);
-            archive::replace_logo(&staged, &data_dir.uploads, &logo, &mut problems);
+            let logo = Some(record.logo.as_str()).filter(|logo| !logo.is_empty());
+            if let Some(logo) = logo {
+                let staged = data_dir.restore.join(PHOTOS);
+                archive::replace_logo(&staged, &data_dir.uploads, logo, &mut problems);
+            }
+            archive::remove_other_logos(&data_dir.uploads, logo);
             Ok(photo_notice(&problems))
         })
         .await

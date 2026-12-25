@@ -1052,6 +1052,43 @@ async fn the_logo_of_the_backup_replaces_the_one_there() {
     }
 }
 
+/// Those of the data before, and those that the mirror still has, are not brought
+/// along: the pondok has one logo, that of the restored profile, or none.
+#[tokio::test]
+async fn no_other_logo_stays_or_comes_back() {
+    for (named, zipped) in [(true, true), (true, false), (false, false)] {
+        let mut app = pondok().await;
+        let data_dir = app.state.data_dir.clone();
+        if named {
+            with_logo(&app, b"logo cadangan").await;
+        }
+        let zip = if zipped {
+            full_backup(&app).await
+        } else {
+            backup::create(&app.state.pool, &data_dir, Kind::Harian, MORNING)
+                .await
+                .unwrap()
+        };
+        // Since then it was another file, twice.
+        let mirror = data_dir.backups.join("uploads");
+        fs::create_dir_all(&mirror).unwrap();
+        fs::write(mirror.join("logo.jpeg"), b"logo lama sekali").unwrap();
+        let _ = fs::remove_file(data_dir.uploads.join("logo.png"));
+        put_photo(&data_dir, "logo.jpg", b"logo sekarang");
+        restore_file(&mut app, &zip).await;
+        let logos: Vec<_> = fs::read_dir(&data_dir.uploads)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with("logo."))
+            .collect();
+        let expected: &[&str] = if named { &["logo.png"] } else { &[] };
+        assert_eq!(logos, expected, "{named} {zipped}");
+        // The backup made on the way still has the one of the data before.
+        assert_eq!(fs::read(mirror.join("logo.jpg")).unwrap(), b"logo sekarang");
+        assert!(data_dir.uploads.join("bukti/a.jpg").is_file());
+    }
+}
+
 async fn restore_file(app: &mut TestApp, zip: &Path) {
     restore::stage(&app.state.data_dir, zip).await.unwrap();
     restore::confirm(&app.state.data_dir).unwrap();

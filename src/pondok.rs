@@ -4,7 +4,7 @@
 //! The logo has a fixed name in `uploads`, `logo.png` or `logo.jpg`, which the
 //! backups rely on.
 
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
 
@@ -30,9 +30,10 @@ use crate::error::AppError;
 const PAGE: &str = "/pengaturan/pondok";
 const SAVED: &str = "tersimpan";
 const MAX_LOGO_BYTES: usize = 1024 * 1024;
-/// Larger than the logo limit, so that a too large photo still gets a message
-/// on the form instead of a dropped connection.
-pub const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
+/// Far larger than the logo limit. A form is read to its end before it is answered:
+/// a browser that is still sending would show a broken connection, not a message.
+/// A photo from a phone fits; what does not may break the connection.
+pub const MAX_BODY_BYTES: usize = 50 * 1024 * 1024;
 /// The name of a logo that is still being written. Backups leave it out, and the
 /// next change of the logo removes it.
 const UNFINISHED: &str = "logo.tmp";
@@ -52,10 +53,16 @@ pub struct Logo {
 }
 
 impl Logo {
-    /// Reads the file field of a form; `None` if no file was chosen.
-    pub async fn read(field: Field<'_>) -> Result<Option<Self>, MultipartError> {
+    /// Reads the file field of a form; `None` if no file was chosen. Of a file that
+    /// is too large only the beginning is kept, enough to see that it is.
+    pub async fn read(mut field: Field<'_>) -> Result<Option<Self>, MultipartError> {
         let filename = field.file_name().unwrap_or_default().to_owned();
-        let content = field.bytes().await?.to_vec();
+        let mut content = Vec::new();
+        while let Some(chunk) = field.chunk().await? {
+            if content.len() <= MAX_LOGO_BYTES {
+                content.extend_from_slice(&chunk);
+            }
+        }
         // Browsers send an empty, nameless part when no file is chosen.
         let chosen = !filename.is_empty() || !content.is_empty();
         Ok(chosen.then_some(Self { filename, content }))
@@ -344,26 +351,14 @@ async fn store(
         detail,
     )
     .await?;
+    // If the commit fails after this, a logo of the same type has changed although
+    // an error is shown. The profile still names a file that is there.
     if let (Some(name), Some(logo)) = (&logo_name, &fields.logo) {
         logo.store(uploads, name)?;
     }
     tx.commit().await?;
     if logo_name.is_some() || logo_path != old_logo {
-        remove_others(uploads, logo_name.as_deref());
+        archive::remove_other_logos(uploads, logo_name.as_deref());
     }
     Ok(())
-}
-
-/// Removes every logo but the one with the name `keep`. One that stays, for
-/// example because it is open, is shown nowhere and goes at the next change.
-fn remove_others(uploads: &Path, keep: Option<&str>) {
-    for entry in fs::read_dir(uploads).into_iter().flatten().flatten() {
-        let name = entry.file_name();
-        let other = name
-            .to_str()
-            .is_some_and(|name| archive::is_logo(name) && Some(name) != keep);
-        if other && let Err(error) = fs::remove_file(entry.path()) {
-            say_error!("failed to remove {}: {error}", entry.path().display());
-        }
-    }
 }

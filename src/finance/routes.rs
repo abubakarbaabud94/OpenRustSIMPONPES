@@ -25,6 +25,8 @@ const FEES_PATH: &str = "/keuangan/jenis";
 const FEE_NAME_TAKEN: &str = "Jenis tagihan dengan nama ini sudah ada";
 const UNKNOWN_CLASS: &str = "Kelas tidak ditemukan";
 const CHOOSE_START: &str = "Pilih mulai menagih: bulan ini atau bulan depan";
+const START_IS_SET: &str = "Mulai menagih sudah dipilih; jenis ini ikut jadwal yang sama. \
+     Tekan Simpan lagi untuk menyimpannya.";
 const BAD_DAY: &str = "Tanggal pembuatan tagihan harus 1 sampai 28";
 const BAD_ZONE: &str = "Pilih zona waktu dari daftar";
 
@@ -479,6 +481,7 @@ async fn submit_fee(
             Err(FeeError::NameTaken) => FEE_NAME_TAKEN,
             Err(FeeError::UnknownClass) => UNKNOWN_CLASS,
             Err(FeeError::ChooseStart) => CHOOSE_START,
+            Err(FeeError::StartIsSet) => START_IS_SET,
             Err(FeeError::ClockWrong) => billing::CLOCK_WRONG,
             Err(FeeError::NotFound) => return Err(AppError::NotFound),
             Err(FeeError::Internal(error)) => return Err(error.into()),

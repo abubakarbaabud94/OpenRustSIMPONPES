@@ -5,13 +5,17 @@
 mod common;
 
 use std::fs;
+use std::io::{self, Read, Write};
+use std::net::{SocketAddr, TcpStream};
 
 use axum::http::{StatusCode, header};
 use common::{TestApp, TestResponse};
+use openrustsimponpes::app::build_router;
 use openrustsimponpes::finance::{billing, clock, settings};
 use openrustsimponpes::mulai;
 use openrustsimponpes::wa::registration::{self, ApproveChoice};
 use openrustsimponpes::wa::template::{self, Kind};
+use sqlx::SqlitePool;
 use time::{Date, Duration};
 
 const PASSWORD: &str = "rahasia123";
@@ -266,15 +270,83 @@ async fn a_bad_logo_is_refused_and_the_old_one_stays() {
     ] {
         let res = save_pondok(&app, &fields, Some((name, content))).await;
         assert_refused(&res, message);
-        // A browser sends the largest in pieces, the text first; here it is one.
-        let typed = res.body.contains(r#"value="Pondok Lain""#);
-        assert!(typed || content.len() == enormous.len(), "{}", res.body);
+        assert!(res.body.contains(r#"value="Pondok Lain""#), "{}", res.body);
     }
     assert_eq!(uploads(&app), ["logo.png"]);
     let logo = fs::read(app.state.data_dir.uploads.join("logo.png")).unwrap();
     assert_eq!(logo, PNG);
     let name = "SELECT name FROM pondok_profile";
     assert_eq!(text(&app, name).await.as_deref(), Some("Pondok Uji"));
+}
+
+/// The whole answer to a form with a logo of `size` bytes, or why there is none.
+/// Over a connection, as a browser sends it: all of it, and only then it reads.
+fn send_large_logo(
+    address: SocketAddr,
+    path: &str,
+    cookie: &str,
+    size: usize,
+) -> io::Result<String> {
+    let mut form = String::new();
+    for (name, value) in [
+        ("pondok_name", "Pondok Lain"),
+        ("address", "Jl. Mawar 1"),
+        // Only the wizard asks for these.
+        ("full_name", "Budi"),
+        ("username", "budi"),
+        ("password", PASSWORD),
+        ("password_confirm", PASSWORD),
+    ] {
+        form += &format!(
+            "--batas\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+        );
+    }
+    form +=
+        "--batas\r\nContent-Disposition: form-data; name=\"logo\"; filename=\"foto.png\"\r\n\r\n";
+    let mut form = form.into_bytes();
+    form.extend(PNG);
+    form.resize(form.len() + size, 0);
+    form.extend(b"\r\n--batas--\r\n");
+    let mut stream = TcpStream::connect(address)?;
+    write!(
+        stream,
+        "POST {path} HTTP/1.1\r\nHost: {address}\r\nCookie: {cookie}\r\nConnection: close\r\n\
+         Content-Type: multipart/form-data; boundary=batas\r\nContent-Length: {}\r\n\r\n",
+        form.len()
+    )?;
+    stream.write_all(&form)?;
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer)?;
+    Ok(answer)
+}
+
+/// A photo of the logo from a phone: the message must arrive, not a broken
+/// connection.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_very_large_logo_gets_its_message() {
+    let app = as_admin().await;
+    let jar = app.swap_cookies(Default::default());
+    let cookie: Vec<_> = jar.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    let cookie = cookie.join("; ");
+    let fresh = TestApp::new_fresh().await;
+    for (app, path) in [(&app, PONDOK), (&fresh, "/setup")] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let router = build_router(app.state.clone());
+        // The wizard asks nobody on this machine for a code.
+        let service = router.into_make_service_with_connect_info::<SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+        for try_again in 0..3 {
+            let cookie = cookie.clone();
+            let sent = tokio::task::spawn_blocking(move || {
+                send_large_logo(address, path, &cookie, 24 * 1024 * 1024)
+            });
+            let answer = sent.await.unwrap();
+            let answer = answer.unwrap_or_else(|error| panic!("{path} {try_again}: {error}"));
+            assert!(answer.contains("Ukuran logo maksimal 1 MB"), "{answer}");
+            assert!(answer.contains(r#"value="Pondok Lain""#), "{answer}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -515,6 +587,7 @@ const FEES: &str = "/keuangan/jenis";
 const NEW_FEE: &str = "/keuangan/jenis/baru";
 const QUESTION: &str = "Mulai menagih";
 const CHOOSE: &str = "Pilih mulai menagih: bulan ini atau bulan depan";
+const FOLLOWS: &str = "Mulai menagih sudah dipilih; jenis ini ikut jadwal yang sama.";
 const LAST_PERIOD: &str = "SELECT value FROM app_settings WHERE key = 'last_generated_period'";
 
 async fn save_fee(app: &TestApp, path: &str, more: &[(&str, &str)]) -> TestResponse {
@@ -623,8 +696,7 @@ async fn this_month_is_billed_as_ever() {
     assert_redirects(&save_fee(&app, NEW_FEE, &fields).await, FEES);
     assert_eq!(text(&app, LAST_PERIOD).await, None);
 
-    // There is one now, so neither another nor a later edit asks, and an answer
-    // from a form that was still open changes nothing.
+    // There is one now, so neither another nor a later edit asks.
     for path in [NEW_FEE, "/keuangan/jenis/1"] {
         assert!(!app.get(path).await.body.contains(QUESTION), "{path}");
     }
@@ -633,13 +705,231 @@ async fn this_month_is_billed_as_ever() {
         ("recurrence", "bulanan"),
         ("start", next.as_str()),
     ];
-    assert_redirects(&save_fee(&app, NEW_FEE, &fields).await, FEES);
+    // An answer from a form that was still open cannot be kept, and that is said.
+    let res = save_fee(&app, NEW_FEE, &fields).await;
+    assert_refused(&res, FOLLOWS);
+    assert!(res.body.contains(r#"value="Makan""#) && !res.body.contains(r#"name="start""#));
+    assert_redirects(&save_fee(&app, NEW_FEE, &fields[..2]).await, FEES);
     let fields = [("recurrence", "bulanan"), ("active", "on")];
     assert_redirects(&save_fee(&app, "/keuangan/jenis/1", &fields).await, FEES);
     assert_eq!(text(&app, LAST_PERIOD).await, None);
 
     assert_eq!(bill_on(&app, today.replace_day(28).unwrap()).await, 2);
     assert_eq!(text(&app, LAST_PERIOD).await, Some(period));
+}
+
+const STARTS: &str = "SELECT value FROM app_settings WHERE key = 'billing_starts'";
+const PER_MONTH: &str = "SELECT GROUP_CONCAT(period || ' ' || n, ', ') FROM \
+     (SELECT period, COUNT(*) AS n FROM bills GROUP BY period ORDER BY period)";
+
+async fn set(pool: &SqlitePool, key: &str, value: &str) {
+    sqlx::query("INSERT INTO app_settings(key, value) VALUES (?, ?)")
+        .bind(key)
+        .bind(value)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+/// Billing day `day`, a santri and SPP, which was to begin in `starts`; `None` as
+/// it was before that was asked.
+async fn waiting_for(starts: Option<&str>, day: &str) -> TestApp {
+    let app = TestApp::new().await;
+    run(
+        &app,
+        "INSERT INTO users(username, full_name, password_hash, created_at) \
+         VALUES ('a', 'A', '', '2026-01-01T00:00:00Z')",
+    )
+    .await;
+    app.create_santri("1", "Ahmad", "L", None).await;
+    run(
+        &app,
+        "INSERT INTO fee_types(name, default_amount, recurrence, created_at) \
+         VALUES ('SPP', 300000, 'bulanan', '2026-01-01T00:00:00Z')",
+    )
+    .await;
+    let pool = &app.state.pool;
+    set(pool, "billing_day", day).await;
+    if let Some(starts) = starts {
+        set(pool, "billing_starts", starts).await;
+    }
+    app
+}
+
+fn day(year: i32, month: u8, day: u8) -> Date {
+    Date::from_calendar_date(year, month.try_into().unwrap(), day).unwrap()
+}
+
+/// The PC was off on the billing day, or from the hour the fee was saved.
+#[tokio::test]
+async fn this_month_is_billed_also_after_it_is_over() {
+    let app = as_admin().await;
+    app.create_santri("1", "Ahmad", "L", None).await;
+    let (today, period, next) = months(&app).await;
+    let fields = [("recurrence", "bulanan"), ("start", period.as_str())];
+    assert_redirects(&save_fee(&app, NEW_FEE, &fields).await, FEES);
+    assert_eq!(text(&app, STARTS).await, Some(period.clone()));
+    let pool = &app.state.pool;
+    set(pool, "billing_day", "28").await;
+    let next_month = today.replace_day(28).unwrap() + Duration::days(6);
+    // Before the billing day of the next month, and on it.
+    assert_eq!(bill_on(&app, next_month).await, 1);
+    let made = text(&app, PER_MONTH).await.unwrap();
+    assert_eq!(made, format!("{period} 1"));
+    assert_eq!(bill_on(&app, next_month.replace_day(28).unwrap()).await, 1);
+    let made = text(&app, PER_MONTH).await.unwrap();
+    assert_eq!(made, format!("{period} 1, {next} 1"));
+
+    // The program was off over the billing day of the next month too.
+    let app = waiting_for(Some("2026-12"), "10").await;
+    assert_eq!(bill_on(&app, day(2027, 1, 10)).await, 2);
+    let made = text(&app, PER_MONTH).await.unwrap();
+    assert_eq!(made, "2026-12 1, 2027-01 1");
+}
+
+#[tokio::test]
+async fn no_month_is_billed_twice_in_any_order() {
+    #[derive(Clone, Copy, Debug)]
+    enum Step {
+        Hourly,
+        Button,
+        Restart,
+    }
+    use Step::{Button, Hourly, Restart};
+    let orders = [
+        [Hourly, Button, Restart],
+        [Hourly, Restart, Button],
+        [Button, Hourly, Restart],
+        [Button, Restart, Hourly],
+        [Restart, Hourly, Button],
+        [Restart, Button, Hourly],
+    ];
+    // The billing day of December is over, and that of January is not.
+    for (days, expected) in [
+        ([day(2026, 12, 27), day(2027, 1, 2)], "2026-12 1, 2027-01 1"),
+        ([day(2027, 1, 2), day(2027, 1, 28)], "2026-12 1, 2027-01 1"),
+        (
+            [day(2027, 1, 27), day(2027, 2, 1)],
+            "2026-12 1, 2027-01 1, 2027-02 1",
+        ),
+    ] {
+        for order in orders {
+            let mut app = waiting_for(Some("2026-12"), "28").await;
+            for today in days {
+                for step in order {
+                    match step {
+                        Hourly => drop(bill_on(&app, today).await),
+                        Button => {
+                            let pool = &app.state.pool;
+                            billing::generate_current(pool, 1, today).await.unwrap();
+                        }
+                        Restart => drop(app.restart().await),
+                    }
+                }
+            }
+            let made = text(&app, PER_MONTH).await.unwrap();
+            assert_eq!(made, expected, "{days:?} {order:?}");
+        }
+    }
+}
+
+/// Without the answer everything is as before it was asked.
+#[tokio::test]
+async fn an_old_installation_begins_with_the_month_it_is() {
+    let app = waiting_for(None, "10").await;
+    assert_eq!(bill_on(&app, day(2026, 12, 9)).await, 0);
+    assert_eq!(bill_on(&app, day(2027, 1, 9)).await, 0);
+    assert_eq!(bill_on(&app, day(2027, 2, 10)).await, 1);
+    assert_eq!(bill_on(&app, day(2027, 4, 10)).await, 2);
+    let made = text(&app, PER_MONTH).await.unwrap();
+    assert_eq!(made, "2027-02 1, 2027-03 1, 2027-04 1");
+
+    // One that has billed before does not look at the answer.
+    let app = waiting_for(Some("2026-10"), "10").await;
+    let pool = &app.state.pool;
+    set(pool, "last_generated_period", "2027-01").await;
+    assert_eq!(bill_on(&app, day(2027, 2, 10)).await, 1);
+    assert_eq!(text(&app, PER_MONTH).await.unwrap(), "2027-02 1");
+}
+
+#[tokio::test]
+async fn an_answer_that_no_longer_fits_does_not_stop_or_flood_billing() {
+    // Given while the clock was ahead, and nonsense: as without an answer.
+    for starts in ["2099-01", "kemarin", ""] {
+        let app = waiting_for(Some(starts), "10").await;
+        assert_eq!(bill_on(&app, day(2027, 1, 10)).await, 1, "{starts:?}");
+    }
+    // Very old: no more than after any long pause.
+    let app = waiting_for(Some("2020-01"), "10").await;
+    assert_eq!(bill_on(&app, day(2027, 4, 10)).await, 12);
+    // Nothing is billed while no fee is active, and nothing begins by that.
+    let app = waiting_for(Some("2026-12"), "10").await;
+    run(&app, "UPDATE fee_types SET active = 0").await;
+    assert_eq!(bill_on(&app, day(2027, 1, 10)).await, 0);
+    assert_eq!(text(&app, LAST_PERIOD).await, None);
+}
+
+#[tokio::test]
+async fn a_new_answer_replaces_the_one_before() {
+    for next_month in [false, true] {
+        let app = waiting_for(Some("2020-01"), "1").await;
+        app.create_user("admin", PASSWORD, &["admin"]).await;
+        app.login("admin", PASSWORD).await;
+        run(&app, "UPDATE fee_types SET active = 0").await;
+        let (today, period, next) = months(&app).await;
+        let start = if next_month { &next } else { &period };
+        let path = "/keuangan/jenis/1";
+        assert!(app.get(path).await.body.contains(QUESTION));
+        let fields = [
+            ("recurrence", "bulanan"),
+            ("active", "on"),
+            ("start", start),
+        ];
+        assert_redirects(&save_fee(&app, path, &fields).await, FEES);
+        let made = bill_on(&app, today).await;
+        assert_eq!(made, u64::from(!next_month));
+        let later = today.replace_day(28).unwrap() + Duration::days(6);
+        assert_eq!(bill_on(&app, later).await, 1);
+    }
+}
+
+/// Two forms were open, each with the question.
+#[tokio::test]
+async fn an_answer_against_the_schedule_is_not_ignored() {
+    for next_first in [false, true] {
+        let app = as_admin().await;
+        let (_, period, next) = months(&app).await;
+        let (first, second) = match next_first {
+            true => (&next, &period),
+            false => (&period, &next),
+        };
+        let fields = [("recurrence", "bulanan"), ("start", first)];
+        assert_redirects(&save_fee(&app, NEW_FEE, &fields).await, FEES);
+        let fees = "SELECT COUNT(*) FROM fee_types";
+
+        let fields = [
+            ("name", "Makan"),
+            ("recurrence", "bulanan"),
+            ("start", second),
+        ];
+        let res = save_fee(&app, NEW_FEE, &fields).await;
+        assert_refused(&res, FOLLOWS);
+        assert!(!res.body.contains(r#"name="start""#), "{}", res.body);
+        assert_eq!(number(&app, fees).await, 1);
+        // Saving it again, as the page now sends it.
+        assert_redirects(&save_fee(&app, NEW_FEE, &fields[..2]).await, FEES);
+
+        // The same answer, and one that is not about a monthly fee, are no news.
+        let same = [("name", "Listrik"), fields[1], ("start", first)];
+        assert_redirects(&save_fee(&app, NEW_FEE, &same).await, FEES);
+        let once = [
+            ("name", "Seragam"),
+            ("recurrence", "sekali"),
+            ("start", second),
+        ];
+        assert_redirects(&save_fee(&app, NEW_FEE, &once).await, FEES);
+        assert_eq!(number(&app, fees).await, 4);
+    }
 }
 
 #[tokio::test]

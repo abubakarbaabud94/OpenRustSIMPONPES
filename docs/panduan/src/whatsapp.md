@@ -106,7 +106,7 @@ memberi tahu wali sendiri bahwa pembayarannya dibatalkan.
 Pesan tagihan dibuat otomatis saat tagihan dibuat (satu pesan per santri). Teksnya bisa diubah di
 **WhatsApp** → **Teks pesan**. Selama tidak diubah, teks bawaannya mengikuti mode: kalimat "Balas SPP
 untuk melihat tagihan kapan saja." hanya ada di mode API, karena di mode manual program tidak menjawab
-balasan.
+balasan. Pesan yang sudah dibuat tidak berubah.
 
 Untuk mengingatkan lagi, buka halaman santri, bagian **Keuangan**, tekan **Kirim pesan tagihan ke
 wali**. Pesan itu berisi **semua** tagihan santri yang belum lunas, sebesar sisanya.

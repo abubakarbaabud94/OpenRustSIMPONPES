@@ -57,7 +57,8 @@ Saat jenis tagihan **Bulanan** yang pertama dibuat, atau diaktifkan lagi, sebelu
 program bertanya kapan mulai menagih:
 
 - **Bulan ini**: tagihan bulan ini dibuat otomatis kalau **Tanggal pembuatan tagihan bulanan** hari ini
-  atau sudah lewat, paling lama satu jam kemudian. Kalau belum, dibuat pada tanggal itu.
+  atau sudah lewat, paling lama satu jam kemudian. Kalau belum, dibuat pada tanggal itu. Kalau program
+  tidak berjalan saat itu, tagihannya dibuat saat program dijalankan lagi, juga setelah bulan berganti.
 - **Bulan depan**: tagihan otomatis dimulai bulan depan. Tagihan bulan ini hanya dibuat kalau Anda
   menekan [Buat tagihan bulan ini](#tombol-buat-tagihan-bulan-ini).
 

@@ -21,6 +21,9 @@ const MAX_CATCH_UP: i32 = 12;
 pub(crate) const YEARS: std::ops::RangeInclusive<i32> = 2000..=2100;
 /// The setting with the latest period that monthly bills were made for.
 const LAST_PERIOD: &str = "last_generated_period";
+/// The setting with the month chosen to begin with. It counts until the first
+/// monthly bills are made.
+const STARTS: &str = "billing_starts";
 /// The pause between two periods of a catch-up, so that waiting writers get the
 /// database.
 const BETWEEN_PERIODS: Duration = Duration::from_millis(50);
@@ -266,6 +269,40 @@ pub(super) async fn begin_after_in(
     settings::set_in(conn, LAST_PERIOD, period).await
 }
 
+/// Makes `period` the first one, also when it is over by the time of the first run.
+pub(super) async fn begin_with_in(conn: &mut SqliteConnection, period: &str) -> anyhow::Result<()> {
+    settings::set_in(conn, STARTS, period).await
+}
+
+/// The period after which the automatic run goes on. Before the first bills that
+/// is the one before the month chosen to begin with. `None` if nothing was ever
+/// chosen (older installations), or a month that is still to come: the clock was
+/// ahead then, and waiting for that month could take years.
+async fn last_in(conn: &mut SqliteConnection, today: Date) -> anyhow::Result<Option<i32>> {
+    let stored = settings::get_in(&mut *conn, LAST_PERIOD).await?;
+    if let Some(last) = stored.as_deref().and_then(month_index) {
+        return Ok(Some(last));
+    }
+    let starts = settings::get_in(conn, STARTS).await?;
+    let starts = starts.as_deref().and_then(month_index);
+    let current = month_index(&clock::period_of(today));
+    Ok(starts.filter(|_| starts <= current).map(|first| first - 1))
+}
+
+/// The first period from the month of `today` on that is billed automatically;
+/// `None` when the year cannot be right.
+pub(super) async fn next_automatic_in(
+    conn: &mut SqliteConnection,
+    today: Date,
+) -> anyhow::Result<Option<String>> {
+    let Some(current) = month_index(&clock::period_of(today)) else {
+        return Ok(None);
+    };
+    let last = last_in(conn, today).await?;
+    let next = last.map_or(current, |last| (last + 1).max(current));
+    Ok(Some(period_at(next)))
+}
+
 /// Makes the monthly bills that are due on `today`, one transaction per period,
 /// and returns what was done for each.
 pub async fn generate_due(
@@ -273,7 +310,7 @@ pub async fn generate_due(
     today: Date,
 ) -> anyhow::Result<Vec<(String, GenerateReport)>> {
     let periods = periods_due(pool, today).await?;
-    generate_automatic(pool, periods).await
+    generate_automatic(pool, periods, today).await
 }
 
 /// The button: first the months that were missed, then the month of `today`
@@ -292,11 +329,11 @@ pub async fn generate_current(
     // The month of `today` is left to the run below, as made by the user.
     let mut missed = periods_due(pool, today).await?;
     missed.retain(|period| *period != current);
-    let caught_up = generate_automatic(pool, missed).await?;
+    let caught_up = generate_automatic(pool, missed, today).await?;
     if !caught_up.is_empty() {
         tokio::time::sleep(BETWEEN_PERIODS).await;
     }
-    let mut report = generate_monthly(pool, Some(actor), &current).await?;
+    let mut report = generate_monthly(pool, Some(actor), &current, today).await?;
     report.created += caught_up.iter().map(|(_, r)| r.created).sum::<u64>();
     Ok(report)
 }
@@ -316,19 +353,21 @@ async fn periods_due(pool: &SqlitePool, today: Date) -> anyhow::Result<Vec<Strin
             );
         }
     }
+    let last = last_in(&mut *pool.acquire().await?, today).await?;
     Ok(due_periods(last, today, billing_day))
 }
 
 async fn generate_automatic(
     pool: &SqlitePool,
     periods: Vec<String>,
+    today: Date,
 ) -> anyhow::Result<Vec<(String, GenerateReport)>> {
     let mut reports = Vec::new();
     for period in periods {
         if !reports.is_empty() {
             tokio::time::sleep(BETWEEN_PERIODS).await;
         }
-        let report = generate_monthly(pool, None, &period).await?;
+        let report = generate_monthly(pool, None, &period, today).await?;
         reports.push((period, report));
     }
     Ok(reports)
@@ -341,6 +380,7 @@ async fn generate_monthly(
     pool: &SqlitePool,
     actor: Option<i64>,
     period: &str,
+    today: Date,
 ) -> anyhow::Result<GenerateReport> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let fee_ids: Vec<i64> = sqlx::query_scalar(
@@ -360,9 +400,9 @@ async fn generate_monthly(
     if last.is_none() && fee_ids.is_empty() {
         return Ok(GenerateReport::default());
     }
-    // The setting may have changed after the periods were read, by another run or
-    // by the answer that billing begins next month.
-    if actor.is_none() && last >= month_index(period) {
+    // The settings may have changed after the periods were read, by another run or
+    // by the answer when to begin.
+    if actor.is_none() && last_in(&mut tx, today).await? >= month_index(period) {
         return Ok(GenerateReport::default());
     }
     let santri = targeted(&mut tx, &Target::AllActive).await?;
@@ -447,8 +487,9 @@ mod tests {
         begin_after_in(&mut conn, "2027-01").await.unwrap();
         drop(conn);
 
+        let today = Date::from_calendar_date(2027, time::Month::February, 28).unwrap();
         let read_before = vec!["2027-01".to_owned(), "2027-02".to_owned()];
-        let made = generate_automatic(&pool, read_before).await.unwrap();
+        let made = generate_automatic(&pool, read_before, today).await.unwrap();
         let made: Vec<_> = made.iter().map(|(_, report)| report.created).collect();
         assert_eq!(made, [0, 1]);
     }
