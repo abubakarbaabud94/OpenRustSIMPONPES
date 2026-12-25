@@ -250,6 +250,48 @@ async fn whatsapp_is_done_by_the_api_or_a_registered_guardian() {
     assert_step(&app, WHATSAPP, true, api).await;
 }
 
+/// The help names what to press; those words are on the pages that it is about.
+#[tokio::test]
+async fn the_help_uses_the_words_of_the_pages() {
+    let app = as_admin().await;
+    let santri = app.create_santri("00123", "Ahmad Fauzi", "L", None).await;
+    let guardian = [("full_name", "Bapak Slamet"), ("relation", "Ayah")];
+    let path = format!("/santri/{santri}/wali/baru");
+    assert_redirects(
+        &app.post_form(&path, &guardian).await,
+        &format!("/santri/{santri}"),
+    );
+
+    let santri_page = format!("/santri/{santri}");
+    let santri_form = format!("/santri/{santri}/ubah");
+    for (title, words) in [
+        (
+            HALAQAHS,
+            [
+                ("/halaqah", "Tambah halaqah"),
+                (santri_page.as_str(), "Ubah data santri"),
+                (santri_form.as_str(), "Halaqah"),
+            ],
+        ),
+        (
+            WHATSAPP,
+            [
+                (santri_page.as_str(), "Ubah wali"),
+                ("/wali/1/ubah", "Wali sudah setuju menerima pesan WhatsApp"),
+                ("/wali/1/ubah", "Cara persetujuan"),
+            ],
+        ),
+    ] {
+        let steps = steps(&app).await;
+        let help = steps.iter().find(|step| step.title == title).unwrap().help;
+        for (page, word) in words {
+            assert!(help.contains(word), "{title}: no {word:?} in {help}");
+            let res = app.get(page).await;
+            assert!(res.body.contains(word), "no {word:?} on {page}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn inactive_things_do_not_count() {
     let app = as_admin().await;

@@ -129,8 +129,10 @@ pub async fn steps(pool: &SqlitePool) -> anyhow::Result<Vec<Step>> {
         },
         Step {
             title: "Buat halaqah dan pilih ustadznya",
-            help: "Halaqah adalah kelompok hafalan. Buka halaqahnya dan pilih ustadznya, karena \
-                   ustadz hanya bisa mencatat setoran santri di halaqahnya sendiri.",
+            help: "Halaqah adalah kelompok hafalan. Tekan Tambah halaqah, atau buka halaqah yang \
+                   sudah ada, lalu pilih ustadznya. Santri masuk ke halaqah lewat kolom Halaqah \
+                   di file impor, atau lewat Ubah data santri di halaman santrinya. Ustadz hanya \
+                   bisa mencatat setoran santri di halaqahnya sendiri.",
             done: counts.taught > 0,
             detail: match counts.halaqahs {
                 0 => "Belum ada halaqah".to_owned(),
@@ -170,9 +172,11 @@ pub async fn steps(pool: &SqlitePool) -> anyhow::Result<Vec<Step>> {
         },
         Step {
             title: "Pilih cara kirim WhatsApp",
-            help: "Di mode Manual pesan ke wali dikirim satu per satu dari WhatsApp Anda, di mode \
-                   API resmi otomatis. Untuk mode Manual, cukup buka santrinya di menu Santri dan \
-                   catat di data wali bahwa wali sudah setuju.",
+            help: "Mode awalnya Manual: pesan ke wali Anda kirim satu per satu, dan tidak ada yang \
+                   perlu diubah di halaman Pengaturan WhatsApp. Untuk setiap wali yang setuju, \
+                   buka santrinya di menu Santri, tekan Ubah wali, centang \"Wali sudah setuju \
+                   menerima pesan WhatsApp\", isi Cara persetujuan, lalu tekan Simpan. Mode API \
+                   resmi mengirim otomatis, tetapi perlu akun Meta.",
             done: mode == Mode::Api || counts.guardians > 0,
             detail: format!(
                 "Mode {}, {}",
