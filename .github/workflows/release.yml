@@ -1,20 +1,24 @@
-# Builds the programs for a tag such as v0.1.0 and puts them in a draft release.
-# Nobody sees a draft until the owner publishes it.
+# Builds the programs and puts them in a draft release. Nobody sees a draft until
+# the owner publishes it. Starts in two ways:
 #
-# Tag a commit of `main` whose CI is green: this workflow runs no tests, and
-# GitHub refuses a release of a commit with other workflows than `main` has.
+# - The button "Run workflow", on `main` with a green CI. The version comes from
+#   Cargo.toml, and the tag is made here once all programs are built.
+# - A pushed tag such as v0.1.0. Tag a commit of `main` whose CI is green: this
+#   workflow runs no tests, and GitHub refuses a release of a commit with other
+#   workflows than `main` has.
 name: Release
 
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-# Two runs for one tag would both find no release yet.
+# Two runs for one version would both find no release yet.
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
 
 defaults:
   run:
@@ -22,25 +26,48 @@ defaults:
 
 env:
   RUSTUP_TOOLCHAIN: 1.97.0
-  # Never written in a script itself: whoever makes a tag chooses this text.
-  TAG: ${{ github.ref_name }}
 
 jobs:
   check:
-    name: The tag is the version
+    name: Version and tag
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Compare the tag with Cargo.toml
+      - name: Read the version
+        id: version
         run: |
           version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')"
-          if [ "$TAG" != "v$version" ]; then
-            echo "Tag $TAG tidak sama dengan versi $version di Cargo.toml (seharusnya v$version)." >&2
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "Tag $GITHUB_REF_NAME tidak sama dengan versi $version di Cargo.toml (seharusnya v$version)." >&2
             exit 1
           fi
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+      - name: Check what the button would release
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "Pilih branch main di Run workflow, bukan $GITHUB_REF_NAME." >&2
+            exit 1
+          fi
+          green="$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&status=success" --jq .total_count)"
+          if [ "$green" = 0 ]; then
+            echo "CI untuk commit $GITHUB_SHA belum hijau. Tunggu sampai lulus, lalu jalankan lagi." >&2
+            exit 1
+          fi
+          .github/check-tag.sh "$TAG"
 
   # Once, for all three archives: the guide is the same on every system.
   guide:
@@ -64,7 +91,7 @@ jobs:
 
   build:
     name: ${{ matrix.system }}
-    needs: guide
+    needs: [check, guide]
     strategy:
       matrix:
         include:
@@ -80,6 +107,7 @@ jobs:
     timeout-minutes: 60
     env:
       SYSTEM: ${{ matrix.system }}
+      TAG: ${{ needs.check.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -132,12 +160,17 @@ jobs:
 
   draft:
     name: Draft release
-    needs: build
+    needs: [check, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
+    env:
+      TAG: ${{ needs.check.outputs.tag }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           # Not the guide: it is in every archive already.
@@ -162,6 +195,12 @@ jobs:
           fi
           sha256sum -- * > ../SHA256SUMS
           mv ../SHA256SUMS .
+          # On a line of its own, so that a failure stops this script.
+          state="$(../.github/check-tag.sh "$TAG")"
+          if [ "$state" = missing ] && [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            # A tag made with this token starts no second run.
+            gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" --silent
+          fi
           gh release create "$TAG" --draft --verify-tag --title "OpenRustSIMPONPES $TAG" \
             --notes "Cara memasang dan memperbarui: https://github.com/$GH_REPO/blob/$TAG/docs/panduan/src/operasional.md
 

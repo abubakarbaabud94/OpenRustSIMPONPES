@@ -194,18 +194,21 @@ Langkah di bagian ini disusun dari dokumentasi GitHub dan belum dicoba di reposi
 
 1. Ubah `version` di `Cargo.toml`, lalu jalankan `cargo build` supaya `Cargo.lock` ikut berubah.
 2. Masukkan ke `main`, lalu tunggu sampai CI hijau.
-3. Buat tag dengan versi yang sama, lalu kirim. Contoh untuk versi 0.1.0:
-
-   ```sh
-   git tag v0.1.0
-   git push origin v0.1.0
-   ```
-
-4. Workflow **Release** membangun program untuk Windows, Linux, dan Linux ARM64, lalu membuat **draf** di
-   halaman Releases, lengkap dengan `SHA256SUMS`. Setiap arsip berisi program, `README.md`,
-   `LICENSE`, dan buku ini di folder `panduan`. Kalau tag tidak sama dengan versinya, workflow
-   berhenti.
+3. Di GitHub, buka **Actions** → **Release** → **Run workflow**, biarkan branch `main`, lalu tekan
+   tombol hijau **Run workflow**. Workflow berhenti kalau CI commit itu belum hijau, atau kalau tag
+   versi itu sudah ada di commit lain.
+4. Workflow **Release** membangun program untuk Windows, Linux, dan Linux ARM64, membuat tag (misalnya
+   `v0.1.0`), lalu membuat **draf** di halaman Releases, lengkap dengan `SHA256SUMS`. Setiap arsip
+   berisi program, `README.md`, `LICENSE`, dan buku ini di folder `panduan`.
 5. Periksa drafnya. Pemilik repositori yang menerbitkannya.
+
+Tag juga bisa dibuat dari komputer sendiri sebagai pengganti langkah 3. Kalau tag tidak sama dengan
+versinya, workflow berhenti.
+
+```sh
+git tag v0.1.0
+git push origin v0.1.0
+```
 
 ## Lisensi
 
