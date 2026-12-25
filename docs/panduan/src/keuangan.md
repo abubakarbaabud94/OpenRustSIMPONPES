@@ -21,27 +21,11 @@ Buka **Keuangan** → **Pengaturan**.
 2. **Zona waktu pondok**: **WIB (UTC+7)**, **WITA (UTC+8)**, atau **WIT (UTC+9)**.
 3. Tekan **Simpan**.
 
-Nama dan alamat pondok (yang tercetak di kuitansi) sudah diisi saat pengaturan awal program.
+Nama, alamat, dan logo yang tercetak di kuitansi diatur admin di menu
+[Data pondok](admin.md#data-pondok).
 
 Tagihan bulan ini dibuat kalau tanggal itu **hari ini atau sudah lewat**. Jadi kalau tagihan bulan ini
 belum ada dan Anda mengisi tanggal seperti itu, tagihannya dibuat paling lama satu jam kemudian.
-
-### Menunda tagihan pertama
-
-Setelah jenis tagihan **Bulanan** yang pertama disimpan, tagihan bisa langsung dibuat menurut aturan di
-atas. Kalau persetujuan wali atau potongan belum selesai dicatat:
-
-- **Hari ini tanggal 1 sampai 27**: isi **Tanggal pembuatan tagihan bulanan (1 sampai 28)** dengan
-  tanggal **sesudah hari ini**, lalu tekan **Simpan**. Setelah itu jenis tagihan boleh dibuat.
-  Selesaikan semuanya sebelum tanggal itu tiba.
-- **Hari ini tanggal 28 atau sesudahnya**: tidak ada tanggal yang bisa menunda. **Jangan membuat jenis
-  tagihan Bulanan dulu.** Kalau yang belum selesai hanya persetujuan wali, buat jenisnya setelah
-  persetujuan itu dicatat. Kalau ada potongan, tunggu sampai bulan berganti, lalu ikuti cara tanggal
-  1 sampai 27, karena potongan baru bisa diisi setelah jenis tagihannya ada. Kalau menunggu bulan
-  baru, tagihan bulan yang lama **tidak dibuat otomatis**. Kalau tetap diperlukan, buat sendiri dengan
-  [Buat tagihan](#tagihan-manual).
-
-Setelah semuanya siap, **kembalikan tanggalnya** ke tanggal yang Anda inginkan untuk setiap bulan.
 
 ### Rekening tujuan
 
@@ -60,11 +44,28 @@ Buka **Keuangan** → **Jenis tagihan** → **Tambah jenis tagihan**.
 | **Pengulangan** | **Bulanan** (dibuat tiap bulan) atau **Sekali** (dibuat manual) |
 | **Berlaku untuk** | **Semua**, **Putra (L)**, atau **Putri (P)** |
 | **Kelas** | Kosongkan untuk semua kelas |
+| **Mulai menagih** | Hanya untuk tagihan bulanan yang pertama. Lihat [di bawah](#mulai-menagih) |
 
 ![Formulir Tambah jenis tagihan](gambar/jenis-tagihan.png)
 
 Mengubah nominal hanya berlaku untuk tagihan **baru**. Tagihan yang sudah dibuat tidak berubah.
 Jenis yang tidak dipakai lagi: hilangkan centang **Aktif (dipakai untuk tagihan baru)**.
+
+### Mulai menagih
+
+Saat jenis tagihan **Bulanan** yang pertama dibuat, atau diaktifkan lagi, sebelum ada tagihan bulanan,
+program bertanya kapan mulai menagih:
+
+- **Bulan ini**: tagihan bulan ini dibuat otomatis kalau **Tanggal pembuatan tagihan bulanan** hari ini
+  atau sudah lewat, paling lama satu jam kemudian. Kalau belum, dibuat pada tanggal itu.
+- **Bulan depan**: tagihan otomatis dimulai bulan depan. Tagihan bulan ini hanya dibuat kalau Anda
+  menekan [Buat tagihan bulan ini](#tombol-buat-tagihan-bulan-ini).
+
+Pilih **Bulan depan** kalau persetujuan wali atau [potongan](#potongan-beasiswa-keringanan) belum selesai
+dicatat. Di bawah pilihannya tertulis berapa santri aktif yang belum punya wali terdaftar di WhatsApp.
+Tagihan yang dibuat sebelum wali terdaftar tidak dikirimi pesan.
+
+Sesudah itu program tidak bertanya lagi. Jenis tagihan bulanan berikutnya ikut jadwal yang sama.
 
 ### Potongan (beasiswa, keringanan)
 

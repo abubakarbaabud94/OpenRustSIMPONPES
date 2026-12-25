@@ -101,24 +101,15 @@ hilang dari daftar. Pesan itu tetap tercatat sebagai **Ditandai manual**.
 "Pesan yang ditahan"). Konfirmasi yang **sudah terkirim tidak bisa ditarik**: bendahara harus
 memberi tahu wali sendiri bahwa pembayarannya dibatalkan.
 
-### Kalimat "Balas SPP" di pesan tagihan
-
-Teks bawaan pesan tagihan berakhir dengan "Balas SPP untuk melihat tagihan kapan saja." Di mode
-manual, program tidak menjawab balasan itu. Sebelum mengirim tagihan pertama, hapus kalimatnya:
-
-1. Buka **WhatsApp**. Gulir ke **Teks pesan**, bagian **Tagihan bulanan baru**.
-2. Hapus kalimat itu dari isian **Teks**. Biarkan bagian yang memakai kurung kurawal, misalnya
-   `{wali}`.
-3. Tekan **Simpan**.
-
-Pesan yang sudah dibuat tidak berubah. Kalau nanti pindah ke mode **API resmi**, teks yang dikirim
-adalah [template di Meta](#46-membuat-empat-template).
-
 ### Pesan tagihan
 
-Pesan tagihan dibuat otomatis saat tagihan dibuat (satu pesan per santri). Untuk mengingatkan
-lagi, buka halaman santri, bagian **Keuangan**, tekan **Kirim pesan tagihan ke wali**. Pesan itu
-berisi **semua** tagihan santri yang belum lunas, sebesar sisanya.
+Pesan tagihan dibuat otomatis saat tagihan dibuat (satu pesan per santri). Teksnya bisa diubah di
+**WhatsApp** → **Teks pesan**. Selama tidak diubah, teks bawaannya mengikuti mode: kalimat "Balas SPP
+untuk melihat tagihan kapan saja." hanya ada di mode API, karena di mode manual program tidak menjawab
+balasan.
+
+Untuk mengingatkan lagi, buka halaman santri, bagian **Keuangan**, tekan **Kirim pesan tagihan ke
+wali**. Pesan itu berisi **semua** tagihan santri yang belum lunas, sebesar sisanya.
 
 **Kalau rekening pondok diubah** (diganti, ditambah, atau dinonaktifkan di **Keuangan** →
 **Pengaturan**), nomor rekening di pesan tagihan yang masih **Menunggu** atau **Gagal** ikut
@@ -305,7 +296,7 @@ Assalamu'alaikum {{1}}. Rekap hafalan {{2}} {{3}}: {{4}} setoran, {{5}} ayat dis
 | `{{5}}` | ayat disetor | 40 |
 | `{{6}}` | total hafalan | ± 1,2 juz · ± 24 halaman · 320 ayat |
 
-Keempat teks di atas sama dengan teks bawaan program. Kalau Anda mengubah teksnya di Meta,
+Keempat teks di atas sama dengan teks bawaan program di mode API. Kalau Anda mengubah teksnya di Meta,
 jangan mengawali atau mengakhirinya dengan variabel, karena Meta menolak template seperti itu.
 
 Menurut [aturan peninjauan Meta](https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/template-review/),

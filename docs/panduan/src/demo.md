@@ -194,6 +194,9 @@ termasuk foto dan backup di demo. Data asli tidak tersentuh.
 2. Tekan **Tentang demo** di garis kuning.
 3. Tekan **Kembalikan data contoh**. Tunggu sampai halaman **Masuk** terbuka.
 
+Kalau disk PC benar-benar penuh, reset bisa gagal: hentikan demo, hapus folder `data-demo` (**bukan**
+folder `data`), lalu jalankan demo lagi.
+
 Semua orang harus login lagi. Kalau muncul "Demo sedang dipakai orang lain, …", coba lagi sebentar
 lagi.
 

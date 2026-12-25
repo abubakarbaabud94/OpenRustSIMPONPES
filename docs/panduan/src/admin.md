@@ -13,19 +13,27 @@ Halaman ini hanya muncul sekali, saat program baru dipasang. Cara membukanya ada
 
 | Isian | Keterangan |
 |---|---|
-| **Nama pondok** | Wajib. Tercetak di kuitansi |
+| **Nama pondok** | Wajib. Tampil di kuitansi dan di halaman **Masuk** |
 | **Alamat** | Tercetak di kuitansi |
 | **Nama lengkap** | Nama admin pertama |
 | **Username** | Untuk login. Huruf kecil, angka, titik, garis bawah, atau tanda hubung, 3 sampai 32 huruf |
 | **Password (minimal 8 karakter)** dan **Ulangi password** | Pilih yang sulit ditebak |
 | **Rekening tujuan transfer (boleh dikosongkan)** | Isi ketiganya (**Nama bank**, **Nomor rekening**, **Atas nama**), atau kosongkan semua dan isi nanti |
-| **Logo pondok** | Boleh dikosongkan. Saat ini logo disimpan, tetapi belum ditampilkan di halaman mana pun |
+| **Logo pondok** | Boleh dikosongkan. File PNG atau JPG, paling besar 1 MB. Tampil di kuitansi dan di halaman **Masuk** |
 
-**Periksa nama dan alamat pondok sebelum menekan Simpan.** Program belum punya halaman untuk
-mengubahnya.
+Nama, alamat, dan logo bisa diubah lagi di [Data pondok](#data-pondok).
 
 Setelah **Simpan**, halaman **Mulai** terbuka. Lanjutkan dengan
 [Mulai cepat](mulai-cepat.md#4-ikuti-halaman-mulai).
+
+## Data pondok
+
+Buka menu **Data pondok** untuk mengubah **Nama pondok**, **Alamat**, atau **Logo**, lalu tekan
+**Simpan**.
+
+- **Mengganti logo**: pilih file PNG atau JPG, paling besar 1 MB. Logo yang lama terganti.
+- **Menghapus logo**: centang **Hapus logo**. Kuitansi dan halaman **Masuk** lalu tampil tanpa logo.
+- Kuitansi lama ikut berubah: kalau dibuka lagi, yang tercetak nama, alamat, dan logo yang sekarang.
 
 ## Data induk
 
@@ -132,8 +140,15 @@ Biasanya dilakukan saat kenaikan kelas.
 2. Centang santri yang naik.
 3. Di bawah daftar, pilih **Kelas tujuan**.
 4. Tekan **Pindahkan yang dicentang**.
-5. Setelah dipindah, layar menampilkan kelas tujuan. Kalau kelas asalnya lebih dari 50 santri, pilih
-   lagi kelas asal, tekan **Cari**, dan ulangi sampai tidak ada yang perlu dipindah.
+5. Selama kelas asal masih berisi santri, layar menampilkan sisanya, misalnya "50 santri dipindah ke
+   VIII A. Masih ada 12 santri di pencarian ini." Ulangi langkah 2 sampai 4 untuk yang juga naik.
+   Kalau semuanya sudah pindah, layar menampilkan kelas tujuan.
+
+Kalau santri dicari dengan nama, tanpa memilih kelas, hasil pencarian yang sama ditampilkan lagi
+setelah dipindah.
+
+Muncul "… santri tidak dipindah, karena kelasnya sudah berubah …"? Anda memakai daftar yang lama,
+misalnya setelah menekan tombol kembali di browser. Periksa kelas santri itu di daftar yang baru.
 
 Mulailah dari kelas **paling tinggi**, supaya santri yang baru naik tidak tercampur dengan yang belum
 dipindah.

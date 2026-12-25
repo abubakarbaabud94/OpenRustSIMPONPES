@@ -64,29 +64,10 @@ Ikuti [Persiapan halaqah](hafalan.md#persiapan-halaqah).
 Ikuti [Rekening tujuan](keuangan.md#rekening-tujuan). Kalau rekening sudah diisi di pengaturan awal,
 langkah ini sudah **Selesai**.
 
-**Berhenti sebentar sebelum membuat jenis tagihan.** Setelah jenis tagihan **Bulanan** yang pertama
-disimpan, program bisa membuat tagihan bulan ini sendiri, paling lama satu jam kemudian. Pesan
-tagihan hanya dibuat untuk wali yang sudah terdaftar pada saat itu. Jadi kerjakan dulu:
-
-1. **Persetujuan WhatsApp wali**: langkah [Pilih cara kirim WhatsApp](#pilih-cara-kirim-whatsapp).
-2. **Teks pesan tagihan**: di mode Manual,
-   [hapus kalimat "Balas SPP"](whatsapp.md#kalimat-balas-spp-di-pesan-tagihan).
-3. **Tanggal tagihan**: kalau belum siap menagih, atau ada santri yang mendapat keringanan, ikuti
-   [Menunda tagihan pertama](keuangan.md#menunda-tagihan-pertama). Mulai tanggal 28, caranya berbeda.
-
-### Buat jenis tagihan
-
-1. Ikuti [Jenis tagihan](keuangan.md#jenis-tagihan).
-2. Kalau ada santri yang mendapat keringanan, isi [potongannya](keuangan.md#potongan-beasiswa-keringanan)
-   sebelum tagihan dibuat.
-3. Kalau tadi tanggal tagihan diundur, kembalikan ke tanggal yang Anda inginkan setelah semuanya siap.
-
-### Pilih jenis setoran hafalan
-
-Langkah ini opsional, tetapi ustadz baru bisa mencatat setoran sesudahnya. Ikuti
-[Memilih susunan jenis setoran](hafalan.md#memilih-susunan-jenis-setoran-sekali-di-awal).
-
 ### Pilih cara kirim WhatsApp
+
+Langkah ini opsional, tetapi kerjakan sebelum membuat jenis tagihan: pesan tagihan hanya dibuat untuk
+wali yang sudah terdaftar pada saat tagihannya dibuat.
 
 Mode awalnya **Manual**: Anda mengirim pesan satu per satu dari WhatsApp sendiri. Untuk mulai, itu
 cukup, dan tidak ada yang perlu diubah.
@@ -98,12 +79,29 @@ cukup, dan tidak ada yang perlu diubah.
 Mode **API resmi** mengirim otomatis, tetapi persiapannya panjang. Lihat
 [Memilih mode](whatsapp.md#1-memilih-mode).
 
+### Buat jenis tagihan
+
+1. Ikuti [Jenis tagihan](keuangan.md#jenis-tagihan).
+2. Untuk jenis **Bulanan** yang pertama, jawab [Mulai menagih](keuangan.md#mulai-menagih). Pilih
+   **Bulan depan** kalau persetujuan wali belum selesai dicatat atau ada santri yang mendapat
+   keringanan. Tagihan bulan ini tetap bisa dibuat dengan tombol, setelah semuanya siap.
+3. Kalau ada santri yang mendapat keringanan, isi [potongannya](keuangan.md#potongan-beasiswa-keringanan)
+   sebelum tagihan dibuat.
+
+### Pilih jenis setoran hafalan
+
+Langkah ini opsional, tetapi ustadz baru bisa mencatat setoran sesudahnya. Ikuti
+[Memilih susunan jenis setoran](hafalan.md#memilih-susunan-jenis-setoran-sekali-di-awal).
+
 ### Atur folder backup kedua
 
 Langkah ini opsional, tetapi penting: kalau PC server rusak, backup di dalamnya ikut hilang. Ikuti
 [Folder kedua](operasional.md#folder-kedua).
 
 ## 5. Buat tagihan pertama
+
+Kalau Anda memilih mulai **Bulan depan** dan tidak ingin menagih bulan ini, lewati bagian ini.
+Tagihannya dibuat otomatis bulan depan.
 
 1. Buka **Keuangan** → **Tagihan**.
 2. Tekan **Buat tagihan bulan ini**. Muncul jumlahnya, misalnya **2 tagihan dibuat**. Kalau jumlahnya
