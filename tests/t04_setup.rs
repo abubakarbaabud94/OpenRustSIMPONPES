@@ -101,7 +101,7 @@ async fn fresh_install_redirects_everything_to_setup() {
 async fn setup_creates_profile_and_admin_and_logs_in() {
     let app = fresh_on_server_pc().await;
     let res = submit(&app).await;
-    assert_redirects(&res, "/");
+    assert_redirects(&res, "/mulai");
     let cookie = res.headers[header::SET_COOKIE].to_str().unwrap();
     assert!(cookie.starts_with("sid="));
     for attribute in ["HttpOnly", "SameSite=Lax", "Path=/", "Max-Age=2592000"] {
@@ -182,7 +182,7 @@ async fn setup_applies_the_username_rule() {
     assert_nothing_created(&app).await;
 
     let fields = fields_with(&[("username", " Admin.Pondok ")]);
-    assert_redirects(&app.post_multipart("/setup", &fields, None).await, "/");
+    assert_redirects(&app.post_multipart("/setup", &fields, None).await, "/mulai");
     assert_eq!(
         count(
             &app,
@@ -205,7 +205,7 @@ async fn setup_saves_logo() {
         let res = app
             .post_multipart("/setup", &FIELDS, Some(("logo", filename, content)))
             .await;
-        assert_redirects(&res, "/");
+        assert_redirects(&res, "/mulai");
         let file = app.state.data_dir.uploads.join(saved);
         assert_eq!(std::fs::read(file).unwrap(), content);
         let path: String = sqlx::query_scalar("SELECT logo_path FROM pondok_profile")
@@ -223,7 +223,7 @@ async fn empty_logo_field_is_ignored() {
     let res = app
         .post_multipart("/setup", &FIELDS, Some(("logo", "", b"")))
         .await;
-    assert_redirects(&res, "/");
+    assert_redirects(&res, "/mulai");
     assert_eq!(
         std::fs::read_dir(&app.state.data_dir.uploads)
             .unwrap()
@@ -273,7 +273,7 @@ async fn setup_rejects_bad_logo() {
     let res = app
         .post_multipart("/setup", &FIELDS, Some(("logo", "logo.png", &max)))
         .await;
-    assert_redirects(&res, "/");
+    assert_redirects(&res, "/mulai");
 }
 
 #[tokio::test]
@@ -287,7 +287,7 @@ async fn is_done_follows_the_profile_row() {
 #[tokio::test]
 async fn setup_closed_after_done() {
     let app = fresh_on_server_pc().await;
-    assert_redirects(&submit(&app).await, "/");
+    assert_redirects(&submit(&app).await, "/mulai");
     assert_redirects(&app.get("/setup").await, "/");
     let res = app
         .post_multipart("/setup", &fields_with(&[("username", "penyusup")]), None)
@@ -349,7 +349,10 @@ async fn setup_from_lan_requires_code() {
     assert_nothing_created(&app).await;
 
     // Pasted with spaces around it.
-    assert_redirects(&submit_with_code(&app, &format!(" {code} ")).await, "/");
+    assert_redirects(
+        &submit_with_code(&app, &format!(" {code} ")).await,
+        "/mulai",
+    );
     assert_eq!(count(&app, "SELECT COUNT(*) FROM pondok_profile").await, 1);
 }
 
@@ -367,7 +370,7 @@ async fn setup_from_loopback_needs_no_code() {
         let page = app.get("/setup").await;
         assert!(!page.body.contains(CODE_FIELD), "{peer}");
         assert!(!page.body.contains("Kode pengaturan awal"), "{peer}");
-        assert_redirects(&submit(&app).await, "/");
+        assert_redirects(&submit(&app).await, "/mulai");
     }
 }
 
@@ -414,7 +417,7 @@ async fn tunnel_request_requires_code() {
     let res = app.send(post("")).await;
     assert!(res.body.contains(WRONG_CODE));
     assert_nothing_created(&app).await;
-    assert_redirects(&app.send(post(&current_code(&app))).await, "/");
+    assert_redirects(&app.send(post(&current_code(&app))).await, "/mulai");
 }
 
 #[tokio::test]
@@ -444,7 +447,7 @@ async fn five_wrong_codes_rotate_code() {
     let res = submit_with_code(&app, &old).await;
     assert!(res.body.contains(WRONG_CODE), "old code after rotation");
     assert_nothing_created(&app).await;
-    assert_redirects(&submit_with_code(&app, &new).await, "/");
+    assert_redirects(&submit_with_code(&app, &new).await, "/mulai");
 }
 
 #[tokio::test]
@@ -454,7 +457,7 @@ async fn server_pc_is_not_affected_by_the_lock() {
         submit_with_code(&app, "salah").await;
     }
     app.ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
-    assert_redirects(&submit(&app).await, "/");
+    assert_redirects(&submit(&app).await, "/mulai");
 }
 
 #[tokio::test]
@@ -473,5 +476,5 @@ async fn setup_caps_the_password_length() {
 
     let max = "p".repeat(1024);
     let fields = fields_with(&[("password", &max), ("password_confirm", &max)]);
-    assert_redirects(&app.post_multipart("/setup", &fields, None).await, "/");
+    assert_redirects(&app.post_multipart("/setup", &fields, None).await, "/mulai");
 }

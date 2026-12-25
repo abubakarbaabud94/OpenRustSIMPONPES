@@ -18,6 +18,7 @@ use crate::app::AppState;
 use crate::backup::routes::{Health, RestoreNotice};
 use crate::error::AppError;
 use crate::finance::settings;
+use crate::mulai::Progress;
 use crate::wa::registration;
 
 const WRONG_CREDENTIALS: &str = "Username atau password salah";
@@ -56,6 +57,8 @@ struct HomePage<'a> {
     backup: Option<Health>,
     /// What the latest restore did; only for admins.
     restore: Option<RestoreNotice>,
+    /// The first steps, while some are left; only for admins.
+    progress: Option<Progress>,
 }
 
 #[derive(Deserialize)]
@@ -119,7 +122,7 @@ pub async fn login(
         Some((user_id, hash)) => {
             session::purge_expired(&state.pool).await?;
             // `None` if the account changed while the password was checked.
-            start_session(&state, user_id, &hash).await?
+            start_session(&state, user_id, &hash, "/").await?
         }
         None => None,
     };
@@ -131,12 +134,13 @@ pub async fn login(
     }
 }
 
-/// Logs the user in: a new session, its cookie and a redirect to the home page.
+/// Logs the user in: a new session, its cookie and a redirect to the page `to`.
 /// `None` if the account no longer matches, see [`session::create`].
 pub async fn start_session(
     state: &AppState,
     user_id: i64,
     password_hash: &str,
+    to: &str,
 ) -> Result<Option<Response>, AppError> {
     let Some(token) = session::create(&state.pool, user_id, password_hash).await? else {
         return Ok(None);
@@ -148,7 +152,7 @@ pub async fn start_session(
     let name = session_cookie(state);
     let cookie = format!("{name}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={max_age}");
     Ok(Some(
-        ([(header::SET_COOKIE, cookie)], Redirect::to("/")).into_response(),
+        ([(header::SET_COOKIE, cookie)], Redirect::to(to)).into_response(),
     ))
 }
 
@@ -180,6 +184,11 @@ pub async fn home(State(state): State<AppState>, user: CurrentUser) -> Result<Re
     } else {
         (None, None)
     };
+    let progress = if user.is_admin() {
+        Progress::read(&state.pool).await
+    } else {
+        None
+    };
     render(HomePage {
         user: Some(&user),
         full_name: &user.full_name,
@@ -189,6 +198,7 @@ pub async fn home(State(state): State<AppState>, user: CurrentUser) -> Result<Re
         registrations,
         backup,
         restore,
+        progress,
     })
 }
 

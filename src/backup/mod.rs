@@ -375,7 +375,7 @@ impl Second {
 
 /// `None` if no second folder is set, which a database too old to have settings
 /// cannot have. Any other failure to read it is an error.
-async fn second_folder(pool: &SqlitePool) -> anyhow::Result<Option<Second>> {
+pub(crate) async fn second_folder(pool: &SqlitePool) -> anyhow::Result<Option<Second>> {
     let has_settings: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'app_settings')",
     )

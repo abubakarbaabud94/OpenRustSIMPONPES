@@ -1,0 +1,23 @@
+{% extends "layout.html" %}
+{% block title %}Mulai - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Mulai</h1>
+{% if progress.is_complete() %}
+<p class="notice">Semua langkah wajib sudah selesai.</p>
+{% else %}
+<p>{{ progress.done }} dari {{ progress.total }} langkah wajib selesai. Kerjakan berurutan dari atas: tekan judulnya, lalu kembali ke sini lewat menu Mulai.</p>
+{% endif %}
+<ol class="items">
+  {% for step in steps %}
+  <li>
+    <div class="row">
+      <div>{{ loop.index }}. <a href="{{ step.href }}">{{ step.title }}</a>{% if step.optional %} (opsional){% endif %}</div>
+      {% if step.done %}<span class="badge done">Selesai</span>{% else %}<span class="badge">Belum</span>{% endif %}
+    </div>
+    <div>{{ step.help }}</div>
+    <div class="muted">{{ step.detail }}</div>
+  </li>
+  {% endfor %}
+</ol>
+<p><a href="/">Lihat alamat untuk membuka program ini dari HP</a></p>
+{% endblock %}

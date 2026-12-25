@@ -3,6 +3,15 @@
 {% block content %}
 <h1>Beranda</h1>
 <p>Assalamu'alaikum, {{ full_name }}.</p>
+{% if let Some(progress) = progress %}
+<div class="notice">
+  <p>Persiapan: {{ progress.done }} dari {{ progress.total }} langkah wajib selesai. <a href="/mulai">Lanjutkan</a></p>
+  <form method="post" action="/mulai/selesai">
+    <button type="submit" class="choice">Sembunyikan</button>
+    <small>Langkahnya tetap ada di menu Mulai.</small>
+  </form>
+</div>
+{% endif %}
 {% if missing_account %}
 <p class="error">Rekening tujuan belum diisi. <a href="/keuangan/pengaturan">Isi di pengaturan keuangan</a>.</p>
 {% endif %}

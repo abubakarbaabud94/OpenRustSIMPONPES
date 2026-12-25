@@ -270,12 +270,12 @@ async fn setup_wizard_bank_optional() {
 
     for bank in [&[][..], &account("", " ", "")[..]] {
         let (app, res) = run_setup(bank).await;
-        assert_redirects(&res, "/");
+        assert_redirects(&res, "/mulai");
         assert!(accounts(&app, false).await.is_empty());
     }
 
     let (app, res) = run_setup(&account("BSI", "712 345-6789", "Yayasan")).await;
-    assert_redirects(&res, "/");
+    assert_redirects(&res, "/mulai");
     let saved = accounts(&app, true).await;
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].bank_name, "BSI");

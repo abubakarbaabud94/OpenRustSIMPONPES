@@ -169,8 +169,12 @@ try {
   await page.getByLabel('Username').fill(ADMIN.username);
   await page.locator('[name=password]').fill(ADMIN.password);
   await page.locator('[name=password_confirm]').fill(ADMIN.password);
-  await follow(button('Simpan'), '/');
-  await expectText('Abdurrahman Hakim', 'Buka dari HP');
+  await follow(button('Simpan'), '/mulai');
+  await expectText('0 dari 6 langkah wajib selesai.', 'Impor santri dan wali', 'Belum ada santri');
+  await capture('mulai');
+  await follow(link('Impor santri dan wali'), '/impor');
+  await follow(link('Beranda'), '/');
+  await expectText('Abdurrahman Hakim', 'Persiapan: 0 dari 6 langkah wajib selesai.', 'Buka dari HP');
   await capture('beranda-admin');
 
   // 2. An ustadz account.
@@ -227,6 +231,18 @@ try {
   await follow(button('Simpan'), '/halaqah');
   await expectText('Halaqah Abu Bakar', 'Ustadz Muhammad Hasan Basri', 'Halaqah Umar', 'belum ditentukan');
   await capture('halaqah-daftar');
+
+  // What has been done so far shows on the page Mulai, and on the home page
+  // until it is hidden there.
+  await follow(link('Beranda'), '/');
+  await expectText('Persiapan: 3 dari 6 langkah wajib selesai.');
+  await follow(link('Lanjutkan'), '/mulai');
+  await expectText('1 kelas, 1 kamar', '1 bendahara, 1 ustadz', '1 dari 2 halaqah punya ustadz');
+  await capture('mulai-sebagian');
+  await follow(link('Beranda'), '/');
+  await Promise.all([page.waitForNavigation(), button('Sembunyikan').click()]);
+  assert.ok(!(await text()).includes('Persiapan:'), 'the progress is still on the home page');
+  await follow(link('Mulai'), '/mulai');
 
   // 4. Import the semicolon separated CSV with a BOM.
   await open('/impor', 'impor-unggah');
