@@ -136,6 +136,7 @@ pre { overflow-x: auto; }
   border-radius: 1rem;
 }
 .phone h2 { margin: 0; padding: 0.7rem 1rem; font-size: 1.1rem; color: #fff; background: #14633a; }
+.phone h2 small { display: block; font-size: 0.9rem; font-weight: normal; }
 .next { margin: 0; padding: 0.5rem 1rem; font-size: 0.95rem; background: #fff1cc; }
 .next p { margin: 0.2rem 0; }
 /* Reversed, so that the browser itself starts at the end of the conversation. */

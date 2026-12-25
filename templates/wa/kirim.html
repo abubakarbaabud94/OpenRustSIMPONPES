@@ -32,7 +32,11 @@
       <button type="submit">Keluarkan dari daftar</button>
     </form>
     {% else %}
-    <p><a class="button" href="{{ line.link }}" target="_blank" rel="noopener">{% if demo %}Buka simulator{% else %}Buka WhatsApp{% endif %}</a></p>
+    {% if let Some(link) = &line.link %}
+    <p><a class="button" href="{{ link }}" target="_blank" rel="noopener">{% if demo %}Buka simulator{% else %}Buka WhatsApp{% endif %}</a></p>
+    {% else %}
+    <p class="muted">Tidak bisa dibuka di simulator, karena nomornya bukan nomor contoh (0800).</p>
+    {% endif %}
     <form method="post" action="/wa/kirim/{{ line.row.id }}/sudah?page={{ page }}" class="stack">
       <button type="submit">Sudah dikirim</button>
     </form>

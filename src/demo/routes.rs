@@ -30,8 +30,8 @@ use crate::finance::{date_label, settings as app_settings};
 use crate::wa::settings::{self, Mode};
 use crate::wa::webhook::{self, MAX_STRANGER_REPLIES, MAX_TEXT_CHARS};
 use crate::wa::worker::{self, WINDOW_CLOSED, Waiting};
-use crate::wali;
 use crate::wali::phone::{self, PhoneError};
+use crate::{santri, wali};
 
 pub(super) const RESET_PATH: &str = "/demo/reset";
 /// The largest upload that is read: one photo and the rest of the form.
@@ -108,10 +108,16 @@ async fn reset_data(
 /// A typed number as it is stored, if nobody can have it.
 fn sample_number(typed: &str) -> Result<String, &'static str> {
     match phone::normalize(typed) {
-        Ok(number) if number.starts_with("62800") => Ok(number),
+        Ok(number) if is_sample(&number) => Ok(number),
         Err(PhoneError::TooShort | PhoneError::TooLong) => Err(WRONG_LENGTH),
         _ => Err(NOT_A_SAMPLE),
     }
+}
+
+/// Whether a stored number is one that nobody can have, which the simulator
+/// takes.
+pub(crate) fn is_sample(number: &str) -> bool {
+    number.starts_with("62800")
 }
 
 /// A message on the phone.
@@ -160,6 +166,11 @@ impl Hint {
 #[derive(Hash)]
 struct Phone {
     number: String,
+    /// Only of an example guardian: the page needs no login, and other names may
+    /// be those of real people.
+    name: Option<String>,
+    /// Of the santri to register for.
+    nis: String,
     api: bool,
     hints: Vec<Hint>,
     bubbles: Vec<Bubble>,
@@ -168,9 +179,22 @@ struct Phone {
 impl Phone {
     async fn read(pool: &SqlitePool, number: String) -> anyhow::Result<Self> {
         let api = settings::mode(pool).await? == Mode::Api;
+        let guardian = wali::find_by_wa(pool, &number).await?;
+        let example = GUARDIANS.iter().find(|one| one.wa_number == number);
+        let nis = match (example, &guardian) {
+            (Some(example), Some(guardian)) => first_nis(pool, guardian.id)
+                .await?
+                .unwrap_or_else(|| example.nis.to_owned()),
+            (Some(example), None) => example.nis.to_owned(),
+            (None, _) => "12345".to_owned(),
+        };
         Ok(Self {
             api,
-            hints: hints(pool, &number, api).await?,
+            hints: hints(pool, &number, guardian.as_ref(), &nis, api).await?,
+            name: guardian
+                .filter(|_| example.is_some())
+                .map(|guardian| guardian.full_name),
+            nis,
             bubbles: bubbles(pool, &number).await?,
             number,
         })
@@ -186,6 +210,17 @@ impl Phone {
     fn mode(&self) -> &'static str {
         if self.api { "api" } else { "manual" }
     }
+}
+
+/// The NIS of the santri that the answers to this guardian name first.
+async fn first_nis(pool: &SqlitePool, guardian_id: i64) -> anyhow::Result<Option<String>> {
+    let children = webhook::children(&mut *pool.acquire().await?, guardian_id, false).await?;
+    let Some((santri_id, _)) = children.first() else {
+        return Ok(None);
+    };
+    Ok(santri::find(pool, *santri_id)
+        .await?
+        .map(|santri| santri.nis))
 }
 
 async fn bubbles(pool: &SqlitePool, number: &str) -> anyhow::Result<Vec<Bubble>> {
@@ -226,7 +261,14 @@ async fn bubbles(pool: &SqlitePool, number: &str) -> anyhow::Result<Vec<Bubble>>
 const QUEUE: (&str, &str) = ("/wa/kirim", "Kirim pesan");
 const SETTINGS: (&str, &str) = ("/wa/pengaturan", "Pengaturan WhatsApp");
 
-async fn hints(pool: &SqlitePool, number: &str, api: bool) -> anyhow::Result<Vec<Hint>> {
+async fn hints(
+    pool: &SqlitePool,
+    number: &str,
+    guardian: Option<&wali::Guardian>,
+    nis: &str,
+    api: bool,
+) -> anyhow::Result<Vec<Hint>> {
+    let status = guardian.map(|guardian| guardian.wa_status.as_str());
     // Whose turn it is: the admin's for a request or a message, the treasurer's
     // for a photo. Then what the queue holds for this number.
     let (request, message, proof, waiting, unsent): (bool, bool, bool, bool, bool) =
@@ -246,7 +288,7 @@ async fn hints(pool: &SqlitePool, number: &str, api: bool) -> anyhow::Result<Vec
         .await?;
     let mut hints = Vec::new();
     if api {
-        hints.extend(trouble(pool, number, waiting).await?);
+        hints.extend(trouble(pool, number, status, waiting).await?);
     } else if unsent {
         hints.push(Hint::link(
             "Ada pesan untuk HP ini. Buka ",
@@ -274,16 +316,8 @@ async fn hints(pool: &SqlitePool, number: &str, api: bool) -> anyhow::Result<Vec
     }
     // Nothing else to do: what a guardian may write.
     if api && hints.is_empty() {
-        let nis = GUARDIANS
-            .iter()
-            .find(|guardian| guardian.wa_number == number)
-            .map(|guardian| guardian.nis);
-        let register = match nis {
-            Some(nis) => format!("Kirim DAFTAR {nis} untuk mendaftar"),
-            None => "Kirim DAFTAR <NIS> untuk mendaftar, misalnya DAFTAR 12345".to_owned(),
-        };
-        let status = wali::find_by_wa(pool, number).await?.map(|g| g.wa_status);
-        hints.push(Hint::text(match status.as_deref() {
+        let register = format!("Kirim DAFTAR {nis} untuk mendaftar");
+        hints.push(Hint::text(match status {
             Some("terdaftar") => {
                 "Nomor ini sudah terdaftar. Coba kirim SPP, HAFALAN, atau foto bukti transfer."
                     .to_owned()
@@ -296,7 +330,12 @@ async fn hints(pool: &SqlitePool, number: &str, api: bool) -> anyhow::Result<Vec
 }
 
 /// Why something the pondok sends in API mode is not on the phone.
-async fn trouble(pool: &SqlitePool, number: &str, waiting: bool) -> anyhow::Result<Option<Hint>> {
+async fn trouble(
+    pool: &SqlitePool,
+    number: &str,
+    status: Option<&str>,
+    waiting: bool,
+) -> anyhow::Result<Option<Hint>> {
     let now = OffsetDateTime::now_utc();
     if waiting {
         let hint = match worker::keeps_waiting(pool, number, now).await? {
@@ -340,11 +379,8 @@ async fn trouble(pool: &SqlitePool, number: &str, waiting: bool) -> anyhow::Resu
             ".",
         )));
     }
-    let registered = wali::find_by_wa(pool, number)
-        .await?
-        .is_some_and(|guardian| guardian.wa_status == "terdaftar");
     let conn = &mut *pool.acquire().await?;
-    let silent = !registered && webhook::answered_enough(conn, number, now).await?;
+    let silent = status != Some("terdaftar") && webhook::answered_enough(conn, number, now).await?;
     Ok(silent.then(|| {
         Hint::text(format!(
             "Nomor yang belum terdaftar hanya dibalas {MAX_STRANGER_REPLIES} kali dalam 24 jam, \
@@ -365,7 +401,8 @@ struct Typed<'a> {
 #[template(path = "demo/simulator.html")]
 struct SimulatorPage<'a> {
     user: Option<&'a CurrentUser>,
-    guardians: &'a [Guardian],
+    /// With their names now, if they are still there.
+    guardians: &'a [(&'static Guardian, Option<String>)],
     phone: Option<&'a Phone>,
     typed: Typed<'a>,
     /// Tells a second click from another message.
@@ -382,14 +419,20 @@ struct RefreshPart<'a> {
     refreshed: bool,
 }
 
-fn phone_page(
+async fn phone_page(
+    pool: &SqlitePool,
     user: Option<&CurrentUser>,
     phone: Option<&Phone>,
-    typed: Typed,
+    typed: Typed<'_>,
 ) -> Result<Response, AppError> {
+    let mut guardians = Vec::with_capacity(GUARDIANS.len());
+    for guardian in &GUARDIANS {
+        let found = wali::find_by_wa(pool, guardian.wa_number).await?;
+        guardians.push((guardian, found.map(|found| found.full_name)));
+    }
     let page = SimulatorPage {
         user,
-        guardians: &GUARDIANS,
+        guardians: &guardians,
         phone,
         typed,
         ticket: format!("{:032x}", rand::random::<u128>()),
@@ -414,18 +457,19 @@ async fn simulator(
 ) -> Result<Response, AppError> {
     let user = user.ok();
     if query.nomor.trim().is_empty() {
-        return phone_page(user.as_ref(), None, Typed::default());
+        return phone_page(&state.pool, user.as_ref(), None, Typed::default()).await;
     }
     match sample_number(&query.nomor) {
         Ok(number) => {
             let phone = Phone::read(&state.pool, number).await?;
-            phone_page(user.as_ref(), Some(&phone), Typed::default())
+            phone_page(&state.pool, user.as_ref(), Some(&phone), Typed::default()).await
         }
-        Err(error) => refused_number(user.as_ref(), &query.nomor, error),
+        Err(error) => refused_number(&state.pool, user.as_ref(), &query.nomor, error).await,
     }
 }
 
-fn refused_number(
+async fn refused_number(
+    pool: &SqlitePool,
     user: Option<&CurrentUser>,
     number: &str,
     error: &str,
@@ -435,7 +479,7 @@ fn refused_number(
         error: Some(error),
         ..Typed::default()
     };
-    phone_page(user, None, typed)
+    phone_page(pool, user, None, typed).await
 }
 
 /// What an open page asks for every two seconds: nothing while nothing changed,
@@ -516,7 +560,7 @@ async fn send_text(
     let user = user.ok();
     let number = match sample_number(&form.nomor) {
         Ok(number) => number,
-        Err(error) => return refused_number(user.as_ref(), &form.nomor, error),
+        Err(error) => return refused_number(&state.pool, user.as_ref(), &form.nomor, error).await,
     };
     let text = form.teks.replace("\r\n", "\n");
     let text = text.trim();
@@ -535,7 +579,7 @@ async fn send_text(
             error: error.filter(|_| !manual),
             ..Typed::default()
         };
-        return phone_page(user.as_ref(), Some(&phone), typed);
+        return phone_page(&state.pool, user.as_ref(), Some(&phone), typed).await;
     }
     let id = phone_number_id(&state.pool).await?;
     let payload = sim::text_payload(&id, &number, text, OffsetDateTime::now_utc());
@@ -586,7 +630,7 @@ async fn send_photo(
         Err(error) => {
             // The number may not have been read when there was too much.
             let error = large.filter(|_| too_large).unwrap_or(error);
-            return refused_number(user.as_ref(), &form.number, error);
+            return refused_number(&state.pool, user.as_ref(), &form.number, error).await;
         }
     };
     let error = if too_large {
@@ -607,7 +651,7 @@ async fn send_photo(
             error: error.filter(|_| !manual),
             ..Typed::default()
         };
-        return phone_page(user.as_ref(), Some(&phone), typed);
+        return phone_page(&state.pool, user.as_ref(), Some(&phone), typed).await;
     }
 
     let mut hasher = DefaultHasher::new();
@@ -632,21 +676,20 @@ async fn send_photo(
 /// The slip of a transfer for the first open bill that `SPP` tells this
 /// guardian, so that the treasurer finds the bill by its amount.
 async fn example_photo(pool: &SqlitePool, number: &str) -> anyhow::Result<Vec<u8>> {
-    let children: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT l.santri_id, g.full_name FROM guardians g \
-         JOIN santri_guardians l ON l.guardian_id = g.id WHERE g.wa_number = ? ORDER BY l.santri_id",
-    )
-    .bind(number)
-    .fetch_all(pool)
-    .await?;
+    let guardian = wali::find_by_wa(pool, number).await?;
     let mut amount = None;
-    for (santri, _) in &children {
-        let open = bills::open_for_santri(pool, *santri).await?;
-        amount = amount.or(open.first().map(|bill| bill.transfer_amount()));
+    if let Some(guardian) = &guardian {
+        let children = webhook::children(&mut *pool.acquire().await?, guardian.id, false).await?;
+        for (santri_id, _) in children {
+            if let Some(bill) = bills::open_for_santri(pool, santri_id).await?.first() {
+                amount = Some(bill.transfer_amount());
+                break;
+            }
+        }
     }
-    let name = children.first().map_or("Wali contoh", |(_, name)| name);
+    let name = guardian.map_or("Wali contoh".to_owned(), |guardian| guardian.full_name);
     let now = OffsetDateTime::now_utc().to_offset(app_settings::zone(pool).await?.offset());
     let date = date_label(&now.date().to_string());
     let clock = format!("{:02}:{:02}", now.hour(), now.minute());
-    Ok(photo::transfer(&date, &clock, name, amount))
+    Ok(photo::transfer(&date, &clock, &name, amount))
 }

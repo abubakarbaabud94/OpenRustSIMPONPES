@@ -1,4 +1,4 @@
-<div id="petunjuk"{% if refreshed %} hx-swap-oob="true"{% endif %}>
+<div id="petunjuk"{% if !phone.hints.is_empty() %} class="next"{% endif %}{% if refreshed %} hx-swap-oob="true"{% endif %}>
   {% for hint in phone.hints %}
   <p>{{ hint.before }}{% if let Some((path, name)) = hint.page %}<a href="{{ path }}" target="_blank" rel="noopener">{{ name }}</a>{% endif %}{{ hint.after }}</p>
   {% endfor %}

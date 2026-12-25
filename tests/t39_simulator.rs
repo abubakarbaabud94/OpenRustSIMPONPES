@@ -3,7 +3,7 @@
 
 mod common;
 
-use axum::body::Body;
+use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use common::{TestApp, TestResponse};
 use openrustsimponpes::db;
@@ -189,8 +189,8 @@ async fn a_photo_becomes_a_proof() {
     let path = format!("/keuangan/transfer/{proof}");
     let queue = app.get("/keuangan/transfer").await;
     assert_shows(&queue, &format!("href=\"{path}\""));
-    let photo = app.get(&format!("/bukti/{proof}/foto")).await;
-    assert_eq!(photo.headers[header::CONTENT_TYPE], "image/png");
+    let photo = photo(&app, proof).await;
+    assert!(photo.starts_with(b"\x89PNG") && photo.len() <= 30_000);
 
     let (bill, left, code): (i64, i64, i64) = sqlx::query_as(
         "SELECT id, amount - paid_amount, unique_code FROM bills WHERE santri_id = ? \
@@ -229,6 +229,194 @@ async fn a_photo_becomes_a_proof() {
         answer.contains("belum bisa kami terima: Foto buram"),
         "{answer}"
     );
+}
+
+/// The photo of a proof, as the treasurer sees it.
+async fn photo(app: &TestApp, proof: i64) -> Vec<u8> {
+    let path = format!("/bukti/{proof}/foto");
+    let request = Request::get(path).body(Body::empty()).unwrap();
+    let res = app.respond(request).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap()
+        .to_vec()
+}
+
+/// Names the first santri of [`TWO`] behind the second, so that the order of the
+/// names is not that of the ids. Returns both ids, by name, with their NIS.
+async fn turn_children(app: &TestApp) -> Vec<(i64, String)> {
+    let children = "SELECT s.id, s.nis FROM santri s JOIN santri_guardians l ON l.santri_id = s.id \
+                    JOIN guardians g ON g.id = l.guardian_id WHERE g.wa_number = ? ORDER BY s.id DESC";
+    let children: Vec<(i64, String)> = sqlx::query_as(children)
+        .bind(TWO.wa_number)
+        .fetch_all(&app.state.pool)
+        .await
+        .unwrap();
+    for ((id, _), name) in children.iter().zip(["ahmad", "Zaid"]) {
+        sqlx::query("UPDATE santri SET full_name = ? WHERE id = ?")
+            .bind(name)
+            .bind(id)
+            .execute(&app.state.pool)
+            .await
+            .unwrap();
+    }
+    assert_eq!(children.len(), 2);
+    children
+}
+
+#[tokio::test]
+async fn the_example_photo_is_for_the_first_bill_of_the_answer() {
+    let app = TestApp::new_demo().await;
+    login(&app, "bendahara").await;
+    let children = turn_children(&app).await;
+    for (_, nis) in &children {
+        new_bill(&app, nis).await;
+    }
+    let set_bills = async |status: &str| {
+        sqlx::query("UPDATE bills SET status = ? WHERE santri_id = ? AND paid_amount = 0")
+            .bind(status)
+            .bind(children[1].0)
+            .execute(&app.state.pool)
+            .await
+            .unwrap();
+    };
+    let minute = || OffsetDateTime::now_utc().unix_timestamp() / 60;
+    loop {
+        let started = minute();
+        let both = send_example(&app, TWO.wa_number).await;
+        // Only the santri whose name comes first still has bills.
+        set_bills("batal").await;
+        let first = send_example(&app, TWO.wa_number).await;
+        set_bills("belum").await;
+        // The time is on the photos too, so both must be of the same minute.
+        if minute() == started {
+            assert!(photo(&app, both).await == photo(&app, first).await);
+            break;
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_register_button_names_a_santri_of_the_guardian() {
+    let app = TestApp::new_demo().await;
+    let children = turn_children(&app).await;
+    let register = async |of: &str, nis: &str| {
+        let page = app.get(&format!("/simulator?nomor={of}")).await;
+        assert_shows(
+            &page,
+            &format!("value=\"DAFTAR {nis}\">DAFTAR {nis}</button>"),
+        );
+        assert_eq!(page.body.matches("value=\"DAFTAR ").count(), 1);
+    };
+    for guardian in [ONE, ARREARS, UNKNOWN, STOPPED, OF_12345] {
+        register(guardian.wa_number, guardian.nis).await;
+    }
+    // Of two children the one whose name comes first, as in the answers.
+    register(TWO.wa_number, &children[0].1).await;
+    register("6280099998888", "12345").await;
+    // The hint asks for the same one.
+    say(&app, TWO.wa_number, "BERHENTI").await;
+    let page = conversation(&app, TWO.wa_number).await;
+    assert_shows(&page, &format!("Kirim DAFTAR {} untuk", children[0].1));
+}
+
+#[tokio::test]
+async fn only_the_example_guardians_are_named() {
+    let app = TestApp::new_demo().await;
+    let pool = &app.state.pool;
+    let name = async |of: &str| -> String {
+        sqlx::query_scalar("SELECT full_name FROM guardians WHERE wa_number = ?")
+            .bind(of)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    };
+    let list = app.get("/simulator").await;
+    for guardian in &seed::GUARDIANS {
+        assert_shows(&list, &name(guardian.wa_number).await);
+    }
+    let one = name(ONE.wa_number).await;
+    let phone = |of: &str| format!("/simulator?nomor={of}");
+    let page = app.get(&phone(ONE.wa_number)).await;
+    assert_shows(&page, &format!("HP {one}"));
+    assert_shows(&page, ONE.wa_number);
+
+    // Everybody may open the page, so nobody else is named.
+    let sql = "INSERT INTO guardians(full_name, wa_number, wa_status, created_at) \
+               VALUES ('Nama Sungguhan', '6280099998888', 'belum', '2027-01-01T00:00:00Z')";
+    sqlx::query(sql).execute(pool).await.unwrap();
+    let page = app.get(&phone("6280099998888")).await;
+    assert_hides(&page, "Nama Sungguhan");
+    assert_shows(&page, "HP wali 6280099998888");
+
+    // An example guardian may be renamed, get another number or be deleted.
+    for (sql, of) in [
+        (
+            "UPDATE guardians SET full_name = 'Wali <Baru>' WHERE wa_number = ?",
+            ONE,
+        ),
+        (
+            "UPDATE guardians SET wa_number = '6280077776666' WHERE wa_number = ?",
+            ARREARS,
+        ),
+        ("DELETE FROM guardians WHERE wa_number = ?", UNKNOWN),
+    ] {
+        let mut conn = pool.acquire().await.unwrap();
+        if of.wa_number == UNKNOWN.wa_number {
+            sqlx::query(
+                "DELETE FROM santri_guardians WHERE guardian_id = \
+                 (SELECT id FROM guardians WHERE wa_number = ?)",
+            )
+            .bind(of.wa_number)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        }
+        sqlx::query(sql)
+            .bind(of.wa_number)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+    }
+    assert_shows(
+        &app.get(&phone(ONE.wa_number)).await,
+        "HP Wali &#60;Baru&#62;",
+    );
+    for of in [ARREARS, UNKNOWN] {
+        let page = app.get(&phone(of.wa_number)).await;
+        assert_shows(&page, &format!("HP wali {}", of.wa_number));
+        assert_shows(&page, &format!("value=\"DAFTAR {}\"", of.nis));
+        assert_shows(&app.get("/simulator").await, &phone(of.wa_number));
+    }
+}
+
+#[tokio::test]
+async fn a_number_that_is_no_example_has_no_simulator() {
+    let app = TestApp::new_demo().await;
+    login(&app, "admin").await;
+    set(&app, "wa_mode", "manual").await;
+    let id = number(
+        &app,
+        "SELECT id FROM guardians WHERE wa_number = '6280039506172'",
+    )
+    .await;
+    assert_eq!(ONE.wa_number, "6280039506172");
+    sqlx::query("UPDATE guardians SET wa_number = '6281234567890' WHERE id = ?")
+        .bind(id)
+        .execute(&app.state.pool)
+        .await
+        .unwrap();
+    new_bill(&app, ONE.nis).await;
+    let page = app.get("/wa/kirim").await;
+    assert_shows(&page, "6281234567890");
+    assert_hides(&page, "/simulator?nomor=");
+    assert_hides(&page, "wa.me");
+    assert_shows(
+        &page,
+        "Tidak bisa dibuka di simulator, karena nomornya bukan nomor contoh (0800).",
+    );
+    assert_shows(&page, "Sudah dikirim</button>");
 }
 
 #[tokio::test]
@@ -361,9 +549,16 @@ async fn manual_mode_takes_no_messages_but_shows_sent_ones() {
     let res = app.get(&refresh_path(&open)).await;
     assert_eq!(res.headers["HX-Refresh"], "true");
 
-    let shown = bills(&conversation(&app, from).await);
+    let page = conversation(&app, from).await;
+    // No strip without a hint in it.
+    assert_hides(&page, "class=\"next\"");
+    let shown = bills(&page);
+    let page = app.get(&format!("/simulator?nomor={from}")).await;
+    assert_hides(&page, "class=\"next\" role");
+    assert_shows(&page, "pilih API resmi, lalu tekan Simpan");
     let bill = new_bill(&app, ONE.nis).await;
     let page = conversation(&app, from).await;
+    assert_shows(&page, "class=\"next\"");
     assert_eq!(bills(&page), shown);
     assert_shows(&page, "href=\"/wa/kirim\"");
     let page = app.get("/wa/kirim").await;
@@ -476,7 +671,7 @@ async fn the_page_offers_the_example_guardians() {
     let page = app
         .get(&format!("/simulator?nomor={}", STOPPED.wa_number))
         .await;
-    for button in ["SPP", "HAFALAN", "DAFTAR 12345", "BERHENTI"] {
+    for button in ["SPP", "HAFALAN", "DAFTAR 12041", "BERHENTI"] {
         assert_shows(&page, &format!("value=\"{button}\""));
     }
     assert_shows(&page, "Kirim contoh foto bukti");

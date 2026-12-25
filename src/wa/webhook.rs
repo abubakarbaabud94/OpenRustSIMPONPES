@@ -236,7 +236,7 @@ async fn reply(
 
 /// The santri of a guardian, by name; with `active_only`, only those still at
 /// the pondok.
-async fn children(
+pub(crate) async fn children(
     conn: &mut SqliteConnection,
     guardian_id: i64,
     active_only: bool,

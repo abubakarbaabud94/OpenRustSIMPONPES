@@ -9,9 +9,9 @@
 <details class="phones"{% if phone.is_none() %} open{% endif %}>
   <summary>{% if phone.is_none() %}Pilih HP wali{% else %}Ganti HP wali{% endif %}</summary>
   <ul class="items">
-    {% for guardian in guardians %}
-    <li><a href="/simulator?nomor={{ guardian.wa_number }}#hp">{{ guardian.wa_number }}</a>
-      <div class="muted">{{ guardian.about }}</div></li>
+    {% for (guardian, name) in guardians %}
+    <li><a href="/simulator?nomor={{ guardian.wa_number }}#hp">{% if let Some(name) = name %}{{ name }}{% else %}Wali contoh{% endif %}</a>
+      <div class="muted">{{ guardian.wa_number }} · {{ guardian.about }}</div></li>
     {% endfor %}
   </ul>
   <p class="muted">Keterangan di atas adalah keadaan awal data contoh.</p>
@@ -24,8 +24,8 @@
 </details>
 {% if let Some(phone) = phone %}
 <section class="phone" id="hp" aria-labelledby="hp-nama">
-  <h2 id="hp-nama">HP wali {{ phone.number }}</h2>
-  <div class="next" role="status">
+  <h2 id="hp-nama">{% if let Some(name) = &phone.name %}HP {{ name }} <small>{{ phone.number }}</small>{% else %}HP wali {{ phone.number }}{% endif %}</h2>
+  <div role="status">
     {% include "demo/petunjuk.html" %}
   </div>
   {# Begins and stays at the latest message. Whoever has scrolled up keeps the place when a message is added below. #}
@@ -48,9 +48,10 @@
     <form method="post" action="/simulator/teks" class="quick" role="group" aria-label="Pesan cepat">
       <input type="hidden" name="nomor" value="{{ phone.number }}">
       <input type="hidden" name="tiket" value="{{ ticket }}">
-      {% for text in ["SPP", "HAFALAN", "DAFTAR 12345", "BERHENTI"] %}
-      <button type="submit" name="teks" value="{{ text }}">{{ text }}</button>
-      {% endfor %}
+      <button type="submit" name="teks" value="SPP">SPP</button>
+      <button type="submit" name="teks" value="HAFALAN">HAFALAN</button>
+      <button type="submit" name="teks" value="DAFTAR {{ phone.nis }}">DAFTAR {{ phone.nis }}</button>
+      <button type="submit" name="teks" value="BERHENTI">BERHENTI</button>
     </form>
     <form method="post" action="/simulator/foto" enctype="multipart/form-data" class="quick">
       <input type="hidden" name="nomor" value="{{ phone.number }}">
@@ -70,7 +71,7 @@
     </details>
     {% else %}
     <p>Mode WhatsApp sekarang Manual. Di mode ini pesan dari wali tidak masuk ke program.</p>
-    <p>Untuk mengirim pesan sebagai wali, ubah mode ke API di <a href="/wa/pengaturan" target="_blank" rel="noopener">Pengaturan WhatsApp</a> sebagai admin.</p>
+    <p>Untuk mengirim pesan sebagai wali, buka <a href="/wa/pengaturan" target="_blank" rel="noopener">Pengaturan WhatsApp</a> sebagai admin, pilih API resmi, lalu tekan Simpan. Isian di bawah API resmi tidak perlu diubah.</p>
     {% endif %}
   </div>
 </section>

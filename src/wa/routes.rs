@@ -581,8 +581,9 @@ struct Line {
     name: String,
     date: String,
     snippet: String,
-    /// Opens WhatsApp with the text filled in, or the simulator of the demo.
-    link: String,
+    /// Opens WhatsApp with the text filled in, or the simulator of the demo,
+    /// which only takes numbers that nobody can have.
+    link: Option<String>,
 }
 
 /// Every byte but the unreserved ones written as `%XX`; a space is not `+`,
@@ -615,9 +616,10 @@ fn line(row: Row, zone: clock::Zone, demo: bool) -> Line {
     }
     let number = percent_encode(&row.to_number);
     let link = if demo {
-        format!("/simulator?nomor={number}")
+        demo::routes::is_sample(&row.to_number).then(|| format!("/simulator?nomor={number}"))
     } else {
-        format!("https://wa.me/{number}?text={}", percent_encode(&row.body))
+        let text = percent_encode(&row.body);
+        Some(format!("https://wa.me/{number}?text={text}"))
     };
     Line {
         name: row
