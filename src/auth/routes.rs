@@ -19,6 +19,7 @@ use crate::backup::routes::{Health, RestoreNotice};
 use crate::error::AppError;
 use crate::finance::settings;
 use crate::mulai::Progress;
+use crate::pondok::Profile;
 use crate::wa::registration;
 
 const WRONG_CREDENTIALS: &str = "Username atau password salah";
@@ -36,6 +37,7 @@ static DUMMY_HASH: LazyLock<String> =
 #[template(path = "login.html")]
 struct LoginPage<'a> {
     user: Option<&'a CurrentUser>,
+    pondok: Profile,
     username: &'a str,
     error: Option<&'a str>,
     /// Shows the example accounts.
@@ -72,9 +74,14 @@ fn render(page: impl Template) -> Result<Response, AppError> {
     Ok(Html(html).into_response())
 }
 
-fn login_form(state: &AppState, username: &str, error: Option<&str>) -> Result<Response, AppError> {
+async fn login_form(
+    state: &AppState,
+    username: &str,
+    error: Option<&str>,
+) -> Result<Response, AppError> {
     render(LoginPage {
         user: None,
+        pondok: Profile::read(&state.pool, &state.data_dir).await?,
         username,
         error,
         demo: state.demo.is_some(),
@@ -82,7 +89,7 @@ fn login_form(state: &AppState, username: &str, error: Option<&str>) -> Result<R
 }
 
 pub async fn login_page(State(state): State<AppState>) -> Result<Response, AppError> {
-    login_form(&state, "", None)
+    login_form(&state, "", None).await
 }
 
 pub async fn login(
@@ -94,12 +101,12 @@ pub async fn login(
     let username = form.username.trim();
     // Answered like any wrong login, but neither stored nor hashed.
     if username.len() > MAX_USERNAME_BYTES || form.password.len() > password::MAX_BYTES {
-        return login_form(&state, username, Some(WRONG_CREDENTIALS));
+        return login_form(&state, username, Some(WRONG_CREDENTIALS)).await;
     }
     let ip = rate_limit::client_ip(peer.map(|Extension(ConnectInfo(addr))| addr), &headers);
     // Before the password check, which is expensive.
     if !rate_limit::check(&state.pool, username, &ip).await? {
-        return login_form(&state, username, Some(TOO_MANY_ATTEMPTS));
+        return login_form(&state, username, Some(TOO_MANY_ATTEMPTS)).await;
     }
     let found: Option<(i64, String)> =
         sqlx::query_as("SELECT id, password_hash FROM users WHERE username = ? AND active = 1")
@@ -130,7 +137,7 @@ pub async fn login(
     rate_limit::record(&state.pool, username, &ip, response.is_some()).await?;
     match response {
         Some(response) => Ok(response),
-        None => login_form(&state, username, Some(WRONG_CREDENTIALS)),
+        None => login_form(&state, username, Some(WRONG_CREDENTIALS)).await,
     }
 }
 

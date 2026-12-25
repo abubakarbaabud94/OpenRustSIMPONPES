@@ -6,7 +6,7 @@ use askama::Template;
 use axum::Extension;
 use axum::extract::multipart::{Multipart, MultipartError};
 use axum::extract::{ConnectInfo, Request, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::HeaderMap;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Redirect, Response};
 use time::OffsetDateTime;
@@ -17,21 +17,16 @@ use crate::auth::{CurrentUser, Role, password, rate_limit};
 use crate::db;
 use crate::error::AppError;
 use crate::finance::settings::{self, AccountInput};
+use crate::pondok::{self, Logo};
 use crate::setup;
 use crate::setup::code::Verdict;
 use crate::users;
 
 const MIN_PASSWORD_CHARS: usize = 8;
-const MAX_LOGO_BYTES: usize = 1024 * 1024;
-/// Larger than the logo limit, so that a too large photo still gets a message
-/// on the form instead of a dropped connection.
-pub const MAX_BODY_BYTES: usize = 10 * 1024 * 1024;
 
 const WRONG_CODE: &str = "Kode pengaturan awal salah";
 const CODE_LOCKED: &str = "Terlalu banyak kode salah. Kode baru ditampilkan di PC server, \
                            coba lagi dalam 1 menit.";
-const LOGO_TOO_BIG: &str = "Ukuran logo maksimal 1 MB";
-const LOGO_WRONG_TYPE: &str = "Logo harus berupa gambar PNG atau JPG";
 
 #[derive(Default)]
 struct SetupForm {
@@ -46,34 +41,6 @@ struct SetupForm {
     account_number: String,
     account_holder: String,
     logo: Option<Logo>,
-}
-
-struct Logo {
-    filename: String,
-    content: Vec<u8>,
-}
-
-impl Logo {
-    /// The extension to save the file with, chosen by its content.
-    fn extension(&self) -> Result<&'static str, &'static str> {
-        if self.content.len() > MAX_LOGO_BYTES {
-            return Err(LOGO_TOO_BIG);
-        }
-        let name = self.filename.to_ascii_lowercase();
-        if ![".png", ".jpg", ".jpeg"]
-            .iter()
-            .any(|ext| name.ends_with(ext))
-        {
-            return Err(LOGO_WRONG_TYPE);
-        }
-        if self.content.starts_with(b"\x89PNG\r\n\x1a\n") {
-            Ok("png")
-        } else if self.content.starts_with(b"\xFF\xD8\xFF") {
-            Ok("jpg")
-        } else {
-            Err(LOGO_WRONG_TYPE)
-        }
-    }
 }
 
 #[derive(Template)]
@@ -143,11 +110,7 @@ pub async fn submit(
     let needs_code = needs_code(peer, &headers);
     let mut form = SetupForm::default();
     if let Err(error) = read_form(multipart, &mut form).await {
-        // Only the logo, the last field, can be large enough for this.
-        if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
-            return show(&form, needs_code, Some(LOGO_TOO_BIG));
-        }
-        return Err(AppError::BadRequest("Formulir tidak bisa dibaca.".into()));
+        return show(&form, needs_code, Some(pondok::unread(&error)?));
     }
     if needs_code {
         let refused = match state.setup_code.verify(&form.setup_code) {
@@ -163,7 +126,7 @@ pub async fn submit(
             return show(&form, needs_code, Some(message));
         }
     }
-    let (logo_extension, account) = match validate(&form) {
+    let (logo_name, account) = match validate(&form) {
         Ok(checked) => checked,
         Err(message) => return show(&form, needs_code, Some(message)),
     };
@@ -172,7 +135,7 @@ pub async fn submit(
     let hash = tokio::task::spawn_blocking(move || password::hash(&password))
         .await
         .map_err(anyhow::Error::from)??;
-    let user_id = save(&state, &form, logo_extension, account.as_ref(), &hash).await?;
+    let user_id = save(&state, &form, logo_name, account.as_ref(), &hash).await?;
     let response = start_session(&state, user_id, &hash, "/mulai").await?;
     Ok(response.unwrap_or_else(|| Redirect::to("/login").into_response()))
 }
@@ -193,12 +156,7 @@ async fn read_form(mut multipart: Multipart, form: &mut SetupForm) -> Result<(),
             "account_number" => &mut form.account_number,
             "account_holder" => &mut form.account_holder,
             "logo" => {
-                let filename = field.file_name().unwrap_or_default().to_owned();
-                let content = field.bytes().await?.to_vec();
-                // Browsers send an empty, nameless part when no file is chosen.
-                if !filename.is_empty() || !content.is_empty() {
-                    form.logo = Some(Logo { filename, content });
-                }
+                form.logo = Logo::read(field).await?;
                 continue;
             }
             _ => continue,
@@ -217,13 +175,11 @@ async fn read_form(mut multipart: Multipart, form: &mut SetupForm) -> Result<(),
     Ok(())
 }
 
-/// The extension of the logo and the bank account, each only if filled in.
-type Checked = (Option<&'static str>, Option<AccountInput>);
+/// The file name of the logo and the bank account, each only if filled in.
+type Checked = (Option<String>, Option<AccountInput>);
 
 fn validate(form: &SetupForm) -> Result<Checked, &'static str> {
-    if form.pondok_name.is_empty() {
-        return Err("Nama pondok wajib diisi");
-    }
+    pondok::check_name(&form.pondok_name)?;
     if form.username.is_empty() {
         return Err("Username wajib diisi");
     }
@@ -243,8 +199,8 @@ fn validate(form: &SetupForm) -> Result<Checked, &'static str> {
         return Err("Konfirmasi password tidak sama");
     }
     let account = bank_account(form)?;
-    let logo_extension = form.logo.as_ref().map(Logo::extension).transpose()?;
-    Ok((logo_extension, account))
+    let logo_name = form.logo.as_ref().map(Logo::file_name).transpose()?;
+    Ok((logo_name, account))
 }
 
 /// The bank account is optional, but all three of its fields go together.
@@ -264,7 +220,7 @@ fn bank_account(form: &SetupForm) -> Result<Option<AccountInput>, &'static str> 
 async fn save(
     state: &AppState,
     form: &SetupForm,
-    logo_extension: Option<&str>,
+    logo_name: Option<String>,
     account: Option<&AccountInput>,
     password_hash: &str,
 ) -> Result<i64, AppError> {
@@ -274,7 +230,6 @@ async fn save(
         return Err(AppError::Forbidden);
     }
     let now = db::timestamp(OffsetDateTime::now_utc())?;
-    let logo_name = logo_extension.map(|extension| format!("logo.{extension}"));
     sqlx::query(
         "INSERT INTO pondok_profile(id, name, address, logo_path, created_at) \
          VALUES (1, ?, ?, ?, ?)",
@@ -305,8 +260,7 @@ async fn save(
     }
     // Written only by the request that won, before the profile becomes visible.
     if let (Some(name), Some(logo)) = (&logo_name, &form.logo) {
-        let path = state.data_dir.uploads.join(name);
-        std::fs::write(&path, &logo.content).map_err(anyhow::Error::from)?;
+        logo.store(&state.data_dir.uploads, name)?;
     }
     tx.commit().await?;
     Ok(user_id)

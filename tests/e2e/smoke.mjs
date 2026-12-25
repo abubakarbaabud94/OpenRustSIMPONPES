@@ -177,6 +177,29 @@ try {
   await expectText('Abdurrahman Hakim', 'Persiapan: 0 dari 6 langkah wajib selesai.', 'Buka dari HP');
   await capture('beranda-admin');
 
+  // The name of the pondok and its logo, which the login page and the receipt show.
+  /** Whether the logo is on the page, and really drawn. */
+  async function expectLogo() {
+    await page.waitForLoadState('load');
+    const drawn = await page.locator('img.logo').evaluate((img) => img.naturalWidth > 0);
+    assert.ok(drawn, `the logo is not shown on ${page.url()}`);
+  }
+  await follow(link('Data pondok'), '/pengaturan/pondok');
+  assert.equal(await page.getByLabel('Nama pondok').inputValue(), 'Pondok Pesantren Darussalam Al-Hidayah');
+  await capture('pondok');
+  await page.getByLabel('Nama pondok').fill('Pondok Pesantren Darussalam Al-Hidayah Bogor');
+  // Any picture will do: one of this page.
+  const logo = await page.locator('h1').screenshot();
+  await page.locator('input[type=file]').setInputFiles({ name: 'lambang.png', mimeType: 'image/png', buffer: logo });
+  await Promise.all([page.waitForNavigation(), button('Simpan').click()]);
+  await expectText('Data pondok disimpan.', 'Logo sekarang');
+  await expectLogo();
+  await capture('pondok-tersimpan');
+  await page.locator('input[type=file]').setInputFiles(PHOTO);
+  await Promise.all([page.waitForNavigation(), button('Simpan').click()]);
+  await expectText('Data pondok disimpan.');
+  await expectLogo();
+
   // 2. An ustadz account.
   await open('/pengguna', 'pengguna-awal');
   await follow(link('Tambah pengguna'), '/pengguna/baru');
@@ -307,6 +330,8 @@ try {
 
   // 6. The treasurer: settings, a bank account and a monthly fee.
   await logout();
+  await expectText('Pondok Pesantren Darussalam Al-Hidayah Bogor');
+  await expectLogo();
   await capture('login');
   await login(BENDAHARA);
   await capture('beranda-bendahara');
@@ -382,6 +407,8 @@ try {
 
   await follow(link('Cetak kuitansi'), /^\/pembayaran\/\d+\/kuitansi$/);
   await expectText('Ahmad Fauzi', 'Rp 200.000', 'Dua ratus ribu rupiah', 'Rp 100.000');
+  await expectText('Pondok Pesantren Darussalam Al-Hidayah Bogor');
+  await expectLogo();
   await capture('kuitansi');
   const nav = page.locator('header.bar');
   const footer = page.locator('.site-footer');
@@ -391,6 +418,7 @@ try {
   assert.ok(await footer.isHidden(), 'the footer is printed');
   assert.ok(await button('Cetak').isHidden(), 'the print button is printed');
   assert.ok(await page.locator('.receipt').isVisible(), 'the receipt is not printed');
+  assert.ok(await page.locator('.receipt img.logo').isVisible(), 'the logo is not printed');
   await capture('kuitansi-cetak');
   await page.emulateMedia({ media: 'screen' });
 

@@ -1,0 +1,32 @@
+{% extends "layout.html" %}
+{% block title %}Data pondok - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Data pondok</h1>
+<p>Nama, alamat, dan logo ini tampil di kuitansi. Nama dan logo juga tampil di halaman masuk.</p>
+{% if notice %}
+<p class="notice" role="status">Data pondok disimpan.</p>
+{% endif %}
+{% if let Some(error) = error %}
+<p class="error" role="alert">{{ error }}</p>
+{% endif %}
+<form method="post" action="/pengaturan/pondok" enctype="multipart/form-data" class="stack">
+  <label>Nama pondok
+    <input type="text" name="pondok_name" value="{{ fields.name }}" autocomplete="off" required>
+  </label>
+  <label>Alamat
+    <textarea name="address" rows="3">{{ fields.address }}</textarea>
+  </label>
+  {% if has_logo %}
+  <p>Logo sekarang:<br><img class="logo" src="/logo" alt="Logo pondok"></p>
+  <label>
+    <input type="checkbox" name="remove_logo"{% if fields.remove_logo %} checked{% endif %}>
+    Hapus logo
+  </label>
+  {% endif %}
+  <!-- Keep last: the server reports a too large upload after reading the other fields. -->
+  <label>{% if has_logo %}Ganti logo{% else %}Logo{% endif %} (boleh dikosongkan; PNG atau JPG, maksimal 1 MB)
+    <input type="file" name="logo" accept="image/png,image/jpeg">
+  </label>
+  <button type="submit">Simpan</button>
+</form>
+{% endblock %}

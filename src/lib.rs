@@ -19,6 +19,7 @@ pub mod import;
 pub mod lock;
 pub mod master;
 pub mod mulai;
+pub mod pondok;
 pub mod quran;
 pub mod santri;
 pub mod server;

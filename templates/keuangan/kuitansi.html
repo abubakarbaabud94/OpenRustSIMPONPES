@@ -9,8 +9,11 @@
 <p class="no-print"><button type="button" onclick="window.print()">Cetak</button></p>
 <div class="receipt">
   <header>
-    <h1>{{ pondok_name }}</h1>
-    {% if let Some(address) = pondok_address.as_deref() %}<p>{{ address }}</p>{% endif %}
+    {% if pondok.has_logo %}<img class="logo" src="/logo" alt="">{% endif %}
+    <div>
+      <h1>{{ pondok.name }}</h1>
+      {% if let Some(address) = pondok.address.as_deref() %}<p>{{ address }}</p>{% endif %}
+    </div>
   </header>
   <h2>Kuitansi {{ payment.receipt_no }}</h2>
   {% if payment.cancelled %}

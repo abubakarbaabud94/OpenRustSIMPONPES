@@ -76,12 +76,25 @@ input[type="radio"] { width: auto; margin-right: 0.5rem; }
 /* Without :has() the field simply stays visible. */
 .pay:not(:has(input[value="transfer"]:checked)) .transfer-only { display: none; }
 
+/* Any shape of logo, also a wide one, leaves room for the name beside it. */
+.logo { max-width: 6rem; max-height: 4.5rem; flex-shrink: 0; vertical-align: middle; }
+.pondok { display: flex; align-items: center; gap: 1rem; }
+.pondok p { margin: 0; font-size: 1.2rem; font-weight: bold; }
 .proof { display: block; max-width: 100%; height: auto; }
 .tabs { display: flex; flex-wrap: wrap; gap: 1.5rem; }
 .tabs [aria-current] { font-weight: bold; }
 
 /* Receipt; its A5 page size is set by the receipt page itself. */
-.receipt header { text-align: center; border-bottom: 2px solid #1c1c1c; }
+.receipt header {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 1rem;
+  padding-bottom: 0.5rem;
+  text-align: center;
+  border-bottom: 2px solid #1c1c1c;
+}
+.receipt header p { margin: 0.25rem 0 0; }
 .receipt h1 { font-size: 1.3rem; margin: 0; }
 .receipt h2 { font-size: 1.1rem; }
 .receipt table { width: 100%; border-collapse: collapse; }

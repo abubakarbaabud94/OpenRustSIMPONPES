@@ -23,6 +23,7 @@ use crate::app::AppState;
 use crate::auth::CurrentUser;
 use crate::db;
 use crate::error::AppError;
+use crate::pondok::Profile;
 use crate::santri::{self, Santri, SantriFilter};
 
 const SEARCH_PATH: &str = "/bayar";
@@ -476,8 +477,7 @@ async fn summary(
 #[template(path = "keuangan/kuitansi.html")]
 struct ReceiptPage<'a> {
     user: Option<&'a CurrentUser>,
-    pondok_name: String,
-    pondok_address: Option<String>,
+    pondok: Profile,
     payment: &'a Payment,
     date: String,
     amount: String,
@@ -504,14 +504,9 @@ async fn receipt(
     let payment = payments::find(&state.pool, id)
         .await?
         .ok_or(AppError::NotFound)?;
-    let (pondok_name, pondok_address): (String, Option<String>) =
-        sqlx::query_as("SELECT name, address FROM pondok_profile WHERE id = 1")
-            .fetch_one(&state.pool)
-            .await?;
     render(ReceiptPage {
         user: Some(&user),
-        pondok_name,
-        pondok_address,
+        pondok: Profile::read(&state.pool, &state.data_dir).await?,
         payment: &payment,
         date: date_label(&payment.paid_on),
         amount: money::format_rupiah(payment.amount),

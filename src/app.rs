@@ -22,6 +22,7 @@ use crate::hafalan::routes as hafalan_routes;
 use crate::import::routes as import_routes;
 use crate::master::routes as master_routes;
 use crate::mulai;
+use crate::pondok;
 use crate::santri::routes as santri_routes;
 use crate::server::Lifecycle;
 use crate::setup::code::SetupCode;
@@ -68,7 +69,7 @@ pub fn build_router(state: AppState) -> Router {
             "/setup",
             get(setup_routes::setup_page)
                 .post(setup_routes::submit)
-                .layer(DefaultBodyLimit::max(setup_routes::MAX_BODY_BYTES)),
+                .layer(DefaultBodyLimit::max(pondok::MAX_BODY_BYTES)),
         )
         .route("/pengguna", get(user_routes::list))
         .route(
@@ -95,6 +96,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(backup_routes::router())
         .merge(tunnel_routes::router())
         .merge(mulai::router())
+        .merge(pondok::router())
         .route("/health", get(health))
         .route("/static/{*path}", get(assets::serve));
     if demo.is_some() {

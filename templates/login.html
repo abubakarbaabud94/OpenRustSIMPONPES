@@ -1,6 +1,10 @@
 {% extends "layout.html" %}
 {% block title %}Masuk - OpenRustSIMPONPES{% endblock %}
 {% block content %}
+<div class="pondok">
+  {% if pondok.has_logo %}<img class="logo" src="/logo" alt="">{% endif %}
+  <p>{{ pondok.name }}</p>
+</div>
 <h1>Masuk</h1>
 {% if let Some(error) = error %}
 <p class="error" role="alert">{{ error }}</p>

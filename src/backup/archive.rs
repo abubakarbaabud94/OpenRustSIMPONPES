@@ -365,9 +365,16 @@ pub(super) fn bring_back(
     }
 }
 
+/// The logo that a profile names, relative to `uploads`. Only what can be one:
+/// it is shown to everybody, and a restore replaces the file of that name, which
+/// must not be a photo.
+pub(crate) fn logo_name(path: &str) -> Option<&str> {
+    path.strip_prefix("uploads/").filter(|name| is_logo(name))
+}
+
 /// Whether a name in `uploads` is that of the logo. Unlike a photo it has a fixed
 /// name, so its content may change.
-pub(super) fn is_logo(name: &str) -> bool {
+pub(crate) fn is_logo(name: &str) -> bool {
     name.strip_prefix("logo.").is_some_and(|extension| {
         !extension.is_empty() && extension.bytes().all(|b| b.is_ascii_alphanumeric())
     })
@@ -460,7 +467,7 @@ pub(super) fn write_synced(source: &Path, temporary: &Path) -> anyhow::Result<()
 
 /// Gives a finished, synced file its name. From then on it counts: a folder
 /// that cannot be synced is only logged.
-pub(super) fn publish(
+pub(crate) fn publish(
     temporary: &Path,
     target: &Path,
     sync: impl FnOnce(&Path) -> anyhow::Result<()>,

@@ -190,13 +190,6 @@ fn target(name: &str) -> Option<Target> {
     })
 }
 
-/// The logo that a profile names, relative to `uploads`. Only what can be one:
-/// it will replace the file of that name, which must not be a photo.
-fn logo(path: &str) -> Option<&str> {
-    path.strip_prefix("uploads/")
-        .filter(|name| archive::is_logo(name))
-}
-
 /// Takes the logo from the photos next to the automatic backups if the backup
 /// has none itself. Now and not at the restore: the backup made on the way puts
 /// the logo of the current data there.
@@ -410,7 +403,9 @@ async fn change(
     )
     .fetch_one(conn)
     .await?;
-    staged.logo = logo(&staged.logo).unwrap_or_default().to_owned();
+    staged.logo = archive::logo_name(&staged.logo)
+        .unwrap_or_default()
+        .to_owned();
     Ok(())
 }
 
