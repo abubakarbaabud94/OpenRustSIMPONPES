@@ -44,8 +44,27 @@ Pertama kali, program menyiapkan data contoh. Tunggu sebentar. Lalu browser terb
 terbuka selama Anda mencoba.
 
 Untuk membuka demo dari HP, sambungkan HP ke Wi-Fi yang sama, lalu ketik alamat di belakang tulisan
-"Dari HP/LAN" di jendela hitam. Kalau Windows bertanya soal jaringan,
-[izinkan](operasional.md#menjalankan-tanpa-layanan).
+"Dari HP/LAN" di jendela hitam. Windows bisa bertanya apakah program boleh memakai jaringan.
+**Izinkan**, untuk jaringan pribadi (private). **Jangan tekan Batal: itu bisa memblokir program asli
+juga**, karena demo dan program asli adalah file yang sama. Akibatnya, HP tidak bisa lagi membuka
+program asli.
+
+Kalau sudah terlanjur dibatalkan, tutup demo dengan Ctrl+C, lalu:
+
+- Kalau program asli dipasang sebagai layanan, copot lalu pasang lagi layanannya. Data tidak berubah,
+  dan aturan yang memblokir ikut dihapus. Di **Command Prompt sebagai administrator**:
+
+  ```bat
+  cd /d C:\OpenRustSIMPONPES
+  openrustsimponpes.exe uninstall-service
+  openrustsimponpes.exe install-service
+  ```
+
+  Kalau dulu dipasang dengan `--data-dir`, tulis lagi `--data-dir` yang sama saat memasang.
+
+- Kalau tidak, izinkan `openrustsimponpes.exe` di pengaturan Windows Firewall.
+
+Soal tombol Batal ini **belum kami coba di PC Windows sungguhan**.
 
 Untuk berhenti, tekan Ctrl+C di jendela itu. Isi demo tetap ada sampai dijalankan lagi.
 
@@ -152,10 +171,24 @@ Simulator berisi beberapa wali dengan keadaan yang berbeda. Keterangannya ada di
 - Memasang demo sebagai layanan.
 - Memindahkan data demo ke program asli. Backup demo ditolak oleh program asli, dan sebaliknya.
 
+## Batas di mode demo
+
+Demo berjalan di PC yang sama dengan program asli, dan siapa pun di Wi-Fi bisa membukanya. Supaya disk
+dan memori PC tidak habis, demo punya batas. Program asli tidak memakai batas ini.
+
+| Pesan | Artinya |
+|---|---|
+| Demo sudah penuh, … | Isi folder `data-demo` sudah 300 MB, biasanya karena banyak foto besar. Halaman masih bisa dibuka, tetapi tidak ada lagi yang bisa disimpan. [Kembalikan data contoh](#mengembalikan-data-contoh). |
+| Demo sedang sibuk dengan file lain. | Beberapa orang sedang mengirim file, atau ada backup yang sedang dibuat. Tunggu sebentar, lalu coba lagi. |
+| Kiriman tidak selesai dalam satu menit. | Sambungan terlalu lambat atau terputus. Coba lagi lebih dekat ke pemancar Wi-Fi. |
+| Di mode demo, file yang dikirim paling besar 25 MB. | Pakai file yang lebih kecil. |
+| Isi backup ini terlalu besar untuk mode demo (lebih dari 100 MB). | Pakai backup demo yang lebih kecil. |
+
 ## Mengembalikan data contoh
 
 Tanggal di data contoh mengikuti hari data itu dibuat. Kalau demo dibuka lagi berminggu-minggu
-kemudian, datanya terasa lama. Reset membuatnya baru lagi, dan menghapus semua yang Anda ubah.
+kemudian, datanya terasa lama. Reset membuatnya baru lagi, dan menghapus semua yang Anda ubah,
+termasuk foto dan backup di demo. Data asli tidak tersentuh.
 
 1. Masuk sebagai `admin`.
 2. Tekan **Tentang demo** di garis kuning.

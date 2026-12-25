@@ -37,7 +37,9 @@ atas. Kalau persetujuan wali atau potongan belum selesai dicatat:
 - **Hari ini tanggal 28 atau sesudahnya**: tidak ada tanggal yang bisa menunda. **Jangan membuat jenis
   tagihan Bulanan dulu.** Kalau yang belum selesai hanya persetujuan wali, buat jenisnya setelah
   persetujuan itu dicatat. Kalau ada potongan, tunggu sampai bulan berganti, lalu ikuti cara tanggal
-  1 sampai 27, karena potongan baru bisa diisi setelah jenis tagihannya ada.
+  1 sampai 27, karena potongan baru bisa diisi setelah jenis tagihannya ada. Kalau menunggu bulan
+  baru, tagihan bulan yang lama **tidak dibuat otomatis**. Kalau tetap diperlukan, buat sendiri dengan
+  [Buat tagihan](#tagihan-manual).
 
 Setelah semuanya siap, **kembalikan tanggalnya** ke tanggal yang Anda inginkan untuk setiap bulan.
 
