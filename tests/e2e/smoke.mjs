@@ -328,6 +328,33 @@ try {
   await open(`${other}/wali/baru?cari=Slamet`, 'wali-cari');
   await expectText('Bapak Slamet Riyadi', '6281234567890');
 
+  // A class is moved from a search that names it, then the old page is used again.
+  await addMaster('/kelas', 'kelas', 'kelas', '7B');
+  await open('/santri');
+  const classes = page.locator('form.stack[method=get] [name=class_id]');
+  await classes.selectOption({ label: '7A' });
+  await page.waitForURL((url) => url.searchParams.get('class_id'));
+  await page.getByText('2 santri, halaman 1 dari 1').waitFor();
+  await page.getByLabel('Pilih Ahmad Fauzi').check();
+  await page.getByLabel('Kelas tujuan').selectOption({ label: '7B' });
+  await Promise.all([page.waitForNavigation(), button('Pindahkan yang dicentang').click()]);
+  const top = await page.getByRole('status').evaluate((notice) => notice.getBoundingClientRect().top);
+  assert.ok(top >= 0 && top < 700, `the message is out of sight at ${top}`);
+  await expectText('1 santri dipindah ke 7B.', 'Masih ada 1 santri di pencarian ini.', 'Siti Aminah');
+  await capture('santri-pindah-kelas');
+  await page.goBack();
+  // Whether the browser shows the old list or the new one, no tick may be on
+  // somebody else.
+  const others = page.locator('input.pick:checked:not([aria-label="Pilih Ahmad Fauzi"])');
+  assert.equal(await others.count(), 0, 'the tick moved to another santri');
+  await open('/santri?q=Ahmad');
+  await page.getByLabel('Pilih Ahmad Fauzi').check();
+  await page.getByLabel('Kelas tujuan').selectOption({ label: '7A' });
+  await Promise.all([page.waitForNavigation(), button('Pindahkan yang dicentang').click()]);
+  await expectText('1 santri dipindah ke 7A.', 'Pencarian ini berisi 1 santri, termasuk yang sudah dipindah.');
+  assert.equal(await page.getByLabel('Cari nama atau NIS').inputValue(), 'Ahmad');
+  await capture('santri-pindah-kelas-nama');
+
   // 6. The treasurer: settings, a bank account and a monthly fee.
   await logout();
   await expectText('Pondok Pesantren Darussalam Al-Hidayah Bogor');

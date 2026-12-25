@@ -1,6 +1,8 @@
 //! The santri pages under `/santri`. Everyone with a role may look (an ustadz
 //! only at their own halaqah); only admins may change.
 
+use std::collections::HashMap;
+
 use askama::Template;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, header};
@@ -9,7 +11,7 @@ use axum::routing::{get, post};
 use axum::{Form, Router};
 use serde::{Deserialize, Serialize};
 
-use super::{ChangeError, Input, PAGE_SIZE, STATUSES, Santri, SantriFilter};
+use super::{ChangeError, Input, Moved, PAGE_SIZE, STATUSES, Santri, SantriFilter};
 use crate::app::AppState;
 use crate::auth::{self, CurrentUser, Role};
 use crate::error::AppError;
@@ -75,6 +77,8 @@ struct ListPage<'a> {
     current: String,
     /// The santri to show as ticked.
     ticked: &'a [i64],
+    /// What became of a move to another class.
+    notice: Vec<String>,
     can_edit: bool,
     error: Option<&'a str>,
 }
@@ -134,6 +138,55 @@ pub struct ListQuery {
     status: String,
     #[serde(default)]
     page: String,
+    #[serde(flatten)]
+    result: MoveResult,
+}
+
+/// What became of a move, for the page after it. The texts are those of
+/// [`MoveResult::notice`], so that a link can only name real classes.
+#[derive(Default, Deserialize, Serialize)]
+struct MoveResult {
+    /// How many were moved.
+    #[serde(default)]
+    dipindah: String,
+    /// The id of their new class.
+    #[serde(default)]
+    ke: String,
+    /// How many were not, because the page was an old one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    berubah: String,
+}
+
+impl MoveResult {
+    /// The lines above the list; `total` santri are in the search `filter`.
+    fn notice(&self, classes: &[(i64, String)], filter: &SantriFilter, total: u64) -> Vec<String> {
+        let to = self.ke.parse().unwrap_or(0);
+        let class = classes.iter().find(|(id, _)| *id == to);
+        let (Ok(moved), Some((_, class))) = (self.dipindah.parse::<u32>(), class) else {
+            return Vec::new();
+        };
+        let changed: u32 = self.berubah.parse().unwrap_or(0);
+        let mut lines = Vec::new();
+        if moved > 0 {
+            lines.push(format!("{moved} santri dipindah ke {class}."));
+        } else if changed == 0 {
+            lines.push(format!("Santri yang dicentang sudah ada di {class}."));
+        }
+        if changed > 0 {
+            lines.push(format!(
+                "{changed} santri tidak dipindah, karena kelasnya sudah berubah \
+                 sejak daftar itu ditampilkan."
+            ));
+        }
+        match filter.class_id {
+            Some(shown) if shown == to => {}
+            Some(_) => lines.push(format!("Masih ada {total} santri di pencarian ini.")),
+            None => lines.push(format!(
+                "Pencarian ini berisi {total} santri, termasuk yang sudah dipindah."
+            )),
+        }
+        lines
+    }
 }
 
 impl ListQuery {
@@ -295,6 +348,7 @@ async fn list_page(
     filter: &SantriFilter,
     partial: bool,
     ticked: &[i64],
+    result: Option<&MoveResult>,
     error: Option<&str>,
 ) -> Result<Response, AppError> {
     let (rows, total) = santri::search(&state.pool, user, filter).await?;
@@ -322,6 +376,9 @@ async fn list_page(
         next,
         current: page_link(filter, page)?,
         ticked,
+        notice: result.map_or_else(Vec::new, |result| {
+            result.notice(&choices.classes, filter, total)
+        }),
         can_edit: user.has(Role::Admin),
         error,
     };
@@ -347,7 +404,16 @@ async fn list(
     // When restoring its history htmx wants the whole page.
     let partial =
         headers.contains_key("HX-Request") && !headers.contains_key("HX-History-Restore-Request");
-    list_page(&state, &user, &query.filter(), partial, &[], None).await
+    list_page(
+        &state,
+        &user,
+        &query.filter(),
+        partial,
+        &[],
+        Some(&query.result),
+        None,
+    )
+    .await
 }
 
 async fn detail(
@@ -469,7 +535,9 @@ async fn update(
 }
 
 /// Moves the ticked santri (`ids[]`) to the class `class_id`. The query string
-/// holds the search they were ticked in, to show it again if refused.
+/// holds the search they were ticked in, to show it again. `dari[]` has the class
+/// each santri was shown in, as `<santri>:<class>`: after the back button or a
+/// second click it is not that one any more.
 async fn move_class(
     State(state): State<AppState>,
     user: CurrentUser,
@@ -479,6 +547,7 @@ async fn move_class(
 ) -> Result<Response, AppError> {
     auth::require(&user, &[Role::Admin])?;
     let mut ids = Vec::new();
+    let mut shown = HashMap::new();
     let mut class_id = "";
     for (name, value) in &pairs {
         match name.as_str() {
@@ -487,27 +556,63 @@ async fn move_class(
                     .parse::<i64>()
                     .map_err(|_| AppError::BadRequest(UNKNOWN_SANTRI.to_owned()))?,
             ),
+            "dari[]" => {
+                if let Some((id, class)) = value.split_once(':')
+                    && let Ok(id) = id.parse::<i64>()
+                {
+                    shown.insert(id, class.parse::<i64>().ok());
+                }
+            }
             "class_id" => class_id = value,
             _ => {}
         }
     }
     ids.sort_unstable();
     ids.dedup();
+    let filter = query.filter();
     let error = if ids.is_empty() {
         NO_SANTRI_CHOSEN
     } else if class_id.is_empty() {
         NO_CLASS_CHOSEN
     } else if let Ok(class_id) = class_id.parse() {
-        match santri::move_class(&state.pool, user.id, &ids, class_id).await {
-            // The new class, to show the result.
-            Ok(()) => {
-                return Ok(Redirect::to(&format!("/santri?class_id={class_id}")).into_response());
-            }
+        match santri::move_class(&state.pool, user.id, &ids, class_id, &shown).await {
+            Ok(moved) => return moved_page(&state, &user, filter, class_id, &moved).await,
             Err(ChangeError::NotFound) => UNKNOWN_SANTRI,
             Err(error) => message(error)?,
         }
     } else {
         UNKNOWN_CLASS
     };
-    list_page(&state, &user, &query.filter(), false, &ids, Some(error)).await
+    list_page(&state, &user, &filter, false, &ids, None, Some(error)).await
+}
+
+/// Where a move leads: to the same search from its first page, for the santri
+/// that are left, or to their new class when nobody is.
+async fn moved_page(
+    state: &AppState,
+    user: &CurrentUser,
+    mut filter: SantriFilter,
+    class_id: i64,
+    moved: &Moved,
+) -> Result<Response, AppError> {
+    filter.page = 1;
+    let (_, left) = santri::search(&state.pool, user, &filter).await?;
+    if left == 0 {
+        filter = SantriFilter {
+            class_id: Some(class_id),
+            ..ListQuery::default().filter()
+        };
+    }
+    let result = MoveResult {
+        dipindah: moved.moved.to_string(),
+        ke: class_id.to_string(),
+        berubah: match moved.changed {
+            0 => String::new(),
+            changed => changed.to_string(),
+        },
+    };
+    let result = serde_urlencoded::to_string(result).map_err(anyhow::Error::from)?;
+    // On a phone the message would be out of sight, below the search form.
+    let to = format!("/santri?{}&{result}#results", page_link(&filter, 1)?);
+    Ok(Redirect::to(&to).into_response())
 }

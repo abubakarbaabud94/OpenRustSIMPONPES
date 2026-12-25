@@ -724,3 +724,153 @@ async fn whatsapp_comes_before_the_fee_on_mulai() {
     assert_eq!(whatsapp + 1, place("Buat jenis tagihan"));
     assert!(steps[whatsapp].optional && !steps[whatsapp + 1].optional);
 }
+
+// --- Moving a class ----------------------------------------------------------
+
+const MOVE: &str = "/santri/pindah-kelas";
+const IN_NEW: &str = "SELECT COUNT(*) FROM santri WHERE class_id = 2";
+
+/// Classes 1A (id 1), 2A (id 2) and 3A (id 3), and `count` santri in 1A.
+async fn a_class_of(count: usize) -> TestApp {
+    let app = as_admin().await;
+    run(
+        &app,
+        "INSERT INTO classes(name) VALUES ('1A'), ('2A'), ('3A')",
+    )
+    .await;
+    for nis in 1..=count {
+        let name = format!("Santri {nis:03}");
+        app.create_santri(&nis.to_string(), &name, "L", None).await;
+    }
+    run(&app, "UPDATE santri SET class_id = 1").await;
+    app
+}
+
+/// The values of the fields called `name` on a page.
+fn values<'a>(page: &'a str, name: &str) -> Vec<&'a str> {
+    let start = format!(r#"name="{name}" value=""#);
+    page.split(&start)
+        .skip(1)
+        .map(|rest| rest.split('"').next().unwrap())
+        .collect()
+}
+
+/// Sends the bulk form of `page` with everyone on it ticked, as a browser does.
+async fn move_all(app: &TestApp, page: &str, class: &str) -> TestResponse {
+    let action = page.split(r#"action="/santri/pindah-kelas?"#).nth(1);
+    let action = action.unwrap().split('"').next().unwrap();
+    let action = action.replace("&#38;", "&");
+    let mut form = vec![("class_id", class)];
+    form.extend(values(page, "ids[]").into_iter().map(|id| ("ids[]", id)));
+    form.extend(values(page, "dari[]").into_iter().map(|id| ("dari[]", id)));
+    app.post_form(&format!("{MOVE}?{action}"), &form).await
+}
+
+/// The page that a move leads to.
+async fn after(app: &TestApp, res: &TestResponse) -> String {
+    assert_eq!(res.status, StatusCode::SEE_OTHER, "{}", res.body);
+    let to = res.headers[header::LOCATION].to_str().unwrap().to_owned();
+    app.get(to.strip_suffix("#results").unwrap()).await.body
+}
+
+#[tokio::test]
+async fn a_class_of_more_than_one_page_is_moved_page_by_page() {
+    let app = a_class_of(52).await;
+    let first = app.get("/santri?class_id=1&status=aktif").await.body;
+    assert_eq!(values(&first, "ids[]").len(), 50);
+    let page = after(&app, &move_all(&app, &first, "2").await).await;
+    assert!(page.contains("50 santri dipindah ke 2A."), "{page}");
+    assert!(
+        page.contains("Masih ada 2 santri di pencarian ini."),
+        "{page}"
+    );
+    // The same search, from its first page, with those that are left.
+    assert!(page.contains(r#"<option value="1" selected>1A"#), "{page}");
+    assert!(page.contains(r#"<option value="aktif" selected>"#));
+    assert!(page.contains("2 santri, halaman 1 dari 1"), "{page}");
+    assert_eq!(values(&page, "ids[]").len(), 2);
+
+    // Nobody is left: the class where they are now.
+    let page = after(&app, &move_all(&app, &page, "2").await).await;
+    assert!(page.contains("2 santri dipindah ke 2A."), "{page}");
+    assert!(!page.contains("Masih ada"), "{page}");
+    assert!(page.contains(r#"<option value="2" selected>2A"#), "{page}");
+    assert!(page.contains("52 santri, halaman 1 dari 2"), "{page}");
+    assert_eq!(number(&app, IN_NEW).await, 52);
+
+    // The message is not carried along to another page or by another move.
+    let links: Vec<_> = page.split("href=\"/santri?").skip(1).collect();
+    assert!(!links.is_empty());
+    for link in links {
+        assert!(!link.split('"').next().unwrap().contains("dipindah"));
+    }
+    let action = page.split("pindah-kelas?").nth(1).unwrap();
+    assert!(!action.split('"').next().unwrap().contains("dipindah"));
+}
+
+#[tokio::test]
+async fn a_move_from_the_second_page_goes_back_to_the_first() {
+    let app = a_class_of(52).await;
+    let second = app.get("/santri?class_id=1&page=2").await.body;
+    let page = after(&app, &move_all(&app, &second, "2").await).await;
+    assert!(page.contains("2 santri dipindah ke 2A."), "{page}");
+    assert!(page.contains("50 santri, halaman 1 dari 1"), "{page}");
+}
+
+#[tokio::test]
+async fn a_search_without_a_class_is_shown_again() {
+    let app = a_class_of(3).await;
+    let found = app.get("/santri?q=Santri+00").await.body;
+    let page = after(&app, &move_all(&app, &found, "2").await).await;
+    assert!(page.contains("3 santri dipindah ke 2A."), "{page}");
+    assert!(page.contains(r#"name="q" value="Santri 00""#), "{page}");
+    let all = "Pencarian ini berisi 3 santri, termasuk yang sudah dipindah.";
+    assert!(page.contains(all) && !page.contains("Masih ada"), "{page}");
+}
+
+#[tokio::test]
+async fn an_old_page_moves_nobody_twice() {
+    let app = a_class_of(3).await;
+    let shown = app.get("/santri?class_id=1").await.body;
+    after(&app, &move_all(&app, &shown, "2").await).await;
+    let logged = "SELECT COUNT(*) FROM audit_log WHERE entity = 'santri'";
+    assert_eq!(number(&app, logged).await, 3);
+
+    // A double click.
+    let page = after(&app, &move_all(&app, &shown, "2").await).await;
+    let there = "Santri yang dicentang sudah ada di 2A.";
+    assert!(page.contains(there), "{page}");
+    // The back button, and then another class.
+    let page = after(&app, &move_all(&app, &shown, "3").await).await;
+    let changed = "3 santri tidak dipindah, karena kelasnya sudah berubah \
+                   sejak daftar itu ditampilkan.";
+    assert!(page.contains(changed) && !page.contains("dipindah ke"));
+    assert_eq!(number(&app, IN_NEW).await, 3);
+    assert_eq!(number(&app, logged).await, 3);
+
+    // One was moved elsewhere meanwhile, one has lost its class.
+    let shown = app.get("/santri?class_id=2").await.body;
+    run(&app, "UPDATE santri SET class_id = 3 WHERE id = 1").await;
+    run(&app, "UPDATE santri SET class_id = NULL WHERE id = 2").await;
+    let page = after(&app, &move_all(&app, &shown, "1").await).await;
+    assert!(page.contains("1 santri dipindah ke 1A."), "{page}");
+    assert!(page.contains("2 santri tidak dipindah"), "{page}");
+
+    // From a fresh page they can be moved.
+    let shown = app.get("/santri").await.body;
+    let page = after(&app, &move_all(&app, &shown, "2").await).await;
+    assert!(page.contains("3 santri dipindah ke 2A."), "{page}");
+    // The browser must not put the ticks of the old list on the new one.
+    let form = page.split("<form method=\"post\" action=\"/santri/pindah-kelas");
+    let form = form.last().unwrap().split('>').next().unwrap();
+    assert!(form.contains(r#"autocomplete="off""#), "{form}");
+}
+
+#[tokio::test]
+async fn a_message_about_a_move_needs_a_class() {
+    let app = a_class_of(1).await;
+    for query in ["dipindah=5&ke=99", "dipindah=5", "dipindah=x&ke=2", "ke=2"] {
+        let page = app.get(&format!("/santri?{query}")).await.body;
+        assert!(!page.contains(r#"role="status""#), "{query}: {page}");
+    }
+}

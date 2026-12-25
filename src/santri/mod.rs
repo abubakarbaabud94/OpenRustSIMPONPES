@@ -3,6 +3,8 @@
 
 pub mod routes;
 
+use std::collections::HashMap;
+
 use serde_json::json;
 use sqlx::sqlite::SqliteQueryResult;
 use sqlx::{AssertSqlSafe, QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
@@ -372,19 +374,31 @@ pub async fn save(
     Ok(saved)
 }
 
+/// What became of the santri ticked for another class.
+#[derive(Debug, Default)]
+pub struct Moved {
+    pub moved: usize,
+    /// Left where they are, because they are no longer in the class that the
+    /// page showed: it was an old one.
+    pub changed: usize,
+}
+
 /// Puts all the santri in the class, or none of them if the class or one of the
-/// santri does not exist. Those already in it are left alone.
+/// santri does not exist. Those already in it are left alone, and so are those
+/// who are not in the class any more that they were `shown` in.
 pub async fn move_class(
     pool: &SqlitePool,
     actor: i64,
     ids: &[i64],
     class_id: i64,
-) -> Result<(), ChangeError> {
+    shown: &HashMap<i64, Option<i64>>,
+) -> Result<Moved, ChangeError> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     if !exists(&mut tx, "classes", class_id).await? {
         return Err(ChangeError::UnknownClass);
     }
     let now = db::timestamp(OffsetDateTime::now_utc())?;
+    let mut result = Moved::default();
     for &id in ids {
         let (nis, from): (String, Option<i64>) =
             sqlx::query_as("SELECT nis, class_id FROM santri WHERE id = ?")
@@ -395,6 +409,11 @@ pub async fn move_class(
         if from == Some(class_id) {
             continue;
         }
+        if shown.get(&id).is_some_and(|shown| *shown != from) {
+            result.changed += 1;
+            continue;
+        }
+        result.moved += 1;
         sqlx::query("UPDATE santri SET class_id = ?, updated_at = ? WHERE id = ?")
             .bind(class_id)
             .bind(&now)
@@ -405,5 +424,5 @@ pub async fn move_class(
         audit::log(&mut *tx, Some(actor), "update", ENTITY, Some(id), detail).await?;
     }
     tx.commit().await?;
-    Ok(())
+    Ok(result)
 }

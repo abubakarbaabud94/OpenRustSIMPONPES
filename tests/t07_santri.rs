@@ -445,8 +445,12 @@ async fn bulk_move_class() {
         ("ids[]", ids[2].as_str()),
         ("class_id", target.as_str()),
     ];
+    // No class was searched for, so everybody is shown again.
     let res = app.post_form("/santri/pindah-kelas", &form).await;
-    assert_redirects(&res, &format!("/santri?class_id={class}"));
+    assert_redirects(
+        &res,
+        &format!("/santri?page=1&dipindah=3&ke={class}#results"),
+    );
     assert_eq!(scalar(&app, moved).await, 3);
     let logged = format!(
         "SELECT COUNT(DISTINCT entity_id) FROM audit_log \

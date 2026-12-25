@@ -51,15 +51,21 @@
 </form>
 {% block results %}
 <div id="results">
+  {% if !notice.is_empty() %}
+  <p class="notice" role="status">{{ notice.join(" ") }}</p>
+  {% endif %}
   <p class="muted" aria-live="polite">{{ total }} santri, halaman {{ page }} dari {{ pages }}</p>
   {% if can_edit %}
-  <form method="post" action="/santri/pindah-kelas?{{ current }}">
+  {# Without autocomplete="off" a browser puts the ticks of an older list back, on
+     whoever is in that place now. #}
+  <form method="post" action="/santri/pindah-kelas?{{ current }}" autocomplete="off">
   {% endif %}
   <ul class="items">
     {% for row in rows %}
     <li>
       {% if can_edit %}
       <input type="checkbox" class="pick" name="ids[]" value="{{ row.id }}"{% if ticked.contains(&row.id) %} checked{% endif %} aria-label="Pilih {{ row.full_name }}">
+      <input type="hidden" name="dari[]" value="{{ row.id }}:{% if let Some(id) = row.class_id %}{{ id }}{% endif %}">
       {% endif %}
       <a href="/santri/{{ row.id }}">{{ row.full_name }}</a>
       {% if row.status != "aktif" %}<span class="muted">({{ row.status }})</span>{% endif %}
