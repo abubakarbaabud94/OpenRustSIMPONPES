@@ -8,6 +8,8 @@
 {% if skipped > 0 %}<p class="notice">{{ skipped }} pesan dilewati, karena mungkin sudah pernah terkirim sebelum backup dipulihkan, atau sengaja tidak dikirim saat pindah ke mode API. Coba lagi satu per satu bila memang perlu.</p>{% endif %}
 {% if api %}
 <p class="muted">Pesan yang gagal terkirim otomatis. Coba lagi, atau kirim sendiri lalu tandai.</p>
+{% elif demo %}
+<p class="muted">Tekan Buka simulator untuk melihat HP wali, lalu tekan Sudah dikirim. Pesannya muncul di HP itu.</p>
 {% else %}
 <p class="muted">Tekan Buka WhatsApp, kirim pesannya, lalu tekan Sudah dikirim.</p>
 {% endif %}
@@ -30,7 +32,7 @@
       <button type="submit">Keluarkan dari daftar</button>
     </form>
     {% else %}
-    <p><a class="button" href="{{ line.link }}" target="_blank" rel="noopener">Buka WhatsApp</a></p>
+    <p><a class="button" href="{{ line.link }}" target="_blank" rel="noopener">{% if demo %}Buka simulator{% else %}Buka WhatsApp{% endif %}</a></p>
     <form method="post" action="/wa/kirim/{{ line.row.id }}/sudah?page={{ page }}" class="stack">
       <button type="submit">Sudah dikirim</button>
     </form>

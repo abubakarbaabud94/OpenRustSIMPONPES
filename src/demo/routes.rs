@@ -1,27 +1,60 @@
 //! The pages that only the demo has.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Arc;
+
 use anyhow::Context;
 use askama::Template;
-use axum::Router;
-use axum::extract::State;
-use axum::http::StatusCode;
+use axum::extract::multipart::{Multipart, MultipartError};
+use axum::extract::{DefaultBodyLimit, Query, State};
+use axum::http::{StatusCode, header};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
+use axum::{Form, Router};
+use serde::Deserialize;
+use serde_json::Value;
+use sqlx::SqlitePool;
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 use tokio::sync::oneshot;
 
-use super::reset;
+use super::seed::{GUARDIANS, Guardian};
+use super::{Demo, photo, reset, sim};
 use crate::app::AppState;
 use crate::auth::{self, CurrentUser, Role};
 use crate::error::AppError;
-use crate::finance::bills::Refused;
+use crate::finance::bills::{self, Refused};
 use crate::finance::clock::{self, Zone};
+use crate::finance::transfers::{self, ProofError};
+use crate::finance::{date_label, settings as app_settings};
+use crate::wa::settings::{self, Mode};
+use crate::wa::webhook::{self, MAX_STRANGER_REPLIES, MAX_TEXT_CHARS};
+use crate::wa::worker::{self, WINDOW_CLOSED, Waiting};
+use crate::wali;
+use crate::wali::phone::{self, PhoneError};
 
 pub(super) const RESET_PATH: &str = "/demo/reset";
+/// The largest upload that is read: one photo and the rest of the form.
+const MAX_BODY_BYTES: usize = 6 * 1024 * 1024;
+/// How many messages of a conversation are shown.
+const MAX_MESSAGES: i64 = 50;
+
+const NOT_A_SAMPLE: &str = "Pakai nomor contoh yang diawali 0800. Jangan isi nomor WA sungguhan.";
+const WRONG_LENGTH: &str = "Nomor contoh harus 10 sampai 15 angka, misalnya 080012345678.";
+const NO_TEXT: &str = "Tulis pesannya dulu.";
+const NO_PHOTO: &str = "Pilih foto dulu.";
 
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/demo", get(about))
         .route(RESET_PATH, post(reset_data))
+        .route("/simulator", get(simulator))
+        .route("/simulator/percakapan", get(refresh))
+        .route("/simulator/teks", post(send_text))
+        .route(
+            "/simulator/foto",
+            post(send_photo).layer(DefaultBodyLimit::max(MAX_BODY_BYTES)),
+        )
 }
 
 #[derive(Template)]
@@ -68,4 +101,552 @@ async fn reset_data(
         Some("Reset gagal, jadi data tidak berubah. Coba lagi."),
     )?;
     Ok((StatusCode::INTERNAL_SERVER_ERROR, page).into_response())
+}
+
+// --- The simulator: the phone of a guardian, who has no account --------------
+
+/// A typed number as it is stored, if nobody can have it.
+fn sample_number(typed: &str) -> Result<String, &'static str> {
+    match phone::normalize(typed) {
+        Ok(number) if number.starts_with("62800") => Ok(number),
+        Err(PhoneError::TooShort | PhoneError::TooLong) => Err(WRONG_LENGTH),
+        _ => Err(NOT_A_SAMPLE),
+    }
+}
+
+/// A message on the phone.
+#[derive(Hash)]
+struct Bubble {
+    from_guardian: bool,
+    /// The date, on the first message of a day.
+    day: Option<String>,
+    time: String,
+    photo: bool,
+    text: String,
+}
+
+/// What to do next, or why nothing arrives, with a link to the page for it.
+#[derive(Hash)]
+struct Hint {
+    before: String,
+    /// Address and name.
+    page: Option<(&'static str, &'static str)>,
+    after: &'static str,
+}
+
+impl Hint {
+    fn text(text: impl Into<String>) -> Self {
+        Self {
+            before: text.into(),
+            page: None,
+            after: "",
+        }
+    }
+
+    fn link(
+        before: impl Into<String>,
+        page: (&'static str, &'static str),
+        after: &'static str,
+    ) -> Self {
+        Self {
+            before: before.into(),
+            page: Some(page),
+            after,
+        }
+    }
+}
+
+/// What the phone with a number shows.
+#[derive(Hash)]
+struct Phone {
+    number: String,
+    api: bool,
+    hints: Vec<Hint>,
+    bubbles: Vec<Bubble>,
+}
+
+impl Phone {
+    async fn read(pool: &SqlitePool, number: String) -> anyhow::Result<Self> {
+        let api = settings::mode(pool).await? == Mode::Api;
+        Ok(Self {
+            api,
+            hints: hints(pool, &number, api).await?,
+            bubbles: bubbles(pool, &number).await?,
+            number,
+        })
+    }
+
+    /// Begins with [`Phone::mode`], and changes with anything that is shown.
+    fn version(&self) -> String {
+        let mut hasher = DefaultHasher::new();
+        self.hash(&mut hasher);
+        format!("{}-{:016x}", self.mode(), hasher.finish())
+    }
+
+    fn mode(&self) -> &'static str {
+        if self.api { "api" } else { "manual" }
+    }
+}
+
+async fn bubbles(pool: &SqlitePool, number: &str) -> anyhow::Result<Vec<Bubble>> {
+    // A message taken off the list of those to send by hand has no time of
+    // sending. The worker dates a whole run by its beginning, which may be just
+    // before the message was made. Within a second, the question comes first.
+    let rows: Vec<(String, bool, bool, Option<String>)> = sqlx::query_as(
+        "SELECT at, from_guardian, photo, body FROM ( \
+         SELECT received_at AS at, 1 AS from_guardian, kind = 'gambar' AS photo, body, id \
+         FROM wa_inbox WHERE from_number = ?1 \
+         UNION ALL \
+         SELECT MAX(sent_at, created_at), 0, 0, body, id FROM wa_outbox \
+         WHERE to_number = ?1 AND status IN ('terkirim','manual') AND sent_at IS NOT NULL \
+         ) ORDER BY at DESC, from_guardian, id DESC LIMIT ?2",
+    )
+    .bind(number)
+    .bind(MAX_MESSAGES)
+    .fetch_all(pool)
+    .await?;
+    let offset = app_settings::zone(pool).await?.offset();
+    let mut latest = None;
+    let mut bubbles = Vec::with_capacity(rows.len());
+    for (at, from_guardian, photo, body) in rows.into_iter().rev() {
+        let at = OffsetDateTime::parse(&at, &Rfc3339)?.to_offset(offset);
+        let day = (latest.replace(at.date()) != Some(at.date()))
+            .then(|| date_label(&at.date().to_string()));
+        bubbles.push(Bubble {
+            from_guardian,
+            day,
+            time: format!("{:02}.{:02}", at.hour(), at.minute()),
+            photo,
+            text: body.unwrap_or_default(),
+        });
+    }
+    Ok(bubbles)
+}
+
+const QUEUE: (&str, &str) = ("/wa/kirim", "Kirim pesan");
+const SETTINGS: (&str, &str) = ("/wa/pengaturan", "Pengaturan WhatsApp");
+
+async fn hints(pool: &SqlitePool, number: &str, api: bool) -> anyhow::Result<Vec<Hint>> {
+    // Whose turn it is: the admin's for a request or a message, the treasurer's
+    // for a photo. Then what the queue holds for this number.
+    let (request, message, proof, waiting, unsent): (bool, bool, bool, bool, bool) =
+        sqlx::query_as(
+            "SELECT \
+             EXISTS(SELECT 1 FROM wa_registrations WHERE from_number = ?1 AND status = 'menunggu'), \
+             EXISTS(SELECT 1 FROM wa_inbox \
+             WHERE from_number = ?1 AND needs_admin = 1 AND handled_at IS NULL), \
+             EXISTS(SELECT 1 FROM wa_inbox i JOIN transfer_proofs p ON p.id = i.proof_id \
+             WHERE i.from_number = ?1 AND p.status = 'menunggu'), \
+             EXISTS(SELECT 1 FROM wa_outbox WHERE to_number = ?1 AND status = 'menunggu'), \
+             EXISTS(SELECT 1 FROM wa_outbox \
+             WHERE to_number = ?1 AND status IN ('menunggu','gagal'))",
+        )
+        .bind(number)
+        .fetch_one(pool)
+        .await?;
+    let mut hints = Vec::new();
+    if api {
+        hints.extend(trouble(pool, number, waiting).await?);
+    } else if unsent {
+        hints.push(Hint::link(
+            "Ada pesan untuk HP ini. Buka ",
+            QUEUE,
+            ", lalu tekan Sudah dikirim supaya pesannya muncul di sini.",
+        ));
+    }
+    if request {
+        let page = ("/wa/pendaftaran", "Pendaftaran WhatsApp");
+        hints.push(Hint::link(
+            "Buka ",
+            page,
+            " sebagai admin untuk menyetujui.",
+        ));
+    }
+    if proof {
+        let page = ("/keuangan/transfer", "Verifikasi transfer");
+        let after = " sebagai bendahara untuk memeriksa foto bukti.";
+        hints.push(Hint::link("Buka ", page, after));
+    }
+    if message {
+        let page = ("/wa/masuk", "Kotak masuk");
+        let after = " sebagai admin untuk membalas pesan wali.";
+        hints.push(Hint::link("Buka ", page, after));
+    }
+    // Nothing else to do: what a guardian may write.
+    if api && hints.is_empty() {
+        let nis = GUARDIANS
+            .iter()
+            .find(|guardian| guardian.wa_number == number)
+            .map(|guardian| guardian.nis);
+        let register = match nis {
+            Some(nis) => format!("Kirim DAFTAR {nis} untuk mendaftar"),
+            None => "Kirim DAFTAR <NIS> untuk mendaftar, misalnya DAFTAR 12345".to_owned(),
+        };
+        let status = wali::find_by_wa(pool, number).await?.map(|g| g.wa_status);
+        hints.push(Hint::text(match status.as_deref() {
+            Some("terdaftar") => {
+                "Nomor ini sudah terdaftar. Coba kirim SPP, HAFALAN, atau foto bukti transfer."
+                    .to_owned()
+            }
+            Some("berhenti") => format!("Wali ini sudah berhenti menerima pesan. {register} lagi."),
+            _ => format!("Nomor ini belum terdaftar. {register}."),
+        }));
+    }
+    Ok(hints)
+}
+
+/// Why something the pondok sends in API mode is not on the phone.
+async fn trouble(pool: &SqlitePool, number: &str, waiting: bool) -> anyhow::Result<Option<Hint>> {
+    let now = OffsetDateTime::now_utc();
+    if waiting {
+        let hint = match worker::keeps_waiting(pool, number, now).await? {
+            Some(Waiting::Paused) => {
+                let why = settings::account_error(pool).await?;
+                let why = why.unwrap_or_else(|| "ada masalah pada akun WhatsApp".to_owned());
+                let text = "Pesan dikirim sendiri setelah jedanya selesai, paling lama 15 menit.";
+                Hint::text(format!("Pengiriman pesan sedang dijeda: {why}. {text}"))
+            }
+            Some(Waiting::Limit(numbers)) => {
+                let text = "jadi pesan dari pondok untuk HP ini menunggu. Pertanyaan wali tetap \
+                     dibalas. Admin bisa mengubah batasnya di ";
+                let reached = format!("Batas kirim {numbers} nomor dalam 24 jam sudah tercapai");
+                Hint::link(format!("{reached}, {text}"), SETTINGS, ".")
+            }
+            None => Hint::text("Pesan dari pondok sedang dikirim. Tunggu beberapa detik."),
+        };
+        return Ok(Some(hint));
+    }
+    let latest: Option<(String, Option<String>)> = sqlx::query_as(
+        "SELECT status, last_error FROM wa_outbox WHERE to_number = ? ORDER BY id DESC LIMIT 1",
+    )
+    .bind(number)
+    .fetch_optional(pool)
+    .await?;
+    if let Some((status, error)) = latest
+        && status == "gagal"
+    {
+        let error = error.unwrap_or_default();
+        let error = error.trim_end_matches('.');
+        let window = if error == WINDOW_CLOSED {
+            " Pondok hanya boleh membalas dalam 24 jam setelah pesan terakhir wali. Kirim pesan \
+             baru dari HP ini, lalu tekan Coba lagi."
+        } else {
+            ""
+        };
+        let failed = format!("Pesan terakhir dari pondok tidak terkirim: {error}.{window}");
+        return Ok(Some(Hint::link(
+            format!("{failed} Pesannya ada di "),
+            QUEUE,
+            ".",
+        )));
+    }
+    let registered = wali::find_by_wa(pool, number)
+        .await?
+        .is_some_and(|guardian| guardian.wa_status == "terdaftar");
+    let conn = &mut *pool.acquire().await?;
+    let silent = !registered && webhook::answered_enough(conn, number, now).await?;
+    Ok(silent.then(|| {
+        Hint::text(format!(
+            "Nomor yang belum terdaftar hanya dibalas {MAX_STRANGER_REPLIES} kali dalam 24 jam, \
+             dan untuk nomor ini sudah habis. Pakai nomor lain."
+        ))
+    }))
+}
+
+/// What was typed, shown again with an error.
+#[derive(Default)]
+struct Typed<'a> {
+    number: &'a str,
+    text: &'a str,
+    error: Option<&'a str>,
+}
+
+#[derive(Template)]
+#[template(path = "demo/simulator.html")]
+struct SimulatorPage<'a> {
+    user: Option<&'a CurrentUser>,
+    guardians: &'a [Guardian],
+    phone: Option<&'a Phone>,
+    typed: Typed<'a>,
+    /// Tells a second click from another message.
+    ticket: String,
+    /// Always false, see [`RefreshPart`].
+    refreshed: bool,
+}
+
+#[derive(Template)]
+#[template(path = "demo/percakapan.html")]
+struct RefreshPart<'a> {
+    phone: &'a Phone,
+    /// The hints go along, to be put in their place outside the conversation.
+    refreshed: bool,
+}
+
+fn phone_page(
+    user: Option<&CurrentUser>,
+    phone: Option<&Phone>,
+    typed: Typed,
+) -> Result<Response, AppError> {
+    let page = SimulatorPage {
+        user,
+        guardians: &GUARDIANS,
+        phone,
+        typed,
+        ticket: format!("{:032x}", rand::random::<u128>()),
+        refreshed: false,
+    };
+    let page = Html(page.render().map_err(anyhow::Error::from)?);
+    // The browser must not show a page again whose ticket was used.
+    Ok(([(header::CACHE_CONTROL, "no-store")], page).into_response())
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct PhoneQuery {
+    nomor: String,
+    versi: String,
+}
+
+async fn simulator(
+    State(state): State<AppState>,
+    user: Result<CurrentUser, Response>,
+    Query(query): Query<PhoneQuery>,
+) -> Result<Response, AppError> {
+    let user = user.ok();
+    if query.nomor.trim().is_empty() {
+        return phone_page(user.as_ref(), None, Typed::default());
+    }
+    match sample_number(&query.nomor) {
+        Ok(number) => {
+            let phone = Phone::read(&state.pool, number).await?;
+            phone_page(user.as_ref(), Some(&phone), Typed::default())
+        }
+        Err(error) => refused_number(user.as_ref(), &query.nomor, error),
+    }
+}
+
+fn refused_number(
+    user: Option<&CurrentUser>,
+    number: &str,
+    error: &str,
+) -> Result<Response, AppError> {
+    let typed = Typed {
+        number,
+        error: Some(error),
+        ..Typed::default()
+    };
+    phone_page(user, None, typed)
+}
+
+/// What an open page asks for every two seconds: nothing while nothing changed,
+/// so that nobody loses their place in the conversation.
+async fn refresh(
+    State(state): State<AppState>,
+    Query(query): Query<PhoneQuery>,
+) -> Result<Response, AppError> {
+    let number =
+        sample_number(&query.nomor).map_err(|error| AppError::BadRequest(error.to_owned()))?;
+    let phone = Phone::read(&state.pool, number).await?;
+    if query.versi == phone.version() {
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
+    let shown = query.versi.split_once('-').map(|(mode, _)| mode);
+    if shown.is_some_and(|shown| shown != phone.mode()) {
+        // The rest of the page depends on the mode.
+        return Ok(([("HX-Refresh", "true")], ()).into_response());
+    }
+    let part = RefreshPart {
+        phone: &phone,
+        refreshed: true,
+    };
+    let part = Html(part.render().map_err(anyhow::Error::from)?);
+    Ok(([(header::CACHE_CONTROL, "no-store")], part).into_response())
+}
+
+/// Hands a message to the webhook as Meta would, and shows the phone again.
+/// `content` tells the messages of one page apart.
+async fn deliver(
+    state: &AppState,
+    number: &str,
+    mut payload: Value,
+    ticket: &str,
+    content: &[u8],
+) -> Result<Response, AppError> {
+    if ticket.len() == 32 && ticket.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let mut hasher = DefaultHasher::new();
+        content.hash(&mut hasher);
+        let id = format!("wamid.demo-masuk-{ticket}-{:016x}", hasher.finish());
+        sim::set_message_id(&mut payload, id);
+    }
+    // Work of its own, as in the webhook: a browser that gives up must not stop
+    // it between storing the message and fetching its photo.
+    let (sender, receiver) = oneshot::channel();
+    let lifecycle = state.lifecycle.clone();
+    let state = state.clone();
+    lifecycle.spawn(async move {
+        let _in_use = match &state.demo {
+            Some(demo) => Some(demo.in_use().await),
+            None => None,
+        };
+        let handled = webhook::handle_payload(&state, &payload, OffsetDateTime::now_utc()).await;
+        let _ = sender.send(handled);
+    });
+    receiver.await.context("pesan terhenti").flatten()?;
+    Ok(Redirect::to(&format!("/simulator?nomor={number}#hp")).into_response())
+}
+
+async fn phone_number_id(pool: &SqlitePool) -> anyhow::Result<String> {
+    let id = app_settings::get(pool, settings::PHONE_KEY).await?;
+    Ok(id.unwrap_or_default())
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct TextForm {
+    nomor: String,
+    tiket: String,
+    teks: String,
+}
+
+async fn send_text(
+    State(state): State<AppState>,
+    user: Result<CurrentUser, Response>,
+    Form(form): Form<TextForm>,
+) -> Result<Response, AppError> {
+    let user = user.ok();
+    let number = match sample_number(&form.nomor) {
+        Ok(number) => number,
+        Err(error) => return refused_number(user.as_ref(), &form.nomor, error),
+    };
+    let text = form.teks.replace("\r\n", "\n");
+    let text = text.trim();
+    let too_long = format!("Pesan terlalu panjang (maksimal {MAX_TEXT_CHARS} huruf).");
+    let error = match text.chars().count() {
+        0 => Some(NO_TEXT),
+        1..=MAX_TEXT_CHARS => None,
+        _ => Some(too_long.as_str()),
+    };
+    let manual = settings::mode(&state.pool).await? != Mode::Api;
+    if manual || error.is_some() {
+        let phone = Phone::read(&state.pool, number).await?;
+        let typed = Typed {
+            text,
+            // In manual mode the page says why.
+            error: error.filter(|_| !manual),
+            ..Typed::default()
+        };
+        return phone_page(user.as_ref(), Some(&phone), typed);
+    }
+    let id = phone_number_id(&state.pool).await?;
+    let payload = sim::text_payload(&id, &number, text, OffsetDateTime::now_utc());
+    deliver(&state, &number, payload, &form.tiket, text.as_bytes()).await
+}
+
+#[derive(Default)]
+struct PhotoForm {
+    number: String,
+    ticket: String,
+    /// The example photo is wanted, not one of their own.
+    example: bool,
+    photo: Vec<u8>,
+}
+
+impl PhotoForm {
+    /// Reads a form into this one, which keeps what came before an error.
+    async fn read(&mut self, mut form: Multipart) -> Result<(), MultipartError> {
+        while let Some(field) = form.next_field().await? {
+            match field.name() {
+                Some("nomor") => self.number = field.text().await?,
+                Some("tiket") => self.ticket = field.text().await?,
+                Some("contoh") => self.example = true,
+                // Empty when none was chosen.
+                Some("foto") => self.photo = field.bytes().await?.to_vec(),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+async fn send_photo(
+    State(state): State<AppState>,
+    user: Result<CurrentUser, Response>,
+    multipart: Multipart,
+) -> Result<Response, AppError> {
+    let user = user.ok();
+    let mut form = PhotoForm::default();
+    let too_large = match form.read(multipart).await {
+        Ok(()) => false,
+        Err(error) if error.status() == StatusCode::PAYLOAD_TOO_LARGE => true,
+        Err(_) => return Err(AppError::BadRequest("Formulir tidak bisa dibaca.".into())),
+    };
+    let large = ProofError::TooLarge.message();
+    let number = match sample_number(&form.number) {
+        Ok(number) => number,
+        Err(error) => {
+            // The number may not have been read when there was too much.
+            let error = large.filter(|_| too_large).unwrap_or(error);
+            return refused_number(user.as_ref(), &form.number, error);
+        }
+    };
+    let error = if too_large {
+        large
+    } else if form.example {
+        None
+    } else if form.photo.is_empty() {
+        Some(NO_PHOTO)
+    } else {
+        // WhatsApp sends nothing else as a photo either.
+        let checked = transfers::check_photo(&form.photo);
+        checked.err().and_then(|error| error.message())
+    };
+    let manual = settings::mode(&state.pool).await? != Mode::Api;
+    if manual || error.is_some() {
+        let phone = Phone::read(&state.pool, number).await?;
+        let typed = Typed {
+            error: error.filter(|_| !manual),
+            ..Typed::default()
+        };
+        return phone_page(user.as_ref(), Some(&phone), typed);
+    }
+
+    let mut hasher = DefaultHasher::new();
+    let photo = if form.example {
+        // Its time may change between two clicks.
+        example_photo(&state.pool, &number).await?
+    } else {
+        form.photo.hash(&mut hasher);
+        form.photo
+    };
+    let demo: Arc<Demo> = state.demo.clone().context("bukan mode demo")?;
+    let media = demo.sim.put_photo(photo);
+    let id = phone_number_id(&state.pool).await?;
+    let payload = sim::image_payload(&id, &number, &media, "", OffsetDateTime::now_utc());
+    let content = format!("foto-{:016x}", hasher.finish());
+    let done = deliver(&state, &number, payload, &form.ticket, content.as_bytes()).await;
+    // Still there if nobody asked for it, as for a number that is not registered.
+    demo.sim.take_photo(&media);
+    done
+}
+
+/// The slip of a transfer for the first open bill that `SPP` tells this
+/// guardian, so that the treasurer finds the bill by its amount.
+async fn example_photo(pool: &SqlitePool, number: &str) -> anyhow::Result<Vec<u8>> {
+    let children: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT l.santri_id, g.full_name FROM guardians g \
+         JOIN santri_guardians l ON l.guardian_id = g.id WHERE g.wa_number = ? ORDER BY l.santri_id",
+    )
+    .bind(number)
+    .fetch_all(pool)
+    .await?;
+    let mut amount = None;
+    for (santri, _) in &children {
+        let open = bills::open_for_santri(pool, *santri).await?;
+        amount = amount.or(open.first().map(|bill| bill.transfer_amount()));
+    }
+    let name = children.first().map_or("Wali contoh", |(_, name)| name);
+    let now = OffsetDateTime::now_utc().to_offset(app_settings::zone(pool).await?.offset());
+    let date = date_label(&now.date().to_string());
+    let clock = format!("{:02}:{:02}", now.hour(), now.minute());
+    Ok(photo::transfer(&date, &clock, name, amount))
 }

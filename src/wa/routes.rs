@@ -665,6 +665,8 @@ struct ListQuery {
 struct SendPage<'a> {
     user: Option<&'a CurrentUser>,
     admin: bool,
+    /// Whether the links lead to the simulator.
+    demo: bool,
     /// In API mode only failed messages are listed here, and they can be tried
     /// again.
     api: bool,
@@ -702,6 +704,7 @@ async fn send_page(
     render(SendPage {
         user: Some(&user),
         admin: user.is_admin(),
+        demo: state.demo.is_some(),
         api: mode == Mode::Api,
         rows: &rows,
         total,

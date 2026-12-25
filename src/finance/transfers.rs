@@ -86,6 +86,14 @@ impl From<std::io::Error> for ProofError {
     }
 }
 
+/// The extension of a photo that may be stored, or why it may not.
+pub(crate) fn check_photo(bytes: &[u8]) -> Result<&'static str, ProofError> {
+    if bytes.len() > MAX_PHOTO_BYTES {
+        return Err(ProofError::TooLarge);
+    }
+    extension_of(bytes).ok_or(ProofError::NotImage)
+}
+
 /// Stores the photo of a transfer as a proof waiting to be checked, and returns
 /// its id. `source` is `manual` or `wa`; `actor` is `None` when no user sent it.
 pub async fn store_proof(
@@ -96,10 +104,7 @@ pub async fn store_proof(
     source: &str,
     bytes: &[u8],
 ) -> Result<i64, ProofError> {
-    if bytes.len() > MAX_PHOTO_BYTES {
-        return Err(ProofError::TooLarge);
-    }
-    let extension = extension_of(bytes).ok_or(ProofError::NotImage)?;
+    let extension = check_photo(bytes)?;
     let folder = state.data_dir.uploads.join(FOLDER);
     tokio::fs::create_dir_all(&folder).await?;
     // The name is made here, so nothing a sender says ends up in a path.

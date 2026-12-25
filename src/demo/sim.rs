@@ -4,6 +4,9 @@
 use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use serde_json::{Value, json};
+use time::OffsetDateTime;
+
 use crate::wa::transport::{Outgoing, SendError, Transport, TransportFuture};
 
 /// How many photos are kept at most.
@@ -38,7 +41,7 @@ impl SimTransport {
         self.photos().clear();
     }
 
-    fn take_photo(&self, id: &str) -> Option<Vec<u8>> {
+    pub(super) fn take_photo(&self, id: &str) -> Option<Vec<u8>> {
         let mut photos = self.photos();
         let index = photos.iter().position(|(photo, _)| photo == id)?;
         photos.remove(index).map(|(_, bytes)| bytes)
@@ -64,4 +67,55 @@ impl Transport for SimTransport {
     fn subscribe<'a>(&'a self) -> TransportFuture<'a, ()> {
         Box::pin(async { Err(SendError::Fatal(UNAVAILABLE.to_owned())) })
     }
+}
+
+/// A text of a guardian as Meta passes it on to the webhook.
+pub fn text_payload(phone_number_id: &str, from: &str, body: &str, now: OffsetDateTime) -> Value {
+    payload(phone_number_id, from, "text", json!({ "body": body }), now)
+}
+
+/// A photo of a guardian, kept by [`SimTransport::put_photo`], as Meta passes it
+/// on.
+pub fn image_payload(
+    phone_number_id: &str,
+    from: &str,
+    media_id: &str,
+    caption: &str,
+    now: OffsetDateTime,
+) -> Value {
+    let image = json!({ "id": media_id, "caption": caption });
+    payload(phone_number_id, from, "image", image, now)
+}
+
+fn payload(
+    phone_number_id: &str,
+    from: &str,
+    kind: &str,
+    content: Value,
+    now: OffsetDateTime,
+) -> Value {
+    let message = json!({
+        "id": format!("wamid.demo-masuk-{:032x}", rand::random::<u128>()),
+        "from": from,
+        "timestamp": now.unix_timestamp().to_string(),
+        "type": kind,
+        kind: content,
+    });
+    json!({
+        "object": "whatsapp_business_account",
+        "entry": [{ "changes": [{
+            "field": "messages",
+            "value": {
+                "messaging_product": "whatsapp",
+                "metadata": { "phone_number_id": phone_number_id },
+                "messages": [message],
+            },
+        }] }],
+    })
+}
+
+/// Gives the message the id of an earlier one, of which it is a repetition: the
+/// webhook handles each id once.
+pub(super) fn set_message_id(payload: &mut Value, id: String) {
+    payload["entry"][0]["changes"][0]["value"]["messages"][0]["id"] = id.into();
 }

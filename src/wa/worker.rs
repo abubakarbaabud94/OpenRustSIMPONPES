@@ -55,7 +55,7 @@ const EXPIRED: &str = "Tidak terkirim dalam 48 jam";
 const EXPIRED_UNTRIED: &str = "Tidak terkirim dalam 14 hari";
 /// What makes a waiting row due; `?1` is now, `?2` the furthest delay from now.
 const DUE: &str = "status = 'menunggu' AND (next_attempt_at <= ?1 OR next_attempt_at > ?2)";
-const WINDOW_CLOSED: &str = "Jendela 24 jam sudah lewat";
+pub(crate) const WINDOW_CLOSED: &str = "Jendela 24 jam sudah lewat";
 const NO_PARAMS: &str = "Isi template tidak tersedia";
 
 /// What one run did.
@@ -390,6 +390,50 @@ async fn held(
         limit.full = numbers >= i64::from(limit.numbers);
     }
     Ok(limit.full)
+}
+
+/// What keeps messages from going out at the next run.
+pub(crate) enum Waiting {
+    Paused,
+    /// The daily limit, of this many numbers.
+    Limit(u32),
+}
+
+/// Why messages to `to` are still waiting in API mode, if it is not only that
+/// the next run has yet to come.
+pub(crate) async fn keeps_waiting(
+    pool: &SqlitePool,
+    to: &str,
+    now: OffsetDateTime,
+) -> anyhow::Result<Option<Waiting>> {
+    let numbers = settings::daily_limit(pool).await?;
+    let mut conn = pool.acquire().await?;
+    let waiting = |condition| {
+        format!(
+            "SELECT EXISTS(SELECT 1 FROM wa_outbox \
+             WHERE to_number = ? AND status = 'menunggu'{condition})"
+        )
+    };
+    let any: bool = sqlx::query_scalar(AssertSqlSafe(waiting("")))
+        .bind(to)
+        .fetch_one(&mut *conn)
+        .await?;
+    if !any {
+        return Ok(None);
+    }
+    if paused(&mut conn, now).await? {
+        return Ok(Some(Waiting::Paused));
+    }
+    let limited: bool = sqlx::query_scalar(AssertSqlSafe(waiting(" AND kind <> 'balasan'")))
+        .bind(to)
+        .fetch_one(&mut *conn)
+        .await?;
+    let mut limit = Limit {
+        numbers,
+        full: false,
+    };
+    let held = limited && held(&mut conn, to, now, &mut limit).await?;
+    Ok(held.then_some(Waiting::Limit(numbers)))
 }
 
 /// Writes down a successful send, which ends a pause. A message an admin marked

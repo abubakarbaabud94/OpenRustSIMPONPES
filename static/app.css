@@ -124,3 +124,46 @@ button.choice {
 .items .stack + .stack, .items details + .stack { margin-top: 0.75rem; }
 /* Lines to copy keep their shape and scroll on a narrow screen. */
 pre { overflow-x: auto; }
+
+/* The phone of the simulator. */
+.phones { margin-bottom: 1rem; }
+.phones summary { color: #14633a; font-weight: bold; }
+.phone {
+  max-width: 28rem;
+  margin: 0 auto;
+  overflow: hidden;
+  border: 1px solid #b9c4bd;
+  border-radius: 1rem;
+}
+.phone h2 { margin: 0; padding: 0.7rem 1rem; font-size: 1.1rem; color: #fff; background: #14633a; }
+.next { margin: 0; padding: 0.5rem 1rem; font-size: 0.95rem; background: #fff1cc; }
+.next p { margin: 0.2rem 0; }
+/* Reversed, so that the browser itself starts at the end of the conversation. */
+.chat {
+  display: flex;
+  flex-direction: column-reverse;
+  height: 24rem;
+  min-height: 12rem;
+  max-height: 50vh;
+  overflow-y: auto;
+  background: #ece9e1;
+}
+#percakapan { display: flex; flex-direction: column; gap: 0.5rem; padding: 0.75rem; }
+.day { align-self: center; margin: 0.25rem 0; font-size: 0.85rem; color: #555; }
+.bubble {
+  align-self: flex-start;
+  max-width: 85%;
+  padding: 0.5rem 0.7rem;
+  background: #fff;
+  border-radius: 0.6rem 0.6rem 0.6rem 0;
+}
+.bubble.own { align-self: flex-end; background: #d5efdc; border-radius: 0.6rem 0.6rem 0 0.6rem; }
+.bubble .text { white-space: pre-wrap; }
+.bubble .sent-photo { font-style: italic; }
+.bubble .when { font-size: 0.8rem; color: #555; text-align: right; }
+.compose { padding: 0.75rem 1rem 1rem; border-top: 1px solid #b9c4bd; }
+.compose > * + * { margin-top: 0.75rem; }
+.write { display: grid; grid-template-columns: 1fr auto; gap: 0.25rem 0.5rem; }
+.write label { grid-column: 1 / -1; }
+.quick { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.quick button { width: auto; color: #14633a; background: #fff; border: 1px solid #14633a; }

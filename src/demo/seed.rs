@@ -14,18 +14,18 @@ use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, SqlitePool};
 use time::{Date, Duration, Month, OffsetDateTime, Weekday};
 
-use super::photo::{self, Line};
+use super::photo;
 use super::{ACCOUNTS, Demo, KEY, PASSWORD};
 use crate::app::AppState;
 use crate::auth::{CurrentUser, Role, password};
 use crate::config::{self, DataDir};
 use crate::finance::billing::{self, GroupSpec, Target};
 use crate::finance::clock::{self, Zone};
+use crate::finance::date_label;
 use crate::finance::fees::{self, DiscountInput, FeeInput};
 use crate::finance::payments::{self, Method, NewPayment};
 use crate::finance::settings::{self, AccountInput};
 use crate::finance::transfers::{self, Acceptance, Leftover};
-use crate::finance::{date_label, money};
 use crate::hafalan::setoran::{self, NewSetoran};
 use crate::hafalan::settings::{self as hafalan_settings, Preset};
 use crate::master::{self, Kind, MasterKind};
@@ -78,8 +78,8 @@ pub const GUARDIANS: [Guardian; 6] = [
     },
 ];
 
-const PONDOK: &str = "Pondok Contoh Al-Hidayah";
-const ACCOUNT_NUMBER: &str = "7001234567";
+pub(super) const PONDOK: &str = "Pondok Contoh Al-Hidayah";
+pub(super) const ACCOUNT_NUMBER: &str = "7001234567";
 const SPP: &str = "SPP";
 const MAKAN: &str = "Uang makan";
 const DAFTAR_ULANG: &str = "Daftar ulang";
@@ -1145,23 +1145,7 @@ impl Maker {
         // Photographed a few minutes after the transfer.
         let clock = format!("{:02}:{:02}", (at.1 - 7) / 60, (at.1 - 7) % 60);
         let date = date_label(&at.0.to_string());
-        let amount = money::format_rupiah(amount);
-        let line = |size, left, right| Line { size, left, right };
-        let mut lines = vec![
-            line(3, "BANK SYARIAH CONTOH", ""),
-            line(2, "CONTOH, BUKAN BUKTI ASLI", ""),
-            line(2, "TANGGAL", &date),
-            line(2, "JAM", &clock),
-            line(2, "DARI", &child.guardian_name),
-            line(2, "KE REKENING", ACCOUNT_NUMBER),
-            line(2, "A.N.", PONDOK),
-        ];
-        if whole {
-            lines.push(line(2, "JUMLAH", ""));
-            lines.push(line(5, &amount, ""));
-            lines.push(line(3, "TRANSFER BERHASIL", ""));
-        }
-        let photo = photo::slip(&lines);
+        let photo = photo::transfer(&date, &clock, &child.guardian_name, whole.then_some(amount));
         let (santri, guardian) = (child.id, child.guardian);
         if by_wa {
             let demo = self.state.demo.as_ref().context("bukan demo")?;

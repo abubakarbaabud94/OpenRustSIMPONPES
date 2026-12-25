@@ -1,6 +1,9 @@
 //! The example photos of transfers: a slip as a cash machine prints it, drawn
 //! here as a small PNG.
 
+use super::seed::{ACCOUNT_NUMBER, PONDOK};
+use crate::finance::money;
+
 const WIDTH: usize = 432;
 const MARGIN: usize = 18;
 /// Dots around and between the lines, for text of size 1.
@@ -28,16 +31,38 @@ const FONT: [[u8; 5]; 59] = [
 ];
 
 /// A line of a slip.
-pub struct Line<'a> {
+struct Line<'a> {
     /// How many dots of the picture one dot of a letter takes.
-    pub size: usize,
-    pub left: &'a str,
+    size: usize,
+    left: &'a str,
     /// At the right edge. Without it, `left` is centred.
-    pub right: &'a str,
+    right: &'a str,
+}
+
+/// The slip of a transfer to the example pondok. Without an amount its lower
+/// part is missing.
+pub fn transfer(date: &str, clock: &str, from: &str, amount: Option<i64>) -> Vec<u8> {
+    let amount = amount.map(money::format_rupiah);
+    let line = |size, left, right| Line { size, left, right };
+    let mut lines = vec![
+        line(3, "BANK SYARIAH CONTOH", ""),
+        line(2, "CONTOH, BUKAN BUKTI ASLI", ""),
+        line(2, "TANGGAL", date),
+        line(2, "JAM", clock),
+        line(2, "DARI", from),
+        line(2, "KE REKENING", ACCOUNT_NUMBER),
+        line(2, "A.N.", PONDOK),
+    ];
+    if let Some(amount) = &amount {
+        lines.push(line(2, "JUMLAH", ""));
+        lines.push(line(5, amount, ""));
+        lines.push(line(3, "TRANSFER BERHASIL", ""));
+    }
+    slip(&lines)
 }
 
 /// Draws the lines below each other, in capitals, as a PNG.
-pub fn slip(lines: &[Line]) -> Vec<u8> {
+fn slip(lines: &[Line]) -> Vec<u8> {
     let height = |line: &Line| (7 + 2 * GAP) * line.size;
     let rows = 2 * MARGIN + lines.iter().map(height).sum::<usize>();
     // One bit for each dot, and before each row the number of its filter.

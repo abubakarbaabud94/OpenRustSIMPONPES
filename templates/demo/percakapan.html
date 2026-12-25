@@ -1,0 +1,15 @@
+<div id="percakapan" hx-get="/simulator/percakapan?nomor={{ phone.number }}&versi={{ phone.version() }}" hx-trigger="every 2s" hx-swap="outerHTML">
+  {% for bubble in phone.bubbles %}
+  {% if let Some(day) = bubble.day.as_ref() %}<p class="day">{{ day }}</p>{% endif %}
+  <div class="bubble{% if bubble.from_guardian %} own{% endif %}">
+    {% if bubble.photo %}<div class="sent-photo">Foto bukti dikirim</div>{% endif %}
+    {% if !bubble.text.is_empty() %}<div class="text">{{ bubble.text }}</div>{% endif %}
+    <div class="when">{% if bubble.from_guardian %}Wali{% else %}Pondok{% endif %} · {{ bubble.time }}</div>
+  </div>
+  {% else %}
+  <p class="day">Belum ada pesan.</p>
+  {% endfor %}
+</div>
+{% if refreshed %}
+{% include "demo/petunjuk.html" %}
+{% endif %}

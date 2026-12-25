@@ -30,12 +30,12 @@ use crate::{db, wali};
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;
 /// The most characters WhatsApp takes in a text message; also the most that is
 /// kept of an incoming one.
-const MAX_TEXT_CHARS: usize = 4096;
+pub(crate) const MAX_TEXT_CHARS: usize = 4096;
 /// The longest error from Meta that is kept, in characters.
 const MAX_ERROR_CHARS: usize = 300;
 /// The most replies in 24 hours to a number that is not a registered
 /// guardian's, so that nobody can keep the pondok answering.
-const MAX_STRANGER_REPLIES: i64 = 10;
+pub(crate) const MAX_STRANGER_REPLIES: i64 = 10;
 /// `HAFALAN` looks this many days back, today included.
 const HAFALAN_DAYS: i64 = 28;
 
@@ -254,7 +254,7 @@ async fn children(
 
 /// Whether a number that is not a registered guardian's has had all the replies
 /// it gets for now. Only replies made while it was not one count.
-async fn answered_enough(
+pub(crate) async fn answered_enough(
     conn: &mut SqliteConnection,
     number: &str,
     now: OffsetDateTime,

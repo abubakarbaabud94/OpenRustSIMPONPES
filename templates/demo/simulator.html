@@ -1,0 +1,78 @@
+{% extends "layout.html" %}
+{% block title %}Simulator WhatsApp - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Simulator WhatsApp</h1>
+<p>Halaman ini meniru HP wali santri. Pilih satu HP, lalu kirim pesan ke pondok. Tidak ada pesan yang keluar dari program ini.</p>
+{% if phone.is_none() %}
+{% if let Some(error) = typed.error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+{% endif %}
+<details class="phones"{% if phone.is_none() %} open{% endif %}>
+  <summary>{% if phone.is_none() %}Pilih HP wali{% else %}Ganti HP wali{% endif %}</summary>
+  <ul class="items">
+    {% for guardian in guardians %}
+    <li><a href="/simulator?nomor={{ guardian.wa_number }}#hp">{{ guardian.wa_number }}</a>
+      <div class="muted">{{ guardian.about }}</div></li>
+    {% endfor %}
+  </ul>
+  <p class="muted">Keterangan di atas adalah keadaan awal data contoh.</p>
+  <form method="get" action="/simulator" class="stack">
+    <label>Nomor lain (diawali 0800)
+      <input type="text" name="nomor" value="{{ typed.number }}" inputmode="tel" maxlength="40" placeholder="0800 1234 5678" autocomplete="off" required>
+    </label>
+    <button type="submit">Pakai nomor ini</button>
+  </form>
+</details>
+{% if let Some(phone) = phone %}
+<section class="phone" id="hp" aria-labelledby="hp-nama">
+  <h2 id="hp-nama">HP wali {{ phone.number }}</h2>
+  <div class="next" role="status">
+    {% include "demo/petunjuk.html" %}
+  </div>
+  {# Begins and stays at the latest message. Whoever has scrolled up keeps the place when a message is added below. #}
+  <div class="chat" role="region" aria-label="Percakapan" tabindex="0"
+    hx-on::before-swap="this.dataset.height = this.scrollHeight"
+    hx-on::after-swap="if (this.scrollTop < 0) this.scrollTop -= this.scrollHeight - this.dataset.height">
+    {% include "demo/percakapan.html" %}
+  </div>
+  <noscript><p class="next"><a href="/simulator?nomor={{ phone.number }}#hp">Muat ulang untuk melihat balasan</a></p></noscript>
+  <div class="compose">
+    {% if let Some(error) = typed.error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+    {% if phone.api %}
+    <form method="post" action="/simulator/teks" class="write">
+      <input type="hidden" name="nomor" value="{{ phone.number }}">
+      <input type="hidden" name="tiket" value="{{ ticket }}">
+      <label for="teks">Pesan dari wali</label>
+      <textarea id="teks" name="teks" rows="2" maxlength="4096" required>{{ typed.text }}</textarea>
+      <button type="submit">Kirim</button>
+    </form>
+    <form method="post" action="/simulator/teks" class="quick" role="group" aria-label="Pesan cepat">
+      <input type="hidden" name="nomor" value="{{ phone.number }}">
+      <input type="hidden" name="tiket" value="{{ ticket }}">
+      {% for text in ["SPP", "HAFALAN", "DAFTAR 12345", "BERHENTI"] %}
+      <button type="submit" name="teks" value="{{ text }}">{{ text }}</button>
+      {% endfor %}
+    </form>
+    <form method="post" action="/simulator/foto" enctype="multipart/form-data" class="quick">
+      <input type="hidden" name="nomor" value="{{ phone.number }}">
+      <input type="hidden" name="tiket" value="{{ ticket }}">
+      <button type="submit" name="contoh" value="1">Kirim contoh foto bukti</button>
+    </form>
+    <details>
+      <summary>Kirim foto sendiri</summary>
+      <form method="post" action="/simulator/foto" enctype="multipart/form-data" class="stack">
+        <input type="hidden" name="nomor" value="{{ phone.number }}">
+        <input type="hidden" name="tiket" value="{{ ticket }}">
+        <label>Foto (JPG, PNG, atau WebP, maksimal 5 MB)
+          <input type="file" name="foto" accept="image/jpeg,image/png,image/webp" required>
+        </label>
+        <button type="submit">Kirim foto ini</button>
+      </form>
+    </details>
+    {% else %}
+    <p>Mode WhatsApp sekarang Manual. Di mode ini pesan dari wali tidak masuk ke program.</p>
+    <p>Untuk mengirim pesan sebagai wali, ubah mode ke API di <a href="/wa/pengaturan" target="_blank" rel="noopener">Pengaturan WhatsApp</a> sebagai admin.</p>
+    {% endif %}
+  </div>
+</section>
+{% endif %}
+{% endblock %}
