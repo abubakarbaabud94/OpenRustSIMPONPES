@@ -659,6 +659,9 @@ try {
   const save = () => Promise.all([page.waitForNavigation(), button('Simpan').click()]);
   await follow(link('WhatsApp'), '/wa/pengaturan');
   await capture('wa-pengaturan-manual');
+  // The built-in text offers an answer only where something answers.
+  const billText = () => page.locator('[name=text_tagihan]').inputValue();
+  assert.match(await billText(), /\(termasuk kode unik\)\.$/);
   await page.getByLabel('API resmi').check();
   await page.getByLabel('Token akses').fill(TOKEN);
   await page.getByLabel('Phone Number ID').fill(PHONE_ID);
@@ -669,6 +672,7 @@ try {
   const settingsHtml = await page.content();
   assert.ok(!settingsHtml.includes(TOKEN) && !settingsHtml.includes(APP_SECRET), 'a secret is shown');
   assert.match(await page.getByLabel('Verify token').inputValue(), /^[0-9a-f]{32}$/);
+  assert.match(await billText(), /Balas SPP untuk melihat tagihan kapan saja\.$/);
   await capture('wa-pengaturan-api');
 
   // The number is registered, after a wrong PIN, and the webhook subscribed.
@@ -706,6 +710,7 @@ try {
   await save();
   assert.ok(await page.getByLabel('Manual', { exact: true }).isChecked());
   await expectText('Tersimpan: ••••WXYZ');
+  assert.match(await billText(), /\(termasuk kode unik\)\.$/);
 
   // 16. The consent of a wali, recorded by hand on their edit form.
   await open(own, 'wa-santri-sebelum-optin');

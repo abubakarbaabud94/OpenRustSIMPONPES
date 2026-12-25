@@ -46,6 +46,8 @@ pub enum Mode {
 }
 
 impl Mode {
+    pub const ALL: [Mode; 2] = [Mode::Manual, Mode::Api];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Mode::Manual => "manual",
@@ -54,9 +56,7 @@ impl Mode {
     }
 
     pub fn parse(text: &str) -> Option<Mode> {
-        [Mode::Manual, Mode::Api]
-            .into_iter()
-            .find(|mode| mode.as_str() == text)
+        Self::ALL.into_iter().find(|mode| mode.as_str() == text)
     }
 }
 
@@ -161,6 +161,19 @@ impl SettingsForm {
             Kind::Konfirmasi => (&self.text_konfirmasi, &self.meta_konfirmasi),
             Kind::Ditolak => (&self.text_ditolak, &self.meta_ditolak),
             Kind::Hafalan => (&self.text_hafalan, &self.meta_hafalan),
+        }
+    }
+
+    /// Puts the built-in texts of the chosen mode in the place of those of the
+    /// other one.
+    pub fn follow_mode(&mut self) {
+        let mode = Mode::parse(&self.mode).unwrap_or(Mode::Manual);
+        for kind in Kind::ALL {
+            let (text, meta) = self.message(kind);
+            if kind.is_default_text(text.replace("\r\n", "\n").trim()) {
+                let meta = meta.to_owned();
+                self.set_message(kind, kind.default_text(mode).to_owned(), meta);
+            }
         }
     }
 
@@ -496,9 +509,10 @@ pub async fn save(pool: &SqlitePool, actor: i64, form: SettingsForm) -> Result<(
     for kind in Kind::ALL {
         let (text, meta) = form.message(kind);
         let text = text.replace("\r\n", "\n");
-        // The built-in text is not copied, so that it stays the built-in one.
+        // A built-in text is not copied, so that it stays the built-in one. After
+        // a change of the mode the page still sends that of the other.
         let text = match text.trim() {
-            text if text == kind.default_text() => "",
+            text if kind.is_default_text(text) => "",
             text => text,
         };
         if text.chars().count() > MAX_TEXT_CHARS {

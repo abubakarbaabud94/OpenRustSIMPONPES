@@ -8,6 +8,7 @@ use sqlx::{SqliteConnection, SqlitePool};
 use time::OffsetDateTime;
 
 use super::outbox::{self, MsgKind, NewMessage, NoReplies};
+use super::settings::{self, Mode};
 use crate::santri::{self, Santri};
 use crate::{audit, db, wali};
 
@@ -25,9 +26,15 @@ pub(super) const STOPPED: &str = "Anda tidak akan lagi menerima pesan dari pondo
 /// The most characters of an unknown NIS that are sent back.
 const ECHOED_NIS_CHARS: usize = 30;
 
-/// The message to a guardian who has just been approved.
-pub fn welcome() -> String {
-    format!("Pendaftaran disetujui. Perintah yang bisa dipakai:\n{COMMANDS}")
+/// The message to a guardian who has just been approved. The commands only work
+/// in API mode; a request from then can be approved later.
+pub fn welcome(mode: Mode) -> String {
+    match mode {
+        Mode::Api => format!("Pendaftaran disetujui. Perintah yang bisa dipakai:\n{COMMANDS}"),
+        Mode::Manual => {
+            "Pendaftaran disetujui. Pesan dari pondok akan dikirim ke nomor ini.".to_owned()
+        }
+    }
 }
 
 /// The santri with exactly this NIS.
@@ -69,7 +76,7 @@ pub(super) async fn request_in(
     .fetch_one(&mut *conn)
     .await?;
     if linked {
-        return Ok(welcome());
+        return Ok(welcome(settings::mode_in(conn).await?));
     }
     // The open request of this number and NIS is kept, if there is one.
     sqlx::query(
@@ -514,7 +521,7 @@ pub async fn approve(
         kind: MsgKind::Balasan,
         guardian_id: Some(guardian_id),
         to_number: number,
-        body: welcome(),
+        body: welcome(settings::mode_in(&mut tx).await?),
         ..NewMessage::default()
     };
     outbox::enqueue_in(&mut tx, welcome).await?;

@@ -8,6 +8,8 @@ use std::fs;
 
 use axum::http::{StatusCode, header};
 use common::{TestApp, TestResponse};
+use openrustsimponpes::wa::registration::{self, ApproveChoice};
+use openrustsimponpes::wa::template::{self, Kind};
 
 const PASSWORD: &str = "rahasia123";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nisi gambar";
@@ -350,4 +352,156 @@ async fn logos_sent_at_the_same_time_leave_the_one_that_is_named() {
         let path = text(&app, LOGO_PATH).await.unwrap();
         assert_eq!([path], [format!("uploads/{}", uploads(&app).join(","))]);
     }
+}
+
+// --- The built-in texts ------------------------------------------------------
+
+const WA: &str = "/wa/pengaturan";
+const ANSWERS: &str = "Balas SPP untuk melihat tagihan kapan saja.";
+const API_TEXT: &str = "Assalamu'alaikum {wali}. Tagihan pondok untuk {santri}: {daftar}. \
+     Transfer ke {rekening} dengan nominal persis (termasuk kode unik). \
+     Balas SPP untuk melihat tagihan kapan saja.";
+const MANUAL_TEXT: &str = "Assalamu'alaikum {wali}. Tagihan pondok untuk {santri}: {daftar}. \
+     Transfer ke {rekening} dengan nominal persis (termasuk kode unik).";
+const OWN_TEXT: &str = "SELECT value FROM app_settings WHERE key = 'wa_text_tagihan'";
+
+/// What the settings page sends in `mode` with this text about bills.
+async fn save_wa(app: &TestApp, mode: &str, bills: &str) -> TestResponse {
+    let fields = [
+        ("mode", mode),
+        ("token", "EAAB0123456789wxyz"),
+        ("phone_number_id", "12345"),
+        ("app_secret", "s3cr3tabcd"),
+        ("daily_limit", "250"),
+        ("rekap", "mati"),
+        ("text_tagihan", bills),
+        ("waiting", "kirim"),
+        ("waiting_count", "100"),
+    ];
+    app.post_form(WA, &fields).await
+}
+
+async fn bill_text(app: &TestApp) -> String {
+    template::text(&app.state.pool, Kind::Tagihan)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_built_in_bill_text_follows_the_mode() {
+    let app = as_admin().await;
+    assert_eq!(bill_text(&app).await, MANUAL_TEXT);
+    assert!(!app.get(WA).await.body.contains(ANSWERS));
+
+    // The page sends along the text that it showed, that of the mode before.
+    for (mode, sent, now) in [
+        ("api", MANUAL_TEXT, API_TEXT),
+        ("api", API_TEXT, API_TEXT),
+        ("manual", API_TEXT, MANUAL_TEXT),
+        ("manual", MANUAL_TEXT, MANUAL_TEXT),
+        ("manual", "", MANUAL_TEXT),
+        ("api", "", API_TEXT),
+        // Copied by hand from the text of the other mode.
+        ("api", MANUAL_TEXT, API_TEXT),
+    ] {
+        assert_redirects(&save_wa(&app, mode, sent).await, WA);
+        let own = text(&app, OWN_TEXT).await;
+        assert!(own.unwrap_or_default().is_empty(), "{mode}: {sent}");
+        assert_eq!(bill_text(&app).await, now, "{mode}: {sent}");
+        let page = app.get(WA).await.body;
+        assert_eq!(page.contains(ANSWERS), mode == "api", "{mode}: {sent}");
+    }
+}
+
+#[tokio::test]
+async fn an_own_bill_text_is_never_changed() {
+    let app = as_admin().await;
+    let own = format!("Halo {{wali}}, {{daftar}}. {ANSWERS}");
+    for mode in ["manual", "api", "manual"] {
+        assert_redirects(&save_wa(&app, mode, &own).await, WA);
+        assert_eq!(bill_text(&app).await, own, "{mode}");
+        assert!(app.get(WA).await.body.contains(ANSWERS), "{mode}");
+    }
+}
+
+/// A refused form shows the built-in text of the mode chosen in it.
+#[tokio::test]
+async fn a_refused_change_of_mode_shows_the_text_of_that_mode() {
+    let app = as_admin().await;
+    let fields = [
+        ("mode", "api"),
+        ("daily_limit", "250"),
+        ("rekap", "mati"),
+        ("text_tagihan", MANUAL_TEXT),
+        ("text_ditolak", "Teks sendiri"),
+    ];
+    let res = app.post_form(WA, &fields).await;
+    assert_refused(&res, "Isi token, Phone Number ID, dan App Secret");
+    assert!(res.body.contains(ANSWERS) && res.body.contains("Teks sendiri"));
+    assert_eq!(bill_text(&app).await, MANUAL_TEXT);
+}
+
+/// Nothing answers in manual mode, so no message may offer that.
+#[tokio::test]
+async fn messages_of_manual_mode_do_not_offer_an_answer() {
+    let app = as_admin().await;
+    app.create_santri("1", "Ahmad", "L", None).await;
+    run(
+        &app,
+        "INSERT INTO guardians(full_name, wa_number, wa_status, created_at) \
+         VALUES ('Ani', '6280011112222', 'terdaftar', '2026-01-01T00:00:00Z')",
+    )
+    .await;
+    run(
+        &app,
+        "INSERT INTO santri_guardians(santri_id, guardian_id, relation, is_primary) \
+         VALUES (1, 1, 'Ibu', 1)",
+    )
+    .await;
+    run(
+        &app,
+        "INSERT INTO fee_types(name, default_amount, recurrence, created_at) \
+         VALUES ('SPP', 300000, 'bulanan', '2026-01-01T00:00:00Z')",
+    )
+    .await;
+    // Requests from the time of the API mode can still be waiting.
+    for number in ["6280011113333", "6280011114444"] {
+        sqlx::query(
+            "INSERT INTO wa_registrations(from_number, nis, santri_id, created_at) \
+             VALUES (?, '1', 1, '2026-01-01T00:00:00Z')",
+        )
+        .bind(number)
+        .execute(&app.state.pool)
+        .await
+        .unwrap();
+    }
+    let approve = async |id, number| {
+        let new = ApproveChoice::New {
+            full_name: "Budi".to_owned(),
+            relation: "Ayah".to_owned(),
+            primary: false,
+        };
+        registration::approve(&app.state.pool, 1, id, new)
+            .await
+            .unwrap();
+        let sql = "SELECT body FROM wa_outbox WHERE to_number = ?";
+        let body = sqlx::query_scalar::<_, String>(sql).bind(number);
+        body.fetch_one(&app.state.pool).await.unwrap()
+    };
+
+    let res = app.post_form("/keuangan/tagihan/buat-bulan-ini", &[]).await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER, "{}", res.body);
+    let bill = "SELECT body FROM wa_outbox WHERE kind = 'tagihan'";
+    let bill = text(&app, bill).await.unwrap();
+    assert!(bill.ends_with("(termasuk kode unik)."), "{bill}");
+    let welcome = approve(1, "6280011113333").await;
+    assert_eq!(
+        welcome,
+        "Pendaftaran disetujui. Pesan dari pondok akan dikirim ke nomor ini."
+    );
+
+    // In API mode the commands work.
+    assert_redirects(&save_wa(&app, "api", "").await, WA);
+    let welcome = approve(2, "6280011114444").await;
+    assert!(welcome.contains("Perintah yang bisa dipakai:"), "{welcome}");
 }

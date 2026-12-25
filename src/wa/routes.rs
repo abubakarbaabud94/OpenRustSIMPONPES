@@ -213,7 +213,7 @@ async fn settings_page(
 async fn save_settings(
     State(state): State<AppState>,
     user: CurrentUser,
-    Form(fields): Form<SettingsForm>,
+    Form(mut fields): Form<SettingsForm>,
 ) -> Result<Response, AppError> {
     require_wa_admin(&user)?;
     let error = match settings::save(&state.pool, user.id, fields.clone()).await {
@@ -221,6 +221,7 @@ async fn save_settings(
         Err(SettingsError::Internal(error)) => return Err(error.into()),
         Err(error) => error.message(),
     };
+    fields.follow_mode();
     page(&state, &user, &fields, error, None).await
 }
 

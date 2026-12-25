@@ -6,6 +6,7 @@
 
 use sqlx::{SqliteConnection, SqlitePool};
 
+use super::settings::{self, Mode};
 use crate::finance::settings as app_settings;
 
 /// A message the pondok starts.
@@ -56,9 +57,14 @@ impl Kind {
         }
     }
 
-    /// The text used until the pondok writes its own.
-    pub fn default_text(self) -> &'static str {
+    /// The text used until the pondok writes its own. In manual mode nothing
+    /// answers, so none may offer an answer then.
+    pub fn default_text(self, mode: Mode) -> &'static str {
         match self {
+            Kind::Tagihan if mode == Mode::Manual => {
+                "Assalamu'alaikum {wali}. Tagihan pondok untuk {santri}: {daftar}. \
+                 Transfer ke {rekening} dengan nominal persis (termasuk kode unik)."
+            }
             Kind::Tagihan => {
                 "Assalamu'alaikum {wali}. Tagihan pondok untuk {santri}: {daftar}. \
                  Transfer ke {rekening} dengan nominal persis (termasuk kode unik). \
@@ -80,6 +86,13 @@ impl Kind {
         }
     }
 
+    /// Whether this is the built-in text of either mode.
+    pub(super) fn is_default_text(self, text: &str) -> bool {
+        Mode::ALL
+            .iter()
+            .any(|&mode| self.default_text(mode) == text)
+    }
+
     /// The `app_settings` key of the pondok's own text.
     pub(super) fn text_key(self) -> String {
         format!("wa_text_{}", self.as_str())
@@ -91,16 +104,17 @@ impl Kind {
     }
 }
 
-/// The text of a message: the pondok's own, or the built-in one.
+/// The text of a message: the pondok's own, or the built-in one of the mode.
 pub async fn text(pool: &SqlitePool, kind: Kind) -> anyhow::Result<String> {
     text_in(&mut *pool.acquire().await?, kind).await
 }
 
 pub async fn text_in(conn: &mut SqliteConnection, kind: Kind) -> anyhow::Result<String> {
-    Ok(app_settings::get_in(conn, &kind.text_key())
-        .await?
-        .filter(|text| !text.is_empty())
-        .unwrap_or_else(|| kind.default_text().to_owned()))
+    let own = app_settings::get_in(conn, &kind.text_key()).await?;
+    match own.filter(|text| !text.is_empty()) {
+        Some(own) => Ok(own),
+        None => Ok(kind.default_text(settings::mode_in(conn).await?).to_owned()),
+    }
 }
 
 /// The name of the template at Meta, if it has been filled in.

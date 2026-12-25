@@ -85,7 +85,7 @@ async fn defaults() {
     for (kind, text) in [
         (
             Kind::Tagihan,
-            "Assalamu'alaikum {wali}. Tagihan pondok untuk {santri}: {daftar}. Transfer ke {rekening} dengan nominal persis (termasuk kode unik). Balas SPP untuk melihat tagihan kapan saja.",
+            "Assalamu'alaikum {wali}. Tagihan pondok untuk {santri}: {daftar}. Transfer ke {rekening} dengan nominal persis (termasuk kode unik).",
         ),
         (
             Kind::Konfirmasi,

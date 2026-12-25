@@ -6,7 +6,7 @@ use axum::http::{StatusCode, header};
 use common::{TestApp, TestResponse};
 use openrustsimponpes::wa::outbox::{self, MsgKind, NewMessage};
 use openrustsimponpes::wa::registration::{self, ApproveChoice, RegError};
-use openrustsimponpes::wa::settings::{self, SettingsForm};
+use openrustsimponpes::wa::settings::{self, Mode, SettingsForm};
 use openrustsimponpes::wa::webhook;
 use serde_json::json;
 use time::OffsetDateTime;
@@ -123,7 +123,7 @@ async fn welcomes(f: &Fixture) -> usize {
         .unwrap();
     bodies
         .iter()
-        .filter(|body| **body == registration::welcome())
+        .filter(|body| **body == registration::welcome(Mode::Api))
         .count()
 }
 
