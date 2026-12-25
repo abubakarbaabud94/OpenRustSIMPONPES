@@ -56,7 +56,7 @@ pub struct AppState {
 }
 
 pub fn build_router(state: AppState) -> Router {
-    let demo = state.demo.clone();
+    let demo = state.demo.is_some().then(|| state.clone());
     let mut router = Router::new()
         .route("/", get(auth_routes::home))
         .route(
@@ -111,8 +111,8 @@ pub fn build_router(state: AppState) -> Router {
         .layer(middleware::from_fn(csrf::refuse_cross_site))
         .with_state(state);
     match demo {
-        Some(demo) => router
-            .layer(middleware::from_fn_with_state(demo, demo::take_turns))
+        Some(state) => router
+            .layer(middleware::from_fn_with_state(state, demo::limits::guard))
             // Outermost, so that no page is without it.
             .layer(middleware::from_fn(demo::add_banner)),
         None => router,

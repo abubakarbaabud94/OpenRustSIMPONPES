@@ -2,24 +2,25 @@
 //! beside the old; only taking it over keeps others waiting, for a moment.
 
 use std::ffi::OsString;
+use std::io::ErrorKind;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use sqlx::{AssertSqlSafe, Connection, SqliteConnection};
-use time::Date;
+use time::{Date, OffsetDateTime};
 
 use super::{SyncFolder, Work, move_photos, seed};
 use crate::app::AppState;
-use crate::backup::{self, archive};
+use crate::backup::{self, archive, restore};
 use crate::finance::bills::Refused;
 
 const RUNNING: &str = "Reset sedang berjalan. Tunggu sebentar.";
 const IN_USE: &str = "Demo sedang dipakai orang lain, jadi datanya belum dikembalikan. \
      Coba lagi sebentar lagi.";
-/// How long to wait until nobody else is being served. They are not kept waiting
-/// meanwhile.
-const WAIT: Duration = Duration::from_secs(5);
+/// How long to wait until nobody else is being served, which takes longest while
+/// a large backup is made. They are not kept waiting meanwhile.
+const WAIT: Duration = Duration::from_secs(15);
 /// The tables that hold data.
 const TABLES: &str = "sqlite_master WHERE type = 'table' AND name <> '_sqlx_migrations' \
      AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'";
@@ -50,13 +51,14 @@ pub async fn reset_checked(
     // The hourly work needs no such care, as the new data leaves it nothing to
     // do and each thing it does is a transaction.
     let deadline = Instant::now() + WAIT;
-    let _alone = loop {
+    let alone = loop {
         if let (Ok(alone), Some(backups)) = (demo.using.try_write(), backup::hold_off()) {
             break (alone, backups);
         }
         if Instant::now() >= deadline {
             return Err(Refused(IN_USE).into());
         }
+        demo.waiting.notify_waiters();
         tokio::time::sleep(Duration::from_millis(25)).await;
     };
 
@@ -76,10 +78,60 @@ pub async fn reset_checked(
         remove_photos(&uploads, |name| photos.contains(name) != done);
     })
     .await?;
-    if done {
-        demo.sim.forget_photos();
+    swapped?;
+    demo.sim.forget_photos();
+    // The new data is in place, so nothing below can undo the reset.
+    if let Err(error) = clean_up(state, &work.0.root).await {
+        say_error!("failed to clean up after the reset: {error:?}");
     }
-    swapped
+    drop(alone);
+    // Without one, the admin would be warned for up to an hour.
+    let made = backup::run_daily(&state.pool, &state.data_dir, OffsetDateTime::now_utc()).await;
+    if let Err(error) = made {
+        say_error!("failed to back up after the reset: {error:?}");
+    }
+    Ok(())
+}
+
+/// Gives the disk back what the old data took: backups, a backup that waits to
+/// be restored, other files, and the unused room in the database.
+async fn clean_up(state: &AppState, work: &Path) -> anyhow::Result<()> {
+    if let Err(error) = restore::discard(&state.data_dir).await {
+        say_error!("failed to discard a backup to restore: {error:?}");
+    }
+    let (data_dir, work) = (state.data_dir.clone(), work.to_path_buf());
+    tokio::task::spawn_blocking(move || {
+        for folder in [&data_dir.backups, &data_dir.tmp] {
+            empty(folder, &work);
+        }
+    })
+    .await?;
+    // Emptied tables leave the file as large as it was. The smaller database goes
+    // through the log, which is put in the file and cut off at once.
+    let mut conn = state.pool.acquire().await?;
+    sqlx::query("VACUUM").execute(&mut *conn).await?;
+    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+/// Removes everything in `folder` but `keep`.
+fn empty(folder: &Path, keep: &Path) {
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let removed = match entry.file_type() {
+            _ if path == keep => Ok(()),
+            Ok(kind) if kind.is_dir() => std::fs::remove_dir_all(&path),
+            _ => std::fs::remove_file(&path),
+        };
+        // A download may end just now and remove its file.
+        if let Err(error) = removed
+            && error.kind() != ErrorKind::NotFound
+        {
+            say_error!("failed to delete {}: {error}", path.display());
+        }
+    }
 }
 
 async fn swap(
@@ -134,10 +186,11 @@ async fn swap_in(
     Ok(())
 }
 
-/// Removes everything in `uploads` whose name is `unwanted`. What cannot be
-/// removed, as when it is open on Windows, stays until the next reset.
+/// Removes everything in `uploads` whose name is `unwanted`, and the folders that
+/// are empty then. What cannot be removed, as when it is open on Windows, stays
+/// until the next reset.
 pub(super) fn remove_photos(uploads: &Path, unwanted: impl Fn(&OsString) -> bool) {
-    let mut folders = vec![uploads.to_path_buf()];
+    let (mut folders, mut below) = (vec![uploads.to_path_buf()], Vec::new());
     while let Some(folder) = folders.pop() {
         let entries = match std::fs::read_dir(&folder) {
             Ok(entries) => entries,
@@ -149,6 +202,7 @@ pub(super) fn remove_photos(uploads: &Path, unwanted: impl Fn(&OsString) -> bool
         for entry in entries.flatten() {
             let path = entry.path();
             if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                below.push(path.clone());
                 folders.push(path);
             } else if unwanted(&entry.file_name())
                 && let Err(error) = std::fs::remove_file(&path)
@@ -156,5 +210,9 @@ pub(super) fn remove_photos(uploads: &Path, unwanted: impl Fn(&OsString) -> bool
                 say_error!("failed to delete {}: {error}", path.display());
             }
         }
+    }
+    // The inner ones first. One with something in it stays.
+    for folder in below.iter().rev() {
+        let _ = std::fs::remove_dir(folder);
     }
 }

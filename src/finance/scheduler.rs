@@ -13,13 +13,19 @@ use tokio_util::sync::CancellationToken;
 use super::{billing, clock, settings};
 use crate::backup;
 use crate::config::DataDir;
+use crate::demo::limits;
 use crate::wa::notify;
 
 const EVERY: Duration = Duration::from_secs(60 * 60);
 
 /// Does the due work now and every 60 minutes after, until `stop` is cancelled;
 /// a run that has started is finished. Must be called within a tokio runtime.
-pub fn spawn(pool: SqlitePool, data_dir: Arc<DataDir>, stop: CancellationToken) -> JoinHandle<()> {
+pub fn spawn(
+    pool: SqlitePool,
+    data_dir: Arc<DataDir>,
+    demo: bool,
+    stop: CancellationToken,
+) -> JoinHandle<()> {
     let of_backup = pool.clone();
     let work = move || {
         let pool = pool.clone();
@@ -34,14 +40,21 @@ pub fn spawn(pool: SqlitePool, data_dir: Arc<DataDir>, stop: CancellationToken) 
     };
     let back_up = move || {
         let (pool, data_dir) = (of_backup.clone(), data_dir.clone());
-        async move {
-            let made = backup::run_daily(&pool, &data_dir, OffsetDateTime::now_utc()).await;
-            if let Err(error) = made {
-                say_error!("failed to back up: {error:?}");
-            }
-        }
+        async move { back_up(&pool, &data_dir, demo).await }
     };
     tokio::spawn(run_every(EVERY, stop, work, back_up))
+}
+
+/// Makes the daily backup if it is due. A failure is logged and tried again at
+/// the next run. The demo makes none while it is full.
+pub async fn back_up(pool: &SqlitePool, data_dir: &DataDir, demo: bool) {
+    if demo && limits::is_full(data_dir).await {
+        say_error!("the demo is full, so today's backup is not made");
+        return;
+    }
+    if let Err(error) = backup::run_daily(pool, data_dir, OffsetDateTime::now_utc()).await {
+        say_error!("failed to back up: {error:?}");
+    }
 }
 
 /// Runs `work` and then `back_up`, now and after each `every`. A backup can hang

@@ -92,6 +92,8 @@ pub enum RestoreError {
     /// Holds something that is in no backup.
     Strange(String),
     TooLarge,
+    /// For the demo, which takes less.
+    TooLargeForDemo,
     DamagedDatabase,
     /// Triggers or views, which this program does not use.
     ForeignSchema,
@@ -154,6 +156,10 @@ impl std::fmt::Display for RestoreError {
             }
             RestoreError::TooLarge => {
                 "Isi backup ini terlalu besar (lebih dari 40 GB). Pakai backup lain."
+            }
+            RestoreError::TooLargeForDemo => {
+                "Isi backup ini terlalu besar untuk mode demo (lebih dari 100 MB). Pakai backup \
+                 lain."
             }
             RestoreError::DamagedDatabase => {
                 "Database di dalam backup ini rusak. Pakai backup lain, misalnya dari hari \
@@ -472,7 +478,7 @@ pub(super) async fn confirm_as(
 }
 
 /// Throws away what is staged, unless it is confirmed.
-pub(super) async fn discard(data_dir: &DataDir) -> Result<(), RestoreError> {
+pub(crate) async fn discard(data_dir: &DataDir) -> Result<(), RestoreError> {
     let _guard = WORK.lock().await;
     if is_confirmed(data_dir) {
         return Err(RestoreError::Confirmed);

@@ -2,6 +2,7 @@
 //! data folder of its own, which the file `demo` marks; its database says so as
 //! well. Neither the demo nor the real program starts on what is the other's.
 
+pub(crate) mod limits;
 mod photo;
 pub mod reset;
 pub mod routes;
@@ -17,12 +18,13 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use axum::body::{Body, to_bytes};
-use axum::extract::{Request, State};
+use axum::extract::Request;
 use axum::http::{HeaderMap, header};
 use axum::middleware::Next;
 use axum::response::Response;
 use sqlx::{SqliteConnection, SqlitePool};
-use tokio::sync::{Mutex, RwLock, RwLockReadGuard};
+use tokio::sync::{Mutex, Notify, RwLock, RwLockReadGuard, Semaphore};
+use tokio_util::sync::CancellationToken;
 
 use crate::backup::{SECOND_FOLDER_KEY, archive};
 use crate::config::DataDir;
@@ -77,7 +79,6 @@ const UNCHECKED: &str = "Database di folder ini tidak bisa diperiksa, jadi mode 
      membukanya. Tutup program lain yang memakainya lalu coba lagi, atau pilih folder lain.";
 
 /// What only the demo has.
-#[derive(Default)]
 pub struct Demo {
     pub sim: Arc<SimTransport>,
     /// Held by a reset while it takes over the data, and shared by all who read
@@ -86,12 +87,48 @@ pub struct Demo {
     using: RwLock<()>,
     /// Held by a reset from its beginning to its end.
     resetting: Mutex<()>,
+    /// Told by a reset, again and again, while it waits for others.
+    waiting: Notify,
+    /// The places for requests with a file, see [`limits::guard`].
+    uploads: Arc<Semaphore>,
+    /// The place for a request about backups.
+    backups: Arc<Semaphore>,
+}
+
+impl Default for Demo {
+    fn default() -> Self {
+        Self {
+            sim: Arc::default(),
+            using: RwLock::default(),
+            resetting: Mutex::default(),
+            waiting: Notify::new(),
+            uploads: Arc::new(Semaphore::new(limits::MAX_UPLOADS)),
+            backups: Arc::new(Semaphore::new(1)),
+        }
+    }
 }
 
 impl Demo {
     /// Keeps a reset from replacing the data while the result is held.
     pub async fn in_use(&self) -> RwLockReadGuard<'_, ()> {
         self.using.read().await
+    }
+
+    /// Does `work`, which may take long, and cancels `end` once a reset waits.
+    /// `work` must look at `end` now and then.
+    pub(crate) async fn unless_reset<T>(
+        &self,
+        end: &CancellationToken,
+        work: impl Future<Output = T>,
+    ) -> T {
+        let mut work = std::pin::pin!(work);
+        tokio::select! {
+            done = &mut work => done,
+            () = self.waiting.notified() => {
+                end.cancel();
+                work.await
+            }
+        }
     }
 }
 
@@ -350,16 +387,6 @@ pub async fn check_open(pool: &SqlitePool) -> anyhow::Result<()> {
         .execute(pool)
         .await?;
     Ok(())
-}
-
-/// Lets a reset wait for each request, and each request for a reset that takes
-/// over its data. The reset itself is not counted.
-pub async fn take_turns(State(demo): State<Arc<Demo>>, request: Request, next: Next) -> Response {
-    let _in_use = match request.uri().path() {
-        routes::RESET_PATH => None,
-        _ => Some(demo.in_use().await),
-    };
-    next.run(request).await
 }
 
 /// Puts [`NOTICE`] at the top of every whole page. Only HTML is read into

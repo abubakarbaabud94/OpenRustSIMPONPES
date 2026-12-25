@@ -822,4 +822,11 @@ mod tests {
         let result = receive(upload, &path, 5, Duration::from_millis(50)).await;
         assert!(matches!(result, Err(UploadError::Broken)), "{result:?}");
     }
+
+    /// The smaller limits of the demo are in `demo::limits`.
+    #[test]
+    fn the_real_program_keeps_its_limit() {
+        assert_eq!(MAX_UPLOAD, 20 << 30);
+        assert_eq!(UPLOAD_IDLE, Duration::from_secs(60));
+    }
 }

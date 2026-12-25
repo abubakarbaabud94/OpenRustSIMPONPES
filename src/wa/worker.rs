@@ -94,7 +94,13 @@ pub fn spawn(state: AppState) -> JoinHandle<()> {
                 None => None,
             };
             let now = OffsetDateTime::now_utc();
-            if let Err(error) = tick_until(&state.pool, state.wa.as_ref(), now, &stop).await {
+            let end = stop.child_token();
+            let run = tick_until(&state.pool, state.wa.as_ref(), now, &end);
+            let ended = match &state.demo {
+                Some(demo) => demo.unless_reset(&end, run).await,
+                None => run.await,
+            };
+            if let Err(error) = ended {
                 say_error!("failed to send WhatsApp messages: {error:?}");
             }
         }

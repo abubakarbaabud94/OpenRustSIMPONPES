@@ -244,7 +244,12 @@ async fn cycle(
 
     // Monthly bills, including those missed while the program was not running,
     // and the daily backup.
-    let scheduler = scheduler::spawn(pool.clone(), data_dir.clone(), lifecycle.stop.clone());
+    let scheduler = scheduler::spawn(
+        pool.clone(),
+        data_dir.clone(),
+        site.demo,
+        lifecycle.stop.clone(),
+    );
     let demo = site.demo.then(|| Arc::new(Demo::default()));
     let wa: Arc<dyn Transport> = match &demo {
         Some(demo) => demo.sim.clone(),

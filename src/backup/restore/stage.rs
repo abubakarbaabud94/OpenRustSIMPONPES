@@ -24,12 +24,28 @@ use super::{
 use crate::backup::archive::PhotoProblems;
 use crate::backup::{LAST_ERROR_KEY, PHOTO_ERROR_KEY, REPLACED_KEY, SECOND_ERROR_KEY};
 use crate::config::DataDir;
+use crate::demo::limits;
 use crate::finance::settings;
 use crate::wa::{outbox, settings as wa_settings};
 use crate::{db, demo, setup};
 
 /// The most that a backup may unpack to.
 const MAX_UNPACKED: u64 = 40 * 1024 * 1024 * 1024;
+/// What unpacking may take.
+struct Limit {
+    bytes: u64,
+    /// What each file and each folder on its way counts besides its content.
+    each: u64,
+}
+
+const LIMIT: Limit = Limit {
+    bytes: MAX_UNPACKED,
+    each: 0,
+};
+const LIMIT_IN_DEMO: Limit = Limit {
+    bytes: limits::MAX_UNPACKED,
+    each: limits::MIN_FILE,
+};
 const MAX_MANIFEST: u64 = 64 * 1024;
 /// The years that can be shown in every time zone; at the ends the calculation
 /// would panic. Not stricter: a PC with an empty clock battery starts years back,
@@ -90,12 +106,17 @@ async fn stage_locked(
 ) -> Result<Summary, RestoreError> {
     clear(data_dir).await?;
     let folder = data_dir.restore.clone();
+    let limit = if demo { LIMIT_IN_DEMO } else { LIMIT };
     // The lock goes along, so that it is held as long as files are written.
     let (manifest, photos) = in_background(move || {
         let _guard = guard;
-        Ok(unpack(&zip, &folder, MAX_UNPACKED, &stop))
+        Ok(unpack(&zip, &folder, &limit, &stop))
     })
-    .await??;
+    .await?
+    .map_err(|error| match error {
+        RestoreError::TooLarge if demo => RestoreError::TooLargeForDemo,
+        error => error,
+    })?;
     let created =
         OffsetDateTime::parse(&manifest.created_at, &Rfc3339).map_err(|_| RestoreError::NotOurs)?;
     if !YEARS.contains(&created.year()) {
@@ -195,7 +216,7 @@ fn take_logo(data_dir: &DataDir, logo: &str) {
 fn unpack(
     zip: &Path,
     folder: &Path,
-    limit: u64,
+    limit: &Limit,
     stop: &CancellationToken,
 ) -> Result<(Manifest, usize), RestoreError> {
     let mut file = File::open(zip)?;
@@ -234,7 +255,7 @@ fn unpack(
     let uploads = folder.join(PHOTOS);
     fs::create_dir_all(&uploads)?;
     let mut changed = BTreeSet::from([folder.to_path_buf(), uploads.clone()]);
-    let (mut manifest, mut photos, mut left) = (Vec::new(), 0, limit);
+    let (mut manifest, mut photos, mut left) = (Vec::new(), 0, limit.bytes);
     for (index, target) in targets.into_iter().enumerate() {
         let mut entry = zip.by_index(index).map_err(damaged)?;
         let path = match target {
@@ -248,6 +269,8 @@ fn unpack(
             }
             Target::Database => folder.join(DATABASE),
             Target::Photo(relative) => {
+                let cost = limit.each * relative.components().count() as u64;
+                left = left.checked_sub(cost).ok_or(RestoreError::TooLarge)?;
                 let below = archive::make_folders(&uploads, &relative, &mut changed)?;
                 changed.insert(below);
                 photos += 1;
@@ -576,12 +599,41 @@ mod tests {
         assert!(fs::metadata(&zip).unwrap().len() < 10_000, "packed well");
         let go = CancellationToken::new();
 
-        let result = unpack(&zip, &tmp.path().join("a"), 99_999, &go);
+        let limit = |bytes| Limit { bytes, each: 0 };
+        let result = unpack(&zip, &tmp.path().join("a"), &limit(99_999), &go);
         assert!(matches!(result, Err(RestoreError::TooLarge)));
-        assert!(unpack(&zip, &tmp.path().join("b"), 100_000, &go).is_ok());
+        assert!(unpack(&zip, &tmp.path().join("b"), &limit(100_000), &go).is_ok());
 
         go.cancel();
-        let result = unpack(&zip, &tmp.path().join("c"), 100_000, &go);
+        let result = unpack(&zip, &tmp.path().join("c"), &limit(100_000), &go);
         assert!(matches!(result, Err(RestoreError::Stopping)));
+    }
+
+    /// Many empty files deep in folders are no way around the limit of the demo.
+    #[test]
+    fn small_files_and_their_folders_count_in_the_demo() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("a.zip");
+        let mut zip = ZipWriter::new(File::create(&path).unwrap());
+        let options = SimpleFileOptions::default();
+        for name in ["data.db", "uploads/a/b/c.jpg", "uploads/d.jpg"] {
+            zip.start_file(name, options).unwrap();
+        }
+        zip.start_file("manifest.json", options).unwrap();
+        zip.write_all(br#"{"app":"openrustsimponpes","app_version":"1","created_at":"x"}"#)
+            .unwrap();
+        zip.finish().unwrap();
+        let go = CancellationToken::new();
+        let limit = |bytes| Limit { bytes, each: 10 };
+        let result = unpack(&path, &tmp.path().join("a"), &limit(39), &go);
+        assert!(matches!(result, Err(RestoreError::TooLarge)));
+        assert!(unpack(&path, &tmp.path().join("b"), &limit(40), &go).is_ok());
+    }
+
+    #[test]
+    fn the_real_program_keeps_its_limit() {
+        assert_eq!((LIMIT.bytes, LIMIT.each), (40 << 30, 0));
+        let message = RestoreError::TooLarge.to_string();
+        assert!(message.contains("lebih dari 40 GB"), "{message}");
     }
 }
