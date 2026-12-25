@@ -246,6 +246,9 @@ pub(crate) async fn is_marked_in(conn: &mut SqliteConnection) -> anyhow::Result<
     Ok(settings::get_in(conn, KEY).await?.as_deref() == Some("1"))
 }
 
+/// As [`archive::sync_folder`].
+type SyncFolder = fn(&Path) -> anyhow::Result<()>;
+
 /// A folder below `tmp` that goes away again, with the paths of a data folder.
 struct Work(DataDir);
 
@@ -293,7 +296,7 @@ pub async fn prepare(data_dir: &DataDir) -> anyhow::Result<()> {
             }
         }
         reset::remove_photos(&data_dir.uploads, |_| true);
-        move_photos(&work.0.uploads, &data_dir.uploads).1?;
+        move_photos(&work.0.uploads, &data_dir.uploads, archive::sync_folder).1?;
         // Written without waiting for the disk so far.
         File::options()
             .write(true)
@@ -305,9 +308,15 @@ pub async fn prepare(data_dir: &DataDir) -> anyhow::Result<()> {
     .await?
 }
 
-/// Moves the photos of the example to `uploads`. Returns the names of those that
-/// are to go there, also if that fails halfway.
-fn move_photos(from: &Path, uploads: &Path) -> (HashSet<OsString>, anyhow::Result<()>) {
+/// Moves the photos of the example to `uploads`, and with `sync_folder` makes
+/// them survive a power cut, so that no database ever names a photo that is
+/// not there. Returns the names of those that are to go there, also if that
+/// fails halfway.
+fn move_photos(
+    from: &Path,
+    uploads: &Path,
+    sync_folder: SyncFolder,
+) -> (HashSet<OsString>, anyhow::Result<()>) {
     let mut names = HashSet::new();
     let mut work = || {
         let (from, to) = (
@@ -318,9 +327,13 @@ fn move_photos(from: &Path, uploads: &Path) -> (HashSet<OsString>, anyhow::Resul
         for entry in fs::read_dir(from)? {
             let entry = entry?;
             names.insert(entry.file_name());
+            // Windows only does this for a file that is open for writing.
+            File::options().write(true).open(entry.path())?.sync_all()?;
             fs::rename(entry.path(), to.join(entry.file_name()))?;
         }
-        anyhow::Ok(())
+        sync_folder(&to)?;
+        // The folder itself may be new.
+        sync_folder(uploads)
     };
     let moved = work().context("gagal menyimpan foto contoh");
     (names, moved)

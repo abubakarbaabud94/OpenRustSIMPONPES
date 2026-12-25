@@ -146,13 +146,16 @@ const WITHOUT_NUMBER: [usize; 3] = [10, 52, 94];
 const STOPPED: [usize; 2] = [40, 75];
 /// (santri, kind, value, reason, fee).
 const DISCOUNTS: [(usize, &str, &str, &str, &str); 6] = [
-    (9, "persen", "50", "Yatim", SPP),
+    (34, "persen", "50", "Yatim", SPP),
     (28, "persen", "50", "Anak ustadz", SPP),
     (46, "nominal", "100.000", "Prestasi tahfidz", SPP),
     (65, "nominal", "150.000", "Keluarga kurang mampu", MAKAN),
     (108, "nominal", "50.000", "Bersaudara di pondok", SPP),
     (113, "nominal", "50.000", "Bersaudara di pondok", SPP),
 ];
+/// How many days ahead the bills of a month are made that begins today. Its
+/// share must have been paid by now.
+const EARLY: i64 = 7;
 /// Paid with a wrong amount first. The guardian has no number, so that nobody
 /// was told.
 const MISTYPED: usize = 10;
@@ -165,7 +168,8 @@ const REJECTED: usize = 102;
 fn family(santri: usize) -> usize {
     match santri {
         LAST => FAMILIES,
-        _ if santri >= FAMILIES => (santri - FAMILIES) * 6 + 5,
+        // Of a higher class than they are.
+        _ if santri >= FAMILIES => (santri - FAMILIES) * 4 + 5,
         _ => santri,
     }
 }
@@ -235,6 +239,8 @@ struct Payment {
 
 enum What {
     MonthlyBills,
+    /// Those of a month that is still to come, made by hand.
+    EarlyBills(String),
     RegistrationFee(String),
     Pay(Payment),
     /// A payment with a wrong amount, and its cancellation.
@@ -326,6 +332,12 @@ struct Maker {
     received: u32,
 }
 
+/// The first day of the school year that a day is in.
+fn school_year(day: Date) -> anyhow::Result<Date> {
+    let year = day.year() - i32::from(day.month() < Month::July);
+    Ok(Date::from_calendar_date(year, Month::July, 1)?)
+}
+
 impl Maker {
     /// Everything that does not happen on a day of its own.
     async fn begin(pool: &SqlitePool, target: &DataDir, today: Date) -> anyhow::Result<Self> {
@@ -365,7 +377,7 @@ impl Maker {
         maker.add_settings().await?;
         maker.add_santri().await?;
         maker.add_fees().await?;
-        let start = db::timestamp(moment((months[0] - Duration::days(12), 9 * 60)))?;
+        let start = db::timestamp(moment((maker.installed(), 9 * 60)))?;
         for column in [
             "pondok_profile SET created_at",
             "users SET created_at",
@@ -381,6 +393,11 @@ impl Maker {
         }
         maker.stamp("audit_log", &start).await?;
         Ok(maker)
+    }
+
+    /// When the pondok began to use the program.
+    fn installed(&self) -> Date {
+        self.months[0] - Duration::days(12)
     }
 
     fn pool(&self) -> &SqlitePool {
@@ -439,7 +456,7 @@ impl Maker {
                 .await
                 .map_err(refused)
         };
-        let treasurer = add(ACCOUNTS[1].username, "Siti Aminah", Role::Bendahara).await?;
+        let treasurer = add(ACCOUNTS[1].username, "Nurul Khasanah", Role::Bendahara).await?;
         let mut teachers = Vec::new();
         for (username, full_name) in [(ACCOUNTS[2].username, "Ust. Abdul Karim")]
             .into_iter()
@@ -493,15 +510,11 @@ impl Maker {
         Ok(())
     }
 
-    /// The first day of the school year that `today` is in.
-    fn school_year(&self) -> anyhow::Result<Date> {
-        let year = self.today.year() - i32::from(self.today.month() < Month::July);
-        Ok(Date::from_calendar_date(year, Month::July, 1)?)
-    }
-
     async fn add_santri(&mut self) -> anyhow::Result<()> {
         let (pool, admin) = (self.pool(), self.admin);
-        let start = self.school_year()?;
+        let start = school_year(self.today)?;
+        // They were gone already when the program came.
+        let graduated = school_year(self.installed())?.year();
         for (year, active) in [(start.year() - 1, false), (start.year(), true)] {
             let input = master::Input {
                 name: format!("{year}/{}", year + 1),
@@ -553,10 +566,17 @@ impl Maker {
             let member = here && !matches!(active % 12, 5 | 10);
             let halaqah = girl * 4 + members[girl] % 4;
             let guardian = family(index);
-            let born = start.year() - 12 - year as i32;
-            let month = Month::try_from((index * 5 % 12 + 1) as u8)?;
-            let born = Date::from_calendar_date(born, month, (index * 11 % 28 + 1) as u8)?;
-            let entered = start.year() - if status == "lulus" { 3 } else { year as i32 };
+            let entered = match status {
+                "lulus" => graduated - 3,
+                _ => start.year() - year as i32,
+            };
+            // By the guardian, so that brothers and sisters are years apart.
+            let month = Month::try_from((guardian * 5 % 12 + 1) as u8)?;
+            let day = (index * 11 % 28 + 1) as u8;
+            let born = Date::from_calendar_date(entered - 12, month, day)?;
+            // In July and August the new ones are there since before the school
+            // year, as they have bills of three months like all others.
+            let entered = start.replace_year(entered)?.min(self.months[0]);
             let input = santri::Input {
                 nis: match index {
                     LAST => "12345".to_owned(),
@@ -575,7 +595,7 @@ impl Maker {
                 room_id: here.then(|| places[1][girl * 4 + number % 4]),
                 halaqah_id: member.then(|| places[2][halaqah]),
                 status: status.to_owned(),
-                entry_date: Some(start.replace_year(entered)?.to_string()),
+                entry_date: Some(entered.to_string()),
             };
             let id = santri::save(pool, admin, None, &input)
                 .await
@@ -584,8 +604,8 @@ impl Maker {
                 Some((id, _)) => Choice::Existing(*id),
                 None => self.new_guardian(guardian),
             };
-            let relation = match &choice {
-                Choice::New { .. } if guardian % 20 == 17 => "Wali lain",
+            let relation = match guardian {
+                _ if guardian % 20 == 17 => "Wali lain",
                 _ if guardian % 5 == 4 => "Ibu",
                 _ => "Ayah",
             };
@@ -700,7 +720,11 @@ impl Maker {
     fn plan(&self) -> Vec<(At, What)> {
         let mut plan = Vec::new();
         for (index, month) in self.months.into_iter().enumerate() {
-            plan.push(((month, 5), What::MonthlyBills));
+            if month == self.today {
+                let early = What::EarlyBills(clock::period_of(month));
+                plan.push(((month - Duration::days(EARLY), 7 * 60 + 40), early));
+            }
+            plan.push(((month, 0), What::MonthlyBills));
             if index == 0 {
                 let period = clock::period_of(month);
                 plan.push(((month, 7 * 60 + 30), What::RegistrationFee(period)));
@@ -711,22 +735,23 @@ impl Maker {
             self.plan_setoran(child, &mut plan);
         }
         let monday = i64::from(self.today.weekday().number_days_from_monday());
-        plan.push(((self.today - Duration::days(monday), 30), What::Recap));
+        plan.push(((self.today - Duration::days(monday), 0), What::Recap));
         self.plan_messages(&mut plan);
         // Two things at the same time stay as they were added.
         plan.sort_by_key(|(at, _)| *at);
         plan
     }
 
-    /// When the payer with this rank pays in a month: not today, whose hours are
-    /// still to come, unless the month only begins today.
+    /// When the payer with this rank pays in a month: before today, whose hours
+    /// are still to come. If the month only begins today, they have paid ahead.
     fn paid_at(&self, month: Date, rank: usize) -> At {
-        let days = match (self.today - month).whole_days() {
-            0 => return (month, 10 + rank as i64 / 2),
-            days => days.min(25),
+        let (from, days) = match (self.today - month).whole_days() {
+            0 => (month - Duration::days(EARLY), EARLY),
+            days => (month, days.min(25)),
         };
-        let day = Duration::days(rank as i64 * 11 % days);
-        (month + day, 8 * 60 + rank as i64 * 13 % 360)
+        // No number of days divides 29, so that all of them have payers.
+        let day = Duration::days(rank as i64 * 29 % days);
+        (from + day, 8 * 60 + rank as i64 * 13 % 360)
     }
 
     fn plan_payments(&self, place: usize, plan: &mut Vec<(At, What)>) {
@@ -822,7 +847,7 @@ impl Maker {
         // Five have not come for more than two weeks.
         let since = if member % 21 == 3 { 17 } else { 0 };
         for week in 0..8 {
-            for (part, days) in [0, 2, 4].into_iter().enumerate() {
+            for (part, days) in [1, 3, 5].into_iter().enumerate() {
                 let ago = week * 7 + days + member as i64 % 3;
                 let date = self.today - Duration::days(ago);
                 // Fridays are free.
@@ -835,7 +860,7 @@ impl Maker {
                     1 => What::Repeat(place, number),
                     _ => What::New(place, number),
                 };
-                if ago >= since {
+                if ago >= since && date > self.today - Duration::days(56) {
                     plan.push(((date, minute), what));
                 }
             }
@@ -902,15 +927,13 @@ impl Maker {
                 billing::generate_due(self.pool(), at.0).await?;
                 self.stamp("bills", &time).await?;
             }
+            What::EarlyBills(period) => {
+                self.bill_all(SPP, period.clone(), at.0).await?;
+                self.bill_all(MAKAN, period, at.0).await?;
+                self.stamp("bills", &time).await?;
+            }
             What::RegistrationFee(period) => {
-                let spec = GroupSpec {
-                    fee_type_id: self.fee(DAFTAR_ULANG),
-                    target: Target::AllActive,
-                    period,
-                    gross_amount: None,
-                    title: None,
-                };
-                billing::generate_for_on(self.pool(), self.treasurer, spec, at.0).await?;
+                self.bill_all(DAFTAR_ULANG, period, at.0).await?;
                 self.stamp("bills", &time).await?;
             }
             What::Pay(payment) if payment.how == How::Photo => {
@@ -972,6 +995,19 @@ impl Maker {
             self.sent(now).await?;
         }
         self.stamp("audit_log", &time).await
+    }
+
+    /// The treasurer bills all santri for a fee.
+    async fn bill_all(&self, fee: &str, period: String, today: Date) -> anyhow::Result<()> {
+        let spec = GroupSpec {
+            fee_type_id: self.fee(fee),
+            target: Target::AllActive,
+            period,
+            gross_amount: None,
+            title: None,
+        };
+        billing::generate_for_on(self.pool(), self.treasurer, spec, today).await?;
+        Ok(())
     }
 
     /// Dates the rows of a table that were added since the last time.

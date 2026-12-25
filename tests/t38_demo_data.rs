@@ -157,22 +157,65 @@ async fn assert_sound(pool: &SqlitePool, today: Date) {
         0
     );
 
-    for (table, column) in [("setoran", "recorded_on"), ("payments", "paid_on")] {
-        let late = format!("{table} WHERE {column} > '{today}'");
-        assert_eq!(count(pool, &late).await, 0, "{table}");
+    let earliest = today - Duration::days(56);
+    // The times are in UTC, the dates in WIB.
+    let day = |column| format!("date({column}, '+7 hours')");
+    let (paid, billed, sent) = (
+        day("p.created_at"),
+        day("b.created_at"),
+        day("t.created_at"),
+    );
+    for wrong in [
+        // The hours of today are still to come.
+        &format!("setoran WHERE recorded_on NOT BETWEEN '{earliest}' AND '{today}'"),
+        &format!("setoran WHERE recorded_on = '{today}'"),
+        &format!("payments WHERE paid_on >= '{today}'"),
+        // Nothing happens before the santri is there.
+        "santri s JOIN bills b ON b.santri_id = s.id WHERE b.period || '-01' < s.entry_date",
+        "santri s JOIN bills b ON b.santri_id = s.id JOIN payments p ON p.bill_id = b.id \
+         WHERE p.paid_on < s.entry_date",
+        "santri s JOIN setoran t ON t.santri_id = s.id WHERE t.recorded_on < s.entry_date",
+        &format!(
+            "santri s JOIN transfer_proofs t ON t.santri_id = s.id WHERE {sent} < s.entry_date"
+        ),
+        // Nobody pays a bill before there is one.
+        &format!(
+            "payments p JOIN bills b ON b.id = p.bill_id WHERE p.created_at < b.created_at \
+             OR p.paid_on < {billed} OR p.paid_on > {paid}"
+        ),
+        "transfer_proofs WHERE decided_at < created_at",
+        "payments p JOIN transfer_proofs t ON t.id = p.proof_id WHERE p.created_at < t.created_at",
+        "payments WHERE cancelled_at < created_at",
+        // Only who agreed gets messages, and nobody after saying stop.
+        "wa_outbox o JOIN guardians g ON g.id = o.guardian_id \
+         WHERE o.kind <> 'balasan' AND (g.opt_in_at IS NULL OR o.created_at < g.opt_in_at)",
+        "wa_outbox o JOIN wa_inbox i ON i.guardian_id = o.guardian_id \
+         WHERE i.body = 'BERHENTI' AND o.kind <> 'balasan' AND o.created_at > i.received_at",
+        // The classes are for those of 12, 13 and 14 on the first of July.
+        "santri s JOIN classes c ON c.id = s.class_id, academic_years y WHERE y.active = 1 \
+         AND strftime('%Y', y.start_date) - strftime('%Y', s.birth_date) <> \
+             CASE substr(c.name, 1, instr(c.name, ' ') - 1) \
+             WHEN 'VII' THEN 12 WHEN 'VIII' THEN 13 ELSE 14 END",
+        "santri WHERE strftime('%Y', entry_date) - strftime('%Y', birth_date) <> 12",
+        // Who graduated is older than all who are here, and had three years.
+        "santri WHERE status = 'lulus' AND (date(entry_date, '+3 years') > date(created_at) \
+         OR strftime('%Y', birth_date) >= \
+            (SELECT MIN(strftime('%Y', birth_date)) FROM santri WHERE status = 'aktif'))",
+        // Brothers and sisters.
+        "santri a JOIN santri_guardians k ON k.santri_id = a.id \
+         JOIN santri_guardians l ON l.guardian_id = k.guardian_id AND l.santri_id <> a.id \
+         JOIN santri b ON b.id = l.santri_id WHERE k.relation <> l.relation \
+         OR abs(julianday(a.birth_date) - julianday(b.birth_date)) < 300",
+        "guardians g JOIN users u ON u.full_name LIKE '%' || g.full_name",
+    ] {
+        assert_eq!(count(pool, wrong).await, 0, "{today}: {wrong}");
     }
-    let early = today - Duration::days(56);
-    let early = format!("setoran WHERE recorded_on < '{early}'");
-    assert_eq!(count(pool, &early).await, 0);
-    // Nobody pays a bill before there is one.
-    let early = "payments p JOIN bills b ON b.id = p.bill_id \
-                 WHERE p.paid_on < b.period || '-01' OR p.created_at < b.created_at";
-    assert_eq!(count(pool, early).await, 0);
 
-    // No time is that of the building, which is another day than `today` in
-    // `works_on_any_day`.
-    let end = db::timestamp((today + Duration::DAY).midnight().assume_utc()).unwrap();
-    let start = db::timestamp((today - Duration::days(1200)).midnight().assume_utc()).unwrap();
+    // The pondok began first of all, and nothing is later than the beginning of
+    // `today`, whenever the program is started on it.
+    let midnight = today.midnight().assume_offset(clock::Zone::Wib.offset());
+    let end = db::timestamp(midnight + Duration::MINUTE).unwrap();
+    let start = &texts(pool, "SELECT created_at FROM pondok_profile").await[0];
     for table in tables(pool).await {
         let columns = format!(
             "SELECT name FROM pragma_table_info('{table}') WHERE name LIKE '%\\_at' ESCAPE '\\'"
@@ -279,12 +322,10 @@ async fn the_sample_has_what_the_table_says() {
     assert_eq!(files(&sample().await.root), all);
 }
 
-#[tokio::test]
-async fn the_bills_are_paid_as_the_table_says() {
-    let (_tmp, pool, today) = copy().await;
+async fn assert_paid_shares(pool: &SqlitePool, today: Date) {
     let periods = three_periods(today);
     let billed = texts(
-        &pool,
+        pool,
         "SELECT DISTINCT b.period FROM bills b JOIN fee_types f ON f.id = b.fee_type_id \
          WHERE f.recurrence = 'bulanan' ORDER BY 1",
     )
@@ -292,10 +333,20 @@ async fn the_bills_are_paid_as_the_table_says() {
     assert_eq!(billed, periods);
     for (period, paid) in [(&periods[0], 85..=95), (&periods[2], 35..=45)] {
         let monthly = format!("bills WHERE period = '{period}' AND title <> 'Daftar ulang'");
-        let all = count(&pool, &monthly).await;
-        let done = count(&pool, &format!("{monthly} AND status = 'lunas'")).await;
+        let all = count(pool, &monthly).await;
+        let done = count(pool, &format!("{monthly} AND status = 'lunas'")).await;
         assert!(paid.contains(&(done * 100 / all)), "{period}: {done}/{all}");
     }
+    // The office is not open at night.
+    let hour = "strftime('%H', created_at, '+7 hours')";
+    let night = format!("payments WHERE {hour} NOT BETWEEN '07' AND '16'");
+    assert_eq!(count(pool, &night).await, 0, "{today}");
+}
+
+#[tokio::test]
+async fn the_bills_are_paid_as_the_table_says() {
+    let (_tmp, pool, today) = copy().await;
+    assert_paid_shares(&pool, today).await;
 }
 
 /// Nothing is left for the background work to add or send.
@@ -323,6 +374,9 @@ async fn works_on_any_day() {
         date!(2028 - 02 - 29),
         date!(2027 - 03 - 31),
         date!(2026 - 12 - 31),
+        date!(2027 - 07 - 01),
+        date!(2027 - 07 - 15),
+        date!(2027 - 08 - 31),
     ] {
         builds.spawn(async move {
             let tmp = tempfile::tempdir().unwrap();
@@ -330,8 +384,7 @@ async fn works_on_any_day() {
             seed::build(&target, today).await.unwrap();
             let pool = db::connect(&target).await.unwrap();
             assert_sound(&pool, today).await;
-            let billed = texts(&pool, "SELECT DISTINCT period FROM bills ORDER BY 1").await;
-            assert_eq!(billed, three_periods(today));
+            assert_paid_shares(&pool, today).await;
             assert_eq!(count(&pool, "santri WHERE status = 'aktif'").await, 120);
             assert!(count(&pool, "bills WHERE status = 'lunas'").await > 400);
             let year = format!(
@@ -592,8 +645,23 @@ async fn a_failed_reset_changes_nothing() {
     let photos = files(&app.state.data_dir.uploads);
 
     let today = sample().await.today;
-    let failed = reset::reset_checked(&app.state, today, || anyhow::bail!("listrik mati")).await;
+    let failed = reset::reset_checked(
+        &app.state,
+        today,
+        |_| Ok(()),
+        || anyhow::bail!("listrik mati"),
+    )
+    .await;
     assert_eq!(failed.unwrap_err().to_string(), "listrik mati");
+    // The photos must be safe on the disk before the data that names them.
+    let failed = reset::reset_checked(
+        &app.state,
+        today,
+        |_| anyhow::bail!("disk rusak"),
+        || panic!("the data was taken over all the same"),
+    )
+    .await;
+    assert_eq!(failed.unwrap_err().root_cause().to_string(), "disk rusak");
 
     assert_same(&content(&app.state.pool).await, &before);
     assert_eq!(files(&app.state.data_dir.uploads), photos);
@@ -654,6 +722,11 @@ async fn only_one_reset_at_a_time() {
         app.post_form("/demo/reset", &[]),
         app.post_form("/demo/reset", &[])
     );
+    // Either may come first.
+    let (one, two) = match one.status {
+        StatusCode::OK => (two, one),
+        _ => (one, two),
+    };
     assert_to_login(&one);
     assert_eq!(two.status, StatusCode::OK);
     assert!(two.body.contains("Reset sedang berjalan"), "{}", two.body);

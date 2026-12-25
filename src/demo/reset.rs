@@ -9,9 +9,9 @@ use anyhow::Context;
 use sqlx::{AssertSqlSafe, Connection, SqliteConnection};
 use time::Date;
 
-use super::{Work, move_photos, seed};
+use super::{SyncFolder, Work, move_photos, seed};
 use crate::app::AppState;
-use crate::backup;
+use crate::backup::{self, archive};
 use crate::finance::bills::Refused;
 
 const RUNNING: &str = "Reset sedang berjalan. Tunggu sebentar.";
@@ -28,14 +28,16 @@ const TABLES: &str = "sqlite_master WHERE type = 'table' AND name <> '_sqlx_migr
 /// nothing. Everybody is logged out by it. A [`Refused`] error holds a message
 /// for the user.
 pub async fn reset(state: &AppState, today: Date) -> anyhow::Result<()> {
-    reset_checked(state, today, || Ok(())).await
+    reset_checked(state, today, archive::sync_folder, || Ok(())).await
 }
 
-/// [`reset`] that is given up if `before_commit` fails, for tests.
+/// [`reset`] that is given up if `sync_folder`, which makes the names of the new
+/// photos survive a power cut, or `before_commit` after it fails, for tests.
 #[doc(hidden)]
 pub async fn reset_checked(
     state: &AppState,
     today: Date,
+    sync_folder: SyncFolder,
     before_commit: impl FnOnce() -> anyhow::Result<()> + Send,
 ) -> anyhow::Result<()> {
     let demo = state.demo.as_ref().context("bukan mode demo")?;
@@ -61,7 +63,9 @@ pub async fn reset_checked(
     let uploads = state.data_dir.uploads.clone();
     let (from, to) = (work.0.uploads.clone(), uploads.clone());
     // Their names are new, so they are in nobody's way before the data is there.
-    let (photos, moved) = tokio::task::spawn_blocking(move || move_photos(&from, &to)).await?;
+    // They are safe on the disk before the data, and that before the old ones go.
+    let (photos, moved) =
+        tokio::task::spawn_blocking(move || move_photos(&from, &to, sync_folder)).await?;
     let swapped = match moved {
         Ok(()) => swap(state, &work.0.db_path, before_commit).await,
         Err(error) => Err(error),
