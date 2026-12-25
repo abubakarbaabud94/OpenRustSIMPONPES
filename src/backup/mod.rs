@@ -52,6 +52,12 @@ const OVERDUE_AFTER: time::Duration = time::Duration::hours(48);
 /// files. One program holds a data folder, so a lock inside it is enough.
 static BUSY: Mutex<()> = Mutex::const_new(());
 
+/// Keeps every backup waiting while the result is held; `None` if one is being
+/// made.
+pub(crate) fn hold_off() -> Option<MutexGuard<'static, ()>> {
+    BUSY.try_lock().ok()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     /// Made every day.

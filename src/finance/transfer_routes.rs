@@ -696,10 +696,15 @@ async fn photo(
                 .into());
         }
     };
+    // After a reset of the demo, another photo may have the same address.
+    let caching = match state.demo {
+        Some(_) => "no-store",
+        None => "private, max-age=3600",
+    };
     let headers = [
         (header::CONTENT_TYPE, kind),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        (header::CACHE_CONTROL, "private, max-age=3600"),
+        (header::CACHE_CONTROL, caching),
     ];
     Ok((headers, bytes).into_response())
 }

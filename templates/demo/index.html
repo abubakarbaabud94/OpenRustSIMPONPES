@@ -7,4 +7,16 @@
 <h2>Akun contoh</h2>
 {% include "demo/akun.html" %}
 <p><a class="button" href="/">Buka program</a></p>
+{% if let Some(user) = user %}
+{% if user.is_admin() %}
+<h2>Mulai lagi dari awal</h2>
+{% if let Some(error) = error %}
+<p class="error" role="alert">{{ error }}</p>
+{% endif %}
+<p>Semua yang diubah di demo ini hilang, data contoh kembali seperti semula, dan semua orang harus login lagi. Data asli pondok tidak tersentuh.</p>
+<form method="post" action="/demo/reset">
+  <button type="submit">Kembalikan data contoh</button>
+</form>
+{% endif %}
+{% endif %}
 {% endblock %}

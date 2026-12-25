@@ -8,6 +8,7 @@ use std::future::IntoFuture;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -110,8 +111,14 @@ pub fn block_on<F: Future>(work: F) -> anyhow::Result<F::Output> {
 /// Serves until `stop` is cancelled. Runs the cycle again when a restart is
 /// requested. If the program already runs on this data folder, this only opens
 /// the browser there, or fails if it is a service.
-pub async fn run(options: ServeOptions, stop: CancellationToken) -> anyhow::Result<()> {
-    run_observed(options, stop, |_| {}).await
+///
+/// Boxed, so that the server is compiled here only. As an `async fn` it would be
+/// compiled into the program again, which makes that much larger.
+pub fn run(
+    options: ServeOptions,
+    stop: CancellationToken,
+) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send>> {
+    Box::pin(run_observed(options, stop, |_| {}))
 }
 
 /// [`run`], telling `observe` about each cycle once it serves, for tests.
@@ -176,6 +183,13 @@ pub async fn run_observed(
         if applied.is_some() {
             say!("Backup sudah dipulihkan.");
         }
+        if demo {
+            tokio::select! {
+                biased;
+                () = stop.cancelled() => return Ok(()),
+                prepared = demo::prepare(&site.data_dir) => prepared?,
+            }
+        }
         let pool = cycle(&site, &lifecycle, first, open_browser, &observe).await?;
         if stop.is_cancelled() || !lifecycle.restart.load(Ordering::SeqCst) {
             return Ok(());
@@ -197,7 +211,7 @@ async fn cycle(
     let (data_dir, port) = (&site.data_dir, site.port);
     let pool = db::connect(data_dir).await?;
     if site.demo {
-        demo::fill(&pool).await?;
+        demo::check_open(&pool).await?;
     }
     let setup_code = if setup::is_done(&pool).await? {
         SetupCode::none()

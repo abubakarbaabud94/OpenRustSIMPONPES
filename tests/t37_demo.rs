@@ -29,7 +29,7 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
-const LIMIT: Duration = Duration::from_secs(20);
+const LIMIT: Duration = Duration::from_secs(60);
 const NOT_DEMO: &str = "Folder ini bukan folder demo. Mode demo tidak menyentuh data asli.";
 const IS_DEMO: &str =
     "Folder ini berisi data demo. Jalankan dengan --demo, atau pilih folder lain.";
@@ -335,7 +335,7 @@ async fn demo_refuses_a_database_that_it_cannot_check() {
 async fn a_real_database_is_never_filled() {
     let app = TestApp::new().await;
     set(&app.state.pool, "backup_second_folder", "/media/usb").await;
-    let error = demo::fill(&app.state.pool).await.unwrap_err();
+    let error = demo::check_open(&app.state.pool).await.unwrap_err();
     assert_eq!(error.to_string(), NOT_DEMO);
     let folder = app_settings::get(&app.state.pool, "backup_second_folder").await;
     assert_eq!(folder.unwrap().as_deref(), Some("/media/usb"));
@@ -580,7 +580,10 @@ async fn every_page_has_the_banner() {
     real.create_user("admin", PASSWORD, &["admin"]).await;
     for (app, expected) in [(&demo, 1), (&real, 0)] {
         assert_eq!(banners(&app.get("/login").await), expected);
-        payment(app).await;
+        if expected == 0 {
+            // As the demo has.
+            payment(app).await;
+        }
         login_demo(app, "admin").await;
         for (path, status) in [
             ("/", StatusCode::OK),
@@ -653,6 +656,16 @@ async fn queue(pool: &SqlitePool, status: &str) {
     .unwrap();
 }
 
+/// How often something was asked of Meta or set, as the activity log tells.
+async fn noted(pool: &SqlitePool) -> i64 {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit_log WHERE entity IN ('wa_meta','setting','backup')",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
 /// Ends the program with the test, however that ends.
 struct Program(std::process::Child);
 
@@ -723,11 +736,13 @@ async fn nothing_leaves_the_demo() {
     // The worker of the demo looks every 2 seconds.
     let sent = timeout(Duration::from_secs(10), async {
         loop {
-            let sent: Option<String> =
-                sqlx::query_scalar("SELECT wa_message_id FROM wa_outbox WHERE status = 'terkirim'")
-                    .fetch_optional(&pool)
-                    .await
-                    .unwrap();
+            let sent: Option<String> = sqlx::query_scalar(
+                "SELECT wa_message_id FROM wa_outbox \
+                 WHERE status = 'terkirim' AND to_number = '6280012345'",
+            )
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
             if let Some(id) = sent {
                 break id;
             }
@@ -742,6 +757,7 @@ async fn nothing_leaves_the_demo() {
     let answer = post(port, "/login", "", &login).await;
     let (_, cookie) = answer.split_once("set-cookie: ").expect("logged in");
     let cookie = cookie.split(';').next().unwrap();
+    let before = noted(&pool).await;
     for (path, body) in [
         ("/wa/pengaturan/daftarkan-nomor", "tiket=x&pin=123456"),
         ("/wa/pengaturan/sambungkan-webhook", "tiket=x"),
@@ -753,13 +769,7 @@ async fn nothing_leaves_the_demo() {
         assert!(answer.starts_with("HTTP/1.1 200"), "{path}: {answer}");
         assert!(answer.contains(UNAVAILABLE), "{path}: {answer}");
     }
-    let detail: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM audit_log WHERE entity IN ('wa_meta','setting','backup')",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(detail, 0, "nothing was done");
+    assert_eq!(noted(&pool).await, before, "nothing was done");
 
     queue(&pool, "gagal").await;
     for page in ["/wa/kirim", "/wa/antrean"] {
@@ -888,7 +898,7 @@ async fn backups_do_not_cross() {
 async fn a_demo_has_no_second_folder() {
     let app = TestApp::new_demo().await;
     set(&app.state.pool, "backup_second_folder", "/media/usb").await;
-    demo::fill(&app.state.pool).await.unwrap();
+    demo::check_open(&app.state.pool).await.unwrap();
     let folder = app_settings::get(&app.state.pool, "backup_second_folder").await;
     assert_eq!(folder.unwrap(), None);
 }

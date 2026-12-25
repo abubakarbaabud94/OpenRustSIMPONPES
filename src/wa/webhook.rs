@@ -653,6 +653,11 @@ pub(super) async fn receive(
     let (stored, result) = oneshot::channel();
     let lifecycle = state.lifecycle.clone();
     lifecycle.spawn(async move {
+        // The request may end before this does.
+        let _in_use = match &state.demo {
+            Some(demo) => Some(demo.in_use().await),
+            None => None,
+        };
         let ingested = ingest(&state, &payload, OffsetDateTime::now_utc()).await;
         // Nobody may be waiting any more.
         let _ = stored.send(ingested.failed);

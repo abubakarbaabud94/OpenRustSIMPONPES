@@ -27,7 +27,7 @@ const MAX_AMOUNT: i64 = 1_000_000_000;
 /// The longest reason of a rejection, in characters.
 const MAX_REASON_CHARS: usize = 200;
 /// The folder of the photos, below `uploads`.
-const FOLDER: &str = "bukti";
+pub(crate) const FOLDER: &str = "bukti";
 
 /// The image types that are accepted: file extension and `Content-Type`.
 const TYPES: [(&str, &str); 3] = [
@@ -346,6 +346,17 @@ pub async fn accept(
     acceptance: Acceptance,
 ) -> Result<Vec<i64>, TransferError> {
     let today = clock::local_today(settings::zone(pool).await?);
+    accept_on(pool, actor, proof_id, acceptance, today).await
+}
+
+/// [`accept`] as if it were done on `today`.
+pub(crate) async fn accept_on(
+    pool: &SqlitePool,
+    actor: i64,
+    proof_id: i64,
+    acceptance: Acceptance,
+    today: Date,
+) -> Result<Vec<i64>, TransferError> {
     let Acceptance {
         received_amount,
         santri_id,

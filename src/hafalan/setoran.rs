@@ -87,6 +87,16 @@ pub async fn record(
     new: NewSetoran,
 ) -> Result<i64, SetoranError> {
     let today = clock::local_today(app_settings::zone(pool).await?);
+    record_on(pool, actor, new, today).await
+}
+
+/// [`record`] as if it were done on `today`.
+pub(crate) async fn record_on(
+    pool: &SqlitePool,
+    actor: &CurrentUser,
+    new: NewSetoran,
+    today: Date,
+) -> Result<i64, SetoranError> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     if !santri::visible_for_hafalan_in(&mut tx, actor, new.santri_id).await? {
         return Err(SetoranError::Forbidden);

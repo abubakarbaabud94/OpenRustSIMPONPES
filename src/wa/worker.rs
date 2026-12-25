@@ -88,6 +88,11 @@ pub fn spawn(state: AppState) -> JoinHandle<()> {
                 // The first tick is immediate.
                 _ = interval.tick() => {}
             }
+            // What is sent must still be there when that is written down.
+            let _in_use = match &state.demo {
+                Some(demo) => Some(demo.in_use().await),
+                None => None,
+            };
             let now = OffsetDateTime::now_utc();
             if let Err(error) = tick_until(&state.pool, state.wa.as_ref(), now, &stop).await {
                 say_error!("failed to send WhatsApp messages: {error:?}");

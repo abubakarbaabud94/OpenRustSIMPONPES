@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
@@ -15,13 +16,57 @@ use openrustsimponpes::auth::{password, session};
 use openrustsimponpes::backup::restore::{self, Applied};
 use openrustsimponpes::config::{self, DataDir};
 use openrustsimponpes::db;
-use openrustsimponpes::demo::{self, Demo};
+use openrustsimponpes::demo::{self, Demo, seed};
+use openrustsimponpes::finance::clock;
 use openrustsimponpes::server::Lifecycle;
 use openrustsimponpes::setup::code::SetupCode;
 use openrustsimponpes::wa::transport::{FakeTransport, Transport};
 use tempfile::TempDir;
-use time::OffsetDateTime;
+use time::{Date, OffsetDateTime};
+use tokio::sync::OnceCell;
 use tower::ServiceExt;
+
+static SAMPLE: OnceCell<Sample> = OnceCell::const_new();
+
+/// A folder as [`seed::build`] makes it, not to be changed.
+pub struct Sample {
+    pub root: PathBuf,
+    /// The day it was made for.
+    pub today: Date,
+}
+
+/// The example data of today, built once for all tests of a program. It stays
+/// in the build folder, where the next run replaces it.
+pub async fn sample() -> &'static Sample {
+    SAMPLE
+        .get_or_init(|| async {
+            let program = std::env::current_exe().expect("own path");
+            let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+                .join("contoh")
+                .join(program.file_stem().expect("own name"));
+            if root.exists() {
+                std::fs::remove_dir_all(&root).expect("old sample");
+            }
+            let today = clock::local_today(clock::Zone::Wib);
+            let target = DataDir::new(root.clone());
+            seed::build(&target, today).await.expect("example data");
+            Sample { root, today }
+        })
+        .await
+}
+
+pub fn copy_folder(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("folder");
+    for entry in std::fs::read_dir(from).expect("folder to copy") {
+        let entry = entry.expect("entry");
+        let (path, target) = (entry.path(), to.join(entry.file_name()));
+        if path.is_dir() {
+            copy_folder(&path, &target);
+        } else {
+            std::fs::copy(&path, &target).expect("copy");
+        }
+    }
+}
 
 pub struct TestResponse {
     pub status: StatusCode,
@@ -74,10 +119,10 @@ impl TestApp {
         }
         data_dir.ensure().expect("data dir");
         config::load_or_create(&data_dir).expect("config");
-        let pool = db::connect(&data_dir).await.expect("database");
         if demo {
-            demo::fill(&pool).await.expect("example data");
+            copy_folder(&sample().await.root, &data_dir.root);
         }
+        let pool = db::connect(&data_dir).await.expect("database");
         let demo = demo.then(|| Arc::new(Demo::default()));
         let wa = Arc::new(FakeTransport::default());
         let state = AppState {

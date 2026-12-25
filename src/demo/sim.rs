@@ -33,6 +33,11 @@ impl SimTransport {
         id
     }
 
+    /// Drops all photos, when the messages they came with are gone.
+    pub(super) fn forget_photos(&self) {
+        self.photos().clear();
+    }
+
     fn take_photo(&self, id: &str) -> Option<Vec<u8>> {
         let mut photos = self.photos();
         let index = photos.iter().position(|(photo, _)| photo == id)?;

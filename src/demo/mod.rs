@@ -2,9 +2,14 @@
 //! data folder of its own, which the file `demo` marks; its database says so as
 //! well. Neither the demo nor the real program starts on what is the other's.
 
+mod photo;
+pub mod reset;
 pub mod routes;
+pub mod seed;
 pub mod sim;
 
+use std::collections::HashSet;
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
 use std::path::Path;
@@ -12,18 +17,17 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use axum::body::{Body, to_bytes};
-use axum::extract::Request;
+use axum::extract::{Request, State};
 use axum::http::{HeaderMap, header};
 use axum::middleware::Next;
 use axum::response::Response;
 use sqlx::{SqliteConnection, SqlitePool};
-use time::OffsetDateTime;
+use tokio::sync::{Mutex, RwLock, RwLockReadGuard};
 
-use crate::auth::password;
 use crate::backup::{SECOND_FOLDER_KEY, archive};
 use crate::config::DataDir;
 use crate::error::AppError;
-use crate::finance::settings;
+use crate::finance::{clock, settings, transfers};
 use crate::service::real_path;
 use crate::{db, lock, setup};
 use sim::SimTransport;
@@ -76,6 +80,19 @@ const UNCHECKED: &str = "Database di folder ini tidak bisa diperiksa, jadi mode 
 #[derive(Default)]
 pub struct Demo {
     pub sim: Arc<SimTransport>,
+    /// Held by a reset while it takes over the data, and shared by all who read
+    /// or change it. The reset never queues for it, so whoever has a share may
+    /// take another.
+    using: RwLock<()>,
+    /// Held by a reset from its beginning to its end.
+    resetting: Mutex<()>,
+}
+
+impl Demo {
+    /// Keeps a reset from replacing the data while the result is held.
+    pub async fn in_use(&self) -> RwLockReadGuard<'_, ()> {
+        self.using.read().await
+    }
 }
 
 /// Refuses a folder of the other kind, before anything is written. The demo only
@@ -229,51 +246,107 @@ pub(crate) async fn is_marked_in(conn: &mut SqliteConnection) -> anyhow::Result<
     Ok(settings::get_in(conn, KEY).await?.as_deref() == Some("1"))
 }
 
-/// Puts the example data into a new database of the demo, all or nothing. Fails
-/// for a real one, which may have come after [`check_database`], as by a restore.
-pub async fn fill(pool: &SqlitePool) -> anyhow::Result<()> {
-    let done = setup::is_done(pool).await?;
-    if done {
-        let marked = is_marked_in(&mut *pool.acquire().await?).await?;
-        anyhow::ensure!(marked, NOT_DEMO);
+/// A folder below `tmp` that goes away again, with the paths of a data folder.
+struct Work(DataDir);
+
+impl Work {
+    fn new(data_dir: &DataDir) -> Self {
+        let name = format!("contoh-{:032x}", rand::random::<u128>());
+        Self(DataDir::new(data_dir.tmp.join(name)))
     }
+}
+
+impl Drop for Work {
+    fn drop(&mut self) {
+        match fs::remove_dir_all(&self.0.root) {
+            Err(error) if error.kind() != ErrorKind::NotFound => {
+                say_error!("failed to delete {}: {error}", self.0.root.display());
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Puts the example data in a folder that has none, before the database is
+/// opened. It is made elsewhere and gets its name last of all, so that a start
+/// that was broken off is simply begun again. Only after [`check_database`], by
+/// the program that holds the folder.
+pub async fn prepare(data_dir: &DataDir) -> anyhow::Result<()> {
+    if kind_of(data_dir).await.context(UNCHECKED)? != Kind::New {
+        return Ok(());
+    }
+    say!("Menyiapkan data contoh. Ini hanya sekali, tunggu sebentar...");
+    let work = Work::new(data_dir);
+    seed::build(&work.0, clock::local_today(clock::Zone::Wib)).await?;
+    let data_dir = data_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        // What an unfinished start left. Its log would be taken for that of the
+        // new database.
+        for end in ["", "-wal", "-shm", "-journal"] {
+            let mut path = data_dir.db_path.clone().into_os_string();
+            path.push(end);
+            match fs::remove_file(&path) {
+                Err(error) if error.kind() != ErrorKind::NotFound => {
+                    return Err(error).context("gagal menghapus database yang belum selesai");
+                }
+                _ => {}
+            }
+        }
+        reset::remove_photos(&data_dir.uploads, |_| true);
+        move_photos(&work.0.uploads, &data_dir.uploads).1?;
+        // Written without waiting for the disk so far.
+        File::options()
+            .write(true)
+            .open(&work.0.db_path)?
+            .sync_all()?;
+        fs::rename(&work.0.db_path, &data_dir.db_path).context("gagal menyimpan data contoh")?;
+        archive::sync_folder(&data_dir.root)
+    })
+    .await?
+}
+
+/// Moves the photos of the example to `uploads`. Returns the names of those that
+/// are to go there, also if that fails halfway.
+fn move_photos(from: &Path, uploads: &Path) -> (HashSet<OsString>, anyhow::Result<()>) {
+    let mut names = HashSet::new();
+    let mut work = || {
+        let (from, to) = (
+            from.join(transfers::FOLDER),
+            uploads.join(transfers::FOLDER),
+        );
+        fs::create_dir_all(&to)?;
+        for entry in fs::read_dir(from)? {
+            let entry = entry?;
+            names.insert(entry.file_name());
+            fs::rename(entry.path(), to.join(entry.file_name()))?;
+        }
+        anyhow::Ok(())
+    };
+    let moved = work().context("gagal menyimpan foto contoh");
+    (names, moved)
+}
+
+/// Fails for a real database, which may have come after [`check_database`], as
+/// by a restore.
+pub async fn check_open(pool: &SqlitePool) -> anyhow::Result<()> {
+    let marked = is_marked_in(&mut *pool.acquire().await?).await?;
+    anyhow::ensure!(marked, NOT_DEMO);
     // The page does not take one, but a backup may bring it along.
     sqlx::query("DELETE FROM app_settings WHERE key = ?")
         .bind(SECOND_FOLDER_KEY)
         .execute(pool)
         .await?;
-    if done {
-        return Ok(());
-    }
-    let hash = tokio::task::spawn_blocking(|| password::hash(PASSWORD)).await??;
-    let now = db::timestamp(OffsetDateTime::now_utc())?;
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    settings::set_in(&mut tx, KEY, "1").await?;
-    sqlx::query("INSERT INTO pondok_profile(id, name, created_at) VALUES (1, ?, ?)")
-        .bind("Pondok Contoh Al-Hidayah")
-        .bind(&now)
-        .execute(&mut *tx)
-        .await?;
-    for account in &ACCOUNTS {
-        let id = sqlx::query(
-            "INSERT INTO users(username, full_name, password_hash, created_at) \
-             VALUES (?, ?, ?, ?)",
-        )
-        .bind(account.username)
-        .bind(format!("Contoh {}", account.username))
-        .bind(&hash)
-        .bind(&now)
-        .execute(&mut *tx)
-        .await?
-        .last_insert_rowid();
-        sqlx::query("INSERT INTO user_roles(user_id, role) VALUES (?, ?)")
-            .bind(id)
-            .bind(account.role)
-            .execute(&mut *tx)
-            .await?;
-    }
-    tx.commit().await?;
     Ok(())
+}
+
+/// Lets a reset wait for each request, and each request for a reset that takes
+/// over its data. The reset itself is not counted.
+pub async fn take_turns(State(demo): State<Arc<Demo>>, request: Request, next: Next) -> Response {
+    let _in_use = match request.uri().path() {
+        routes::RESET_PATH => None,
+        _ => Some(demo.in_use().await),
+    };
+    next.run(request).await
 }
 
 /// Puts [`NOTICE`] at the top of every whole page. Only HTML is read into

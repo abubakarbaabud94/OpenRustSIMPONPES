@@ -55,7 +55,7 @@ pub struct AppState {
 }
 
 pub fn build_router(state: AppState) -> Router {
-    let in_demo = state.demo.is_some();
+    let demo = state.demo.clone();
     let mut router = Router::new()
         .route("/", get(auth_routes::home))
         .route(
@@ -95,7 +95,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(tunnel_routes::router())
         .route("/health", get(health))
         .route("/static/{*path}", get(assets::serve));
-    if in_demo {
+    if demo.is_some() {
         router = router.merge(demo::routes::router());
     }
     let router = router
@@ -108,11 +108,12 @@ pub fn build_router(state: AppState) -> Router {
         // Outside all of the above: a refused request reaches nothing else.
         .layer(middleware::from_fn(csrf::refuse_cross_site))
         .with_state(state);
-    if in_demo {
-        // Outermost, so that no page is without it.
-        router.layer(middleware::from_fn(demo::add_banner))
-    } else {
-        router
+    match demo {
+        Some(demo) => router
+            .layer(middleware::from_fn_with_state(demo, demo::take_turns))
+            // Outermost, so that no page is without it.
+            .layer(middleware::from_fn(demo::add_banner)),
+        None => router,
     }
 }
 

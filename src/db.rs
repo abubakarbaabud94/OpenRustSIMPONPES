@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use sqlx::migrate::Migrator;
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::{SqliteConnection, SqlitePool};
 use time::format_description::well_known::{Iso8601, Rfc3339};
 use time::{Date, OffsetDateTime, UtcOffset};
@@ -34,6 +34,22 @@ pub async fn connect(data_dir: &DataDir) -> anyhow::Result<SqlitePool> {
         .run(&pool)
         .await
         .context("gagal menjalankan migrasi database")?;
+    Ok(pool)
+}
+
+/// Creates the database of a folder that is thrown away if anything goes wrong:
+/// nothing is synced, and no log is left beside it. One connection does all, so
+/// code that needs a second one inside a transaction hangs.
+pub(crate) async fn create_unsafe(data_dir: &DataDir) -> anyhow::Result<SqlitePool> {
+    let options = options(data_dir)
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Memory)
+        .synchronous(SqliteSynchronous::Off);
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await?;
+    MIGRATOR.run(&pool).await?;
     Ok(pool)
 }
 

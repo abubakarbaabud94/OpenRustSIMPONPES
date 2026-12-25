@@ -126,6 +126,17 @@ pub async fn generate_for(
     actor: i64,
     spec: GroupSpec,
 ) -> anyhow::Result<GenerateReport> {
+    let today = clock::local_today(settings::zone(pool).await?);
+    generate_for_on(pool, actor, spec, today).await
+}
+
+/// [`generate_for`] as if it were done on `today`.
+pub(crate) async fn generate_for_on(
+    pool: &SqlitePool,
+    actor: i64,
+    spec: GroupSpec,
+    today: Date,
+) -> anyhow::Result<GenerateReport> {
     if !clock::valid_period(&spec.period) {
         return Err(Refused("Pilih bulan tagihan").into());
     }
@@ -136,9 +147,6 @@ pub async fn generate_for(
     if spec.gross_amount.is_some_and(|amount| amount <= 0) {
         return Err(Refused("Nominal harus lebih dari 0").into());
     }
-    // Read before the transaction, which then needs no other connection.
-    let today_period = current_period(pool).await?;
-
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let fee = fees::find_in(&mut tx, spec.fee_type_id)
         .await?
@@ -148,7 +156,7 @@ pub async fn generate_for(
     }
     let period = match fee.recurrence {
         Recurrence::Bulanan => spec.period,
-        Recurrence::Sekali => today_period,
+        Recurrence::Sekali => clock::period_of(today),
     };
     let title = match (title, fee.recurrence) {
         ("", Recurrence::Bulanan) => format!("{} {}", fee.name, clock::period_label(&period)),
