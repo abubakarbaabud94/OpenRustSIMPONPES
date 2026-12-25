@@ -475,7 +475,7 @@ pub(super) fn publish(
 }
 
 /// Makes the names in a folder survive a power cut. Windows has no such call.
-pub(super) fn sync_folder(folder: &Path) -> anyhow::Result<()> {
+pub(crate) fn sync_folder(folder: &Path) -> anyhow::Result<()> {
     #[cfg(unix)]
     {
         let synced = File::open(folder).and_then(|folder| folder.sync_all());

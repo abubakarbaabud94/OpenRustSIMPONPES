@@ -480,6 +480,7 @@ fn serve_until_stopped(handle: &ServiceStatusHandle) -> anyhow::Result<()> {
         port: None,
         open_browser: false,
         as_service: true,
+        demo: false,
     };
     server::block_on(async {
         let mut server = std::pin::pin!(server::run(options, STOP.clone()));

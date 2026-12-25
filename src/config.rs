@@ -38,17 +38,24 @@ impl DataDir {
 
     /// Creates the data folder and its subfolders.
     pub fn ensure(&self) -> anyhow::Result<()> {
-        let failed = |dir: &Path| format!("gagal membuat folder {}", dir.display());
+        self.ensure_root()?;
+        for dir in [&self.uploads, &self.backups, &self.tmp] {
+            fs::create_dir_all(dir)
+                .with_context(|| format!("gagal membuat folder {}", dir.display()))?;
+        }
+        Ok(())
+    }
+
+    /// Creates the data folder alone.
+    pub(crate) fn ensure_root(&self) -> anyhow::Result<()> {
         // An existing one keeps the rights it has.
         if !self.root.is_dir()
             && let Err(error) = create_root(&self.root)
             // Another program may have made it just now.
             && !self.root.is_dir()
         {
-            return Err(error).with_context(|| failed(&self.root));
-        }
-        for dir in [&self.uploads, &self.backups, &self.tmp] {
-            fs::create_dir_all(dir).with_context(|| failed(dir))?;
+            return Err(error)
+                .with_context(|| format!("gagal membuat folder {}", self.root.display()));
         }
         Ok(())
     }
@@ -104,14 +111,18 @@ pub fn load(data_dir: &DataDir) -> anyhow::Result<Config> {
 
 /// Reads `config.toml`, writing the default one first if it does not exist.
 pub fn load_or_create(data_dir: &DataDir) -> anyhow::Result<Config> {
+    load_or_create_with(data_dir, Config::default())
+}
+
+/// [`load_or_create`] with another default.
+pub fn load_or_create_with(data_dir: &DataDir, default: Config) -> anyhow::Result<Config> {
     let path = &data_dir.config_file;
     if path.exists() {
         return load(data_dir);
     }
-    let config = Config::default();
-    fs::write(path, toml::to_string(&config)?)
+    fs::write(path, toml::to_string(&default)?)
         .with_context(|| format!("gagal menulis {}", path.display()))?;
-    Ok(config)
+    Ok(default)
 }
 
 #[cfg(test)]

@@ -15,7 +15,14 @@ use axum::response::{IntoResponse, Redirect, Response};
 use crate::app::AppState;
 use crate::error::AppError;
 
-const SESSION_COOKIE: &str = "sid";
+/// The name of the session cookie. Browsers do not keep the cookies of two ports
+/// apart, so that the demo beside the real program needs another one.
+fn session_cookie(state: &AppState) -> &'static str {
+    match state.demo {
+        Some(_) => "sid_demo",
+        None => "sid",
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
@@ -86,14 +93,15 @@ pub fn require(user: &CurrentUser, any_of: &[Role]) -> Result<(), AppError> {
 }
 
 /// The session token sent by the browser, if any.
-fn session_token(headers: &HeaderMap) -> Option<&str> {
+fn session_token<'a>(state: &AppState, headers: &'a HeaderMap) -> Option<&'a str> {
+    let cookie = session_cookie(state);
     headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(';'))
         .filter_map(|pair| pair.trim().split_once('='))
-        .find_map(|(name, value)| (name == SESSION_COOKIE).then_some(value))
+        .find_map(|(name, value)| (name == cookie).then_some(value))
 }
 
 impl FromRequestParts<AppState> for CurrentUser {
@@ -103,7 +111,7 @@ impl FromRequestParts<AppState> for CurrentUser {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        if let Some(token) = session_token(&parts.headers) {
+        if let Some(token) = session_token(state, &parts.headers) {
             let user = session::lookup(&state.pool, token)
                 .await
                 .map_err(|error| AppError::from(error).into_response())?;

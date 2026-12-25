@@ -11,6 +11,7 @@ use serde::Deserialize;
 use super::Reach;
 use crate::app::AppState;
 use crate::auth::{self, CurrentUser, Role};
+use crate::demo;
 use crate::error::AppError;
 
 const PAGE_PATH: &str = "/akses-luar";
@@ -61,6 +62,15 @@ async fn page(state: &AppState, user: &CurrentUser, said: Said<'_>) -> Result<Re
     Ok(Html(html).into_response())
 }
 
+/// The page, saying that the demo does not do this.
+async fn unavailable(state: &AppState, user: &CurrentUser) -> Result<Response, AppError> {
+    let said = Said {
+        error: Some(demo::UNAVAILABLE),
+        ..Said::default()
+    };
+    page(state, user, said).await
+}
+
 #[derive(Default, Deserialize)]
 struct Done {
     #[serde(default)]
@@ -92,6 +102,9 @@ async fn save(
     Form(form): Form<AddressForm>,
 ) -> Result<Response, AppError> {
     auth::require(&user, &[Role::Admin])?;
+    if state.demo.is_some() {
+        return unavailable(&state, &user).await;
+    }
     let typed = form.address.trim();
     let address = match (!typed.is_empty())
         .then(|| super::parse_public_url(typed))
@@ -115,6 +128,9 @@ async fn save(
 /// Checks the saved address. The result is shown once and not stored.
 async fn check(State(state): State<AppState>, user: CurrentUser) -> Result<Response, AppError> {
     auth::require(&user, &[Role::Admin])?;
+    if state.demo.is_some() {
+        return unavailable(&state, &user).await;
+    }
     let Some(address) = super::public_url(&state.pool).await? else {
         let said = Said {
             error: Some("Simpan alamatnya dulu."),

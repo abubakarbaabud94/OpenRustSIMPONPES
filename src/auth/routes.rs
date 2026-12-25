@@ -12,9 +12,8 @@ use axum::{Extension, Form};
 use qrcode::QrCode;
 use qrcode::render::svg;
 use serde::Deserialize;
-use sqlx::SqlitePool;
 
-use super::{CurrentUser, SESSION_COOKIE, password, rate_limit, session, session_token};
+use super::{CurrentUser, password, rate_limit, session, session_cookie, session_token};
 use crate::app::AppState;
 use crate::backup::routes::{Health, RestoreNotice};
 use crate::error::AppError;
@@ -38,6 +37,8 @@ struct LoginPage<'a> {
     user: Option<&'a CurrentUser>,
     username: &'a str,
     error: Option<&'a str>,
+    /// Shows the example accounts.
+    demo: bool,
 }
 
 #[derive(Template)]
@@ -68,12 +69,17 @@ fn render(page: impl Template) -> Result<Response, AppError> {
     Ok(Html(html).into_response())
 }
 
-pub async fn login_page() -> Result<Response, AppError> {
+fn login_form(state: &AppState, username: &str, error: Option<&str>) -> Result<Response, AppError> {
     render(LoginPage {
         user: None,
-        username: "",
-        error: None,
+        username,
+        error,
+        demo: state.demo.is_some(),
     })
+}
+
+pub async fn login_page(State(state): State<AppState>) -> Result<Response, AppError> {
+    login_form(&state, "", None)
 }
 
 pub async fn login(
@@ -85,20 +91,12 @@ pub async fn login(
     let username = form.username.trim();
     // Answered like any wrong login, but neither stored nor hashed.
     if username.len() > MAX_USERNAME_BYTES || form.password.len() > password::MAX_BYTES {
-        return render(LoginPage {
-            user: None,
-            username,
-            error: Some(WRONG_CREDENTIALS),
-        });
+        return login_form(&state, username, Some(WRONG_CREDENTIALS));
     }
     let ip = rate_limit::client_ip(peer.map(|Extension(ConnectInfo(addr))| addr), &headers);
     // Before the password check, which is expensive.
     if !rate_limit::check(&state.pool, username, &ip).await? {
-        return render(LoginPage {
-            user: None,
-            username,
-            error: Some(TOO_MANY_ATTEMPTS),
-        });
+        return login_form(&state, username, Some(TOO_MANY_ATTEMPTS));
     }
     let found: Option<(i64, String)> =
         sqlx::query_as("SELECT id, password_hash FROM users WHERE username = ? AND active = 1")
@@ -121,7 +119,7 @@ pub async fn login(
         Some((user_id, hash)) => {
             session::purge_expired(&state.pool).await?;
             // `None` if the account changed while the password was checked.
-            start_session(&state.pool, user_id, &hash).await?
+            start_session(&state, user_id, &hash).await?
         }
         None => None,
     };
@@ -129,30 +127,26 @@ pub async fn login(
     rate_limit::record(&state.pool, username, &ip, response.is_some()).await?;
     match response {
         Some(response) => Ok(response),
-        None => render(LoginPage {
-            user: None,
-            username,
-            error: Some(WRONG_CREDENTIALS),
-        }),
+        None => login_form(&state, username, Some(WRONG_CREDENTIALS)),
     }
 }
 
 /// Logs the user in: a new session, its cookie and a redirect to the home page.
 /// `None` if the account no longer matches, see [`session::create`].
 pub async fn start_session(
-    pool: &SqlitePool,
+    state: &AppState,
     user_id: i64,
     password_hash: &str,
 ) -> Result<Option<Response>, AppError> {
-    let Some(token) = session::create(pool, user_id, password_hash).await? else {
+    let Some(token) = session::create(&state.pool, user_id, password_hash).await? else {
         return Ok(None);
     };
     // No `Secure`: the LAN is served over plain HTTP.
     // Max-Age keeps the session across browser restarts; the server still
     // enforces both of its own limits.
     let max_age = session::ABSOLUTE_LIMIT.whole_seconds();
-    let cookie =
-        format!("{SESSION_COOKIE}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={max_age}");
+    let name = session_cookie(state);
+    let cookie = format!("{name}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={max_age}");
     Ok(Some(
         ([(header::SET_COOKIE, cookie)], Redirect::to("/")).into_response(),
     ))
@@ -162,10 +156,11 @@ pub async fn logout(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
-    if let Some(token) = session_token(&headers) {
+    if let Some(token) = session_token(&state, &headers) {
         session::destroy(&state.pool, token).await?;
     }
-    let cookie = format!("{SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0");
+    let name = session_cookie(&state);
+    let cookie = format!("{name}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0");
     Ok(([(header::SET_COOKIE, cookie)], Redirect::to("/login")).into_response())
 }
 

@@ -30,6 +30,7 @@ use super::webhook;
 use crate::app::AppState;
 use crate::audit;
 use crate::auth::CurrentUser;
+use crate::demo;
 use crate::error::AppError;
 use crate::finance::{clock, date_label, require_finance, settings as finance_settings};
 use crate::santri::{self, PAGE_SIZE};
@@ -540,6 +541,9 @@ async fn register_number(
     Form(form): Form<Click>,
 ) -> Result<Response, AppError> {
     require_wa_admin(&user)?;
+    if state.demo.is_some() {
+        return refused(&state, &user, demo::UNAVAILABLE).await;
+    }
     if meta_forms(&state).await?.is_none() {
         return refused(&state, &user, NOT_AVAILABLE).await;
     }
@@ -558,6 +562,9 @@ async fn subscribe_webhook(
     Form(form): Form<Click>,
 ) -> Result<Response, AppError> {
     require_wa_admin(&user)?;
+    if state.demo.is_some() {
+        return refused(&state, &user, demo::UNAVAILABLE).await;
+    }
     if meta_forms(&state)
         .await?
         .and_then(|forms| forms.subscribe)
@@ -574,7 +581,7 @@ struct Line {
     name: String,
     date: String,
     snippet: String,
-    /// Opens WhatsApp with the text filled in.
+    /// Opens WhatsApp with the text filled in, or the simulator of the demo.
     link: String,
 }
 
@@ -600,12 +607,18 @@ fn local_date_label(stored: &str, zone: clock::Zone) -> String {
     )
 }
 
-fn line(row: Row, zone: clock::Zone) -> Line {
+fn line(row: Row, zone: clock::Zone, demo: bool) -> Line {
     let date = local_date_label(&row.created_at, zone);
     let mut snippet: String = row.body.chars().take(SNIPPET_CHARS).collect();
     if snippet.len() < row.body.len() {
         snippet.push('…');
     }
+    let number = percent_encode(&row.to_number);
+    let link = if demo {
+        format!("/simulator?nomor={number}")
+    } else {
+        format!("https://wa.me/{number}?text={}", percent_encode(&row.body))
+    };
     Line {
         name: row
             .guardian_name
@@ -613,18 +626,15 @@ fn line(row: Row, zone: clock::Zone) -> Line {
             .unwrap_or_else(|| "Tanpa nama".to_owned()),
         date,
         snippet,
-        link: format!(
-            "https://wa.me/{}?text={}",
-            percent_encode(&row.to_number),
-            percent_encode(&row.body)
-        ),
+        link,
         row,
     }
 }
 
 async fn lines(state: &AppState, rows: Vec<Row>) -> Result<Vec<Line>, AppError> {
     let zone = finance_settings::zone(&state.pool).await?;
-    Ok(rows.into_iter().map(|row| line(row, zone)).collect())
+    let demo = state.demo.is_some();
+    Ok(rows.into_iter().map(|row| line(row, zone, demo)).collect())
 }
 
 fn pages(total: u64) -> u64 {

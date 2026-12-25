@@ -1,0 +1,6 @@
+<ul class="items">
+  {% for account in crate::demo::ACCOUNTS %}
+  <li><strong>{{ account.username }}</strong> · peran {{ account.role }}</li>
+  {% endfor %}
+</ul>
+<p>Password semua akun: <strong>{{ crate::demo::PASSWORD }}</strong></p>

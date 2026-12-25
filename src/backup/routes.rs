@@ -32,7 +32,7 @@ use crate::app::AppState;
 use crate::auth::CurrentUser;
 use crate::error::AppError;
 use crate::finance::date_label;
-use crate::{audit, csrf};
+use crate::{audit, csrf, demo};
 
 const PAGE_PATH: &str = "/backup";
 const RESTORE_PATH: &str = "/backup/pulihkan";
@@ -372,6 +372,13 @@ async fn save_folder(
     Form(form): Form<FolderForm>,
 ) -> Result<Response, AppError> {
     require_admin(&user)?;
+    if state.demo.is_some() {
+        let said = Said {
+            error: Some(demo::UNAVAILABLE),
+            ..Said::default()
+        };
+        return page(&state, &user, said).await;
+    }
     let error = match super::set_second_folder(&state.pool, user.id, &form.folder).await {
         Ok(()) => return Ok(Redirect::to("/backup?folder=1").into_response()),
         Err(error) => error,
@@ -610,10 +617,10 @@ async fn stage(
     upload: Option<Scratch>,
 ) -> Result<Response, AppError> {
     let (data_dir, path) = (state.data_dir.clone(), path.to_path_buf());
-    let stop = state.lifecycle.stopping().clone();
+    let (demo, stop) = (state.demo.is_some(), state.lifecycle.stopping().clone());
     let work = async move {
         let _upload = upload;
-        restore::stage_named(&data_dir, path, name, stop).await
+        restore::stage_named(&data_dir, path, name, demo, stop).await
     };
     match carry_out(state, work).await {
         Ok(_) => Ok(Redirect::to(RESTORE_PATH).into_response()),

@@ -1388,6 +1388,7 @@ async fn nothing_is_served_while_a_restore_may_still_come() {
         port: Some(0),
         open_browser: false,
         as_service: false,
+        demo: false,
     };
     let served = timeout(
         Duration::from_secs(20),
@@ -1847,6 +1848,7 @@ async fn restart_after_confirm() {
             port: Some(port),
             open_browser: false,
             as_service: false,
+            demo: false,
         };
         task = tokio::spawn(server::run_observed(options, stop.clone(), move |cycle| {
             let _ = report.send(cycle.clone());

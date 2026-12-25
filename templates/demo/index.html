@@ -1,0 +1,10 @@
+{% extends "layout.html" %}
+{% block title %}Tentang demo - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Tentang demo</h1>
+<p>Di sini semua fitur bisa dicoba dengan data contoh. Datanya terpisah dari data pondok, dan pesan WhatsApp tidak pernah keluar dari program ini.</p>
+<p class="error"><strong>Jangan isi data santri asli di mode demo.</strong></p>
+<h2>Akun contoh</h2>
+{% include "demo/akun.html" %}
+<p><a class="button" href="/">Buka program</a></p>
+{% endblock %}

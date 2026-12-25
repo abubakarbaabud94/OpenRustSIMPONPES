@@ -101,6 +101,10 @@ pub enum RestoreError {
     OtherMigrations,
     /// Says that it was made at an impossible time.
     BadDate,
+    /// Made in the demo, and this is the real program.
+    FromDemo,
+    /// The other way round.
+    NotFromDemo,
     DiskFull,
     /// Another restore is confirmed and only waits for the restart.
     Confirmed,
@@ -184,6 +188,10 @@ impl std::fmt::Display for RestoreError {
             RestoreError::Stopping => "Program sedang berhenti. Coba lagi setelah program jalan.",
             RestoreError::BadDate => {
                 "Tanggal di dalam backup ini tidak masuk akal. Pakai backup lain."
+            }
+            RestoreError::FromDemo => "Backup ini berasal dari mode demo.",
+            RestoreError::NotFromDemo => {
+                "Ini backup data asli. Mode demo hanya menerima backup demo."
             }
             RestoreError::StillConfirmed(_) => {
                 "Pemulihan gagal dimulai dan belum tentu batal. Data mungkin tetap dipulihkan \
@@ -580,7 +588,7 @@ mod tests {
         ended.cancel();
         let zip = tmp.path().join("a.zip");
         fs::write(&zip, "bukan zip").unwrap();
-        let result = stage_named(&data_dir, zip, "a.zip".to_owned(), ended).await;
+        let result = stage_named(&data_dir, zip, "a.zip".to_owned(), false, ended).await;
         assert!(matches!(result, Err(RestoreError::Stopping)), "{result:?}");
         assert!(data_dir.restore.join(RECORD).exists());
     }

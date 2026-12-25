@@ -8,7 +8,7 @@ use std::io;
 use crate::config::DataDir;
 
 /// The file in the data folder that is locked.
-const FILE: &str = "kunci";
+pub(crate) const FILE: &str = "kunci";
 
 /// Holds the data folder until dropped.
 #[derive(Debug)]

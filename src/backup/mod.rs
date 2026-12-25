@@ -3,7 +3,7 @@
 //! put them in the zip but copy each one once to `backups/uploads`; only the
 //! full backup, made to be downloaded, holds them all.
 
-mod archive;
+pub(crate) mod archive;
 pub mod restore;
 pub mod routes;
 
@@ -22,14 +22,14 @@ use tokio::sync::{Mutex, MutexGuard};
 use crate::config::DataDir;
 use crate::finance::clock::Zone;
 use crate::finance::settings;
-use crate::{audit, db, setup};
+use crate::{audit, db, demo, setup};
 
 const PREFIX: &str = "openrustsimponpes-";
 const KEEP_DAYS: usize = 30;
 const KEEP_OTHERS: usize = 5;
 
 const LAST_ERROR_KEY: &str = "backup_last_error";
-const SECOND_FOLDER_KEY: &str = "backup_second_folder";
+pub(crate) const SECOND_FOLDER_KEY: &str = "backup_second_folder";
 const SECOND_ERROR_KEY: &str = "backup_second_error";
 const SECOND_ID_KEY: &str = "backup_second_id";
 const PHOTO_ERROR_KEY: &str = "backup_photo_error";
@@ -116,6 +116,8 @@ pub struct Status {
 pub enum FolderError {
     NotAbsolute,
     InsideData,
+    /// Where the demo removes old backups, and a reset everything.
+    InsideDemo,
     Missing,
     NotWritable(io::Error),
     OtherInstallation,
@@ -129,6 +131,7 @@ impl std::fmt::Display for FolderError {
                 "Tulis jalur lengkap foldernya, misalnya D:\\backup atau /media/usb/backup."
             }
             FolderError::InsideData => "Folder kedua tidak boleh berada di dalam folder data.",
+            FolderError::InsideDemo => "Folder kedua tidak boleh berada di dalam folder demo.",
             FolderError::Missing => "Folder itu tidak ada. Buat dulu, lalu simpan lagi.",
             FolderError::NotWritable(_) => "Folder itu tidak bisa ditulis.",
             FolderError::OtherInstallation => {
@@ -507,6 +510,9 @@ fn claim_folder(folder: &Path, data_root: &Path, id: &str) -> Result<(), FolderE
         .map_err(|error| FolderError::Internal(error.into()))?;
     if real.starts_with(root) {
         return Err(FolderError::InsideData);
+    }
+    if demo::holds(&real) {
+        return Err(FolderError::InsideDemo);
     }
     let probe = real.join(format!("{PREFIX}tulis-{:032x}", rand::random::<u128>()));
     let written = fs::write(&probe, b"ok");

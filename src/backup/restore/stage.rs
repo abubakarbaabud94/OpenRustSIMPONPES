@@ -26,7 +26,7 @@ use crate::backup::{LAST_ERROR_KEY, PHOTO_ERROR_KEY, REPLACED_KEY, SECOND_ERROR_
 use crate::config::DataDir;
 use crate::finance::settings;
 use crate::wa::{outbox, settings as wa_settings};
-use crate::{db, setup};
+use crate::{db, demo, setup};
 
 /// The most that a backup may unpack to.
 const MAX_UNPACKED: u64 = 40 * 1024 * 1024 * 1024;
@@ -44,19 +44,20 @@ struct Manifest {
 }
 
 /// Unpacks a backup into `data/restore` and checks it. It takes the place of
-/// one that was staged before, unless that one is confirmed.
+/// one that was staged before, unless that one is confirmed. Not for the demo.
 pub async fn stage(data_dir: &DataDir, zip: &Path) -> Result<Summary, RestoreError> {
     let name = zip.file_name().unwrap_or_default().to_string_lossy();
     let (name, zip) = (name.into_owned(), zip.to_path_buf());
-    stage_named(data_dir, zip, name, CancellationToken::new()).await
+    stage_named(data_dir, zip, name, false, CancellationToken::new()).await
 }
 
-/// [`stage`] of a file that the admin knows as `name`, given up when `stop` is
-/// cancelled.
+/// [`stage`] of a file that the admin knows as `name`, by the demo or the real
+/// program, given up when `stop` is cancelled.
 pub(in crate::backup) async fn stage_named(
     data_dir: &DataDir,
     zip: PathBuf,
     name: String,
+    demo: bool,
     stop: CancellationToken,
 ) -> Result<Summary, RestoreError> {
     let guard = Arc::new(WORK.clone().lock_owned().await);
@@ -68,7 +69,7 @@ pub(in crate::backup) async fn stage_named(
     if data_dir.restore.join(MARKER).try_exists()? {
         return Err(RestoreError::Confirmed);
     }
-    let staged = stage_locked(data_dir, zip, name, stop, guard.clone()).await;
+    let staged = stage_locked(data_dir, zip, name, demo, stop, guard.clone()).await;
     // Why the backup was refused matters more than a failure to clean up: what is
     // left cannot be confirmed, and goes at the next start.
     if staged.is_err()
@@ -83,6 +84,7 @@ async fn stage_locked(
     data_dir: &DataDir,
     zip: PathBuf,
     name: String,
+    demo: bool,
     stop: CancellationToken,
     guard: Arc<OwnedMutexGuard<()>>,
 ) -> Result<Summary, RestoreError> {
@@ -107,7 +109,7 @@ async fn stage_locked(
         photos,
         ..Staged::default()
     };
-    prepare(&data_dir.restore.join(DATABASE), &mut staged).await?;
+    prepare(&data_dir.restore.join(DATABASE), demo, &mut staged).await?;
 
     let summary = Summary {
         created,
@@ -315,7 +317,7 @@ fn staged_options(database: &Path) -> SqliteConnectOptions {
 /// Checks the unpacked database, migrates it and sets what must be different
 /// after a restore. Migrating here and not after the swap means that a backup
 /// that cannot be migrated is refused while the current data is untouched.
-async fn prepare(database: &Path, staged: &mut Staged) -> Result<(), RestoreError> {
+async fn prepare(database: &Path, demo: bool, staged: &mut Staged) -> Result<(), RestoreError> {
     let mut conn = open_staged(database).await.map_err(unreadable)?;
     let checked = check(&mut conn).await;
     // Also if it is refused: Windows cannot remove a file that is still open.
@@ -324,7 +326,7 @@ async fn prepare(database: &Path, staged: &mut Staged) -> Result<(), RestoreErro
     closed?;
     db::migrate_alone(staged_options(database)).await?;
     let mut conn = open_staged(database).await?;
-    let changed = change(&mut conn, staged).await;
+    let changed = change(&mut conn, demo, staged).await;
     // Whatever came of it, see above.
     let closed = close_staged(conn).await;
     changed?;
@@ -332,10 +334,20 @@ async fn prepare(database: &Path, staged: &mut Staged) -> Result<(), RestoreErro
 }
 
 /// The changes of [`prepare`] to the migrated database.
-async fn change(conn: &mut SqliteConnection, staged: &mut Staged) -> Result<(), RestoreError> {
+async fn change(
+    conn: &mut SqliteConnection,
+    demo: bool,
+    staged: &mut Staged,
+) -> Result<(), RestoreError> {
     // Changed outside this program, it could fail at any later moment.
     if db::schema(conn).await? != db::fresh_schema().await? {
         return Err(RestoreError::OtherMigrations);
+    }
+    // Only now is there surely a table to ask.
+    match (demo::is_marked_in(conn).await?, demo) {
+        (true, false) => return Err(RestoreError::FromDemo),
+        (false, true) => return Err(RestoreError::NotFromDemo),
+        _ => {}
     }
 
     let now = db::timestamp(OffsetDateTime::now_utc())?;
@@ -537,7 +549,9 @@ mod tests {
             .unwrap();
             sqlx::raw_sql(sql).execute(&mut conn).await.unwrap();
             conn.close().await.unwrap();
-            let refused = prepare(&database, &mut Staged::default()).await.is_err();
+            let refused = prepare(&database, false, &mut Staged::default())
+                .await
+                .is_err();
             assert_eq!(refused, sql.starts_with("CREATE"), "{sql}");
             assert!(!is_open(&database), "{sql}, round {round}");
         }

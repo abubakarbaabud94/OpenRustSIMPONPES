@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 
 use crate::config::{self, DataDir};
-use crate::{lock, server};
+use crate::{demo, lock, server};
 
 #[cfg(unix)]
 pub mod linux;
@@ -35,6 +35,7 @@ pub fn install(data_dir: &Path, port: Option<u16>) -> anyhow::Result<()> {
          lalu jalankan perintah ini lagi tanpa --port.",
         data_dir.display()
     );
+    demo::check_folder(data_dir, false)?;
     let exe = std::env::current_exe().context("lokasi program tidak diketahui")?;
     system::install(&exe, data_dir)
 }
@@ -96,7 +97,7 @@ fn check_ready_to_serve(data_dir: &DataDir) -> anyhow::Result<u16> {
 }
 
 /// `path` without links in it. The last folders of it need not exist yet.
-fn real_path(path: &Path) -> anyhow::Result<PathBuf> {
+pub(crate) fn real_path(path: &Path) -> anyhow::Result<PathBuf> {
     let absolute = std::path::absolute(path)?;
     let mut missing = Vec::new();
     let mut existing = absolute.as_path();
@@ -180,7 +181,7 @@ pub fn wait_until_ready(
         if !running()? {
             return Ok(Start::Ended);
         }
-        if server::answers_health(port) {
+        if server::answers_health(port, false) {
             return Ok(Start::Ready);
         }
         if Instant::now() >= deadline {

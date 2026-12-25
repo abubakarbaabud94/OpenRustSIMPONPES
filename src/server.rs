@@ -21,11 +21,12 @@ use tokio_util::task::TaskTracker;
 
 use crate::app::{AppState, build_router};
 use crate::backup::restore;
-use crate::config::{self, DataDir};
+use crate::config::{self, Config, DataDir};
+use crate::demo::{self, Demo};
 use crate::finance::scheduler;
 use crate::lock::{self, LockError};
 use crate::setup::code::SetupCode;
-use crate::wa::transport::GraphTransport;
+use crate::wa::transport::{GraphTransport, Transport};
 use crate::wa::worker;
 use crate::{db, setup};
 
@@ -52,6 +53,16 @@ pub struct ServeOptions {
     /// Run by a service manager, which starts the program again only after a
     /// failure: a data folder that is in use is one then.
     pub as_service: bool,
+    /// With example data, in a data folder of its own.
+    pub demo: bool,
+}
+
+/// What stays the same in every cycle.
+struct Site {
+    data_dir: Arc<DataDir>,
+    port: u16,
+    listener: TcpListener,
+    demo: bool,
 }
 
 /// One cycle of the server, as seen by what runs in it.
@@ -111,22 +122,43 @@ pub async fn run_observed(
     observe: impl Fn(&Lifecycle) + Send,
 ) -> anyhow::Result<()> {
     let data_dir = Arc::new(DataDir::new(options.data_dir));
+    let demo = options.demo;
+    // First of all: nothing may change in a folder of the other kind.
+    demo::check_folder(&data_dir.root, demo)?;
+    if demo {
+        demo::mark_folder(&data_dir)?;
+    }
     data_dir.ensure()?;
+    let load_config = || {
+        let default = if demo {
+            demo::DEFAULT_PORT
+        } else {
+            config::DEFAULT_PORT
+        };
+        config::load_or_create_with(&data_dir, Config { port: default })
+    };
     let _lock = match lock::acquire(&data_dir) {
         Ok(lock) => lock,
         Err(LockError::Held) if !options.as_service => {
-            let config = config::load_or_create(&data_dir)?;
-            let port = options.port.unwrap_or(config.port);
-            return point_to_running(port, options.open_browser).await;
+            let port = options.port.unwrap_or(load_config()?.port);
+            return point_to_running(port, demo, options.open_browser).await;
         }
         Err(error) => return Err(error.into()),
     };
+    // A demo may have taken the folder while this start was on its way here.
+    demo::check_folder(&data_dir.root, demo)?;
+    demo::check_database(&data_dir, demo).await?;
     data_dir.clear_tmp()?;
-    let config = config::load_or_create(&data_dir)?;
-    let port = options.port.unwrap_or(config.port);
+    let port = options.port.unwrap_or(load_config()?.port);
     // Kept open across restarts; each cycle serves a copy of it.
     let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))
         .with_context(|| format!("port {port} tidak bisa dipakai"))?;
+    let site = Site {
+        data_dir,
+        port,
+        listener,
+        demo,
+    };
 
     let mut first = true;
     let mut old_pool: Option<SqlitePool> = None;
@@ -140,20 +172,11 @@ pub async fn run_observed(
         // restored one. If it fails, a restore may still come later and replace
         // what is entered until then, so nothing is served.
         let now = OffsetDateTime::now_utc();
-        let applied = restore::apply_after(&data_dir, now, old_pool.as_ref()).await?;
+        let applied = restore::apply_after(&site.data_dir, now, old_pool.as_ref()).await?;
         if applied.is_some() {
             println!("Backup sudah dipulihkan.");
         }
-        let pool = cycle(
-            &data_dir,
-            port,
-            &listener,
-            &lifecycle,
-            first,
-            open_browser,
-            &observe,
-        )
-        .await?;
+        let pool = cycle(&site, &lifecycle, first, open_browser, &observe).await?;
         if stop.is_cancelled() || !lifecycle.restart.load(Ordering::SeqCst) {
             return Ok(());
         }
@@ -165,15 +188,17 @@ pub async fn run_observed(
 /// Returns its pool, which is closed, but may have connections that work which
 /// was left behind still uses.
 async fn cycle(
-    data_dir: &Arc<DataDir>,
-    port: u16,
-    listener: &TcpListener,
+    site: &Site,
     lifecycle: &Lifecycle,
     first: bool,
     open_browser: bool,
     observe: &(impl Fn(&Lifecycle) + Send),
 ) -> anyhow::Result<SqlitePool> {
+    let (data_dir, port) = (&site.data_dir, site.port);
     let pool = db::connect(data_dir).await?;
+    if site.demo {
+        demo::fill(&pool).await?;
+    }
     let setup_code = if setup::is_done(&pool).await? {
         SetupCode::none()
     } else {
@@ -181,13 +206,17 @@ async fn cycle(
     };
     // Set on every copy: on Windows it need not have this from the original, and
     // tokio, which cannot tell there, would then block its whole thread.
-    let listener = listener.try_clone()?;
+    let listener = site.listener.try_clone()?;
     listener.set_nonblocking(true)?;
     let listener = tokio::net::TcpListener::from_std(listener)?;
 
     let local_url = format!("http://127.0.0.1:{port}/");
     if first {
         print_addresses(data_dir, port, &local_url);
+        if site.demo {
+            println!("{}", demo::NOTICE);
+            println!("Akun contoh : {local_url}demo");
+        }
     } else {
         println!("Program dimulai ulang.");
     }
@@ -202,8 +231,13 @@ async fn cycle(
     // Monthly bills, including those missed while the program was not running,
     // and the daily backup.
     let scheduler = scheduler::spawn(pool.clone(), data_dir.clone(), lifecycle.stop.clone());
+    let demo = site.demo.then(|| Arc::new(Demo::default()));
+    let wa: Arc<dyn Transport> = match &demo {
+        Some(demo) => demo.sim.clone(),
+        None => Arc::new(GraphTransport::new(pool.clone())),
+    };
     let state = AppState {
-        wa: Arc::new(GraphTransport::new(pool.clone())),
+        wa,
         pool: pool.clone(),
         data_dir: data_dir.clone(),
         port,
@@ -212,6 +246,7 @@ async fn cycle(
         full_backup: Arc::default(),
         tunnel: Arc::default(),
         meta_clicks: Arc::default(),
+        demo,
     };
     // Sends the WhatsApp queue while the mode is API.
     let worker = worker::spawn(state.clone());
@@ -273,11 +308,12 @@ fn open(url: &str) {
 }
 
 /// For a second start: if the program that holds the data folder answers on
-/// `port`, shows it; otherwise the folder is in use by something else.
-async fn point_to_running(port: u16, open_browser: bool) -> anyhow::Result<()> {
+/// `port`, shows it; otherwise the folder is in use by something else. The other
+/// kind of program on that port is not the one.
+async fn point_to_running(port: u16, demo: bool, open_browser: bool) -> anyhow::Result<()> {
     tokio::task::spawn_blocking(move || {
         let deadline = Instant::now() + START_WAIT;
-        while !answers_health(port) {
+        while !answers_health(port, demo) {
             if Instant::now() >= deadline {
                 return Err(LockError::Held.into());
             }
@@ -293,9 +329,9 @@ async fn point_to_running(port: u16, open_browser: bool) -> anyhow::Result<()> {
     .await?
 }
 
-/// Whether `GET /health` on this PC answers `ok`. Plain sockets, so that no
-/// proxy setting gets in between.
-pub(crate) fn answers_health(port: u16) -> bool {
+/// Whether `GET /health` on this PC answers `ok`, as the demo or the real
+/// program does. Plain sockets, so that no proxy setting gets in between.
+pub(crate) fn answers_health(port: u16, demo: bool) -> bool {
     let ask = || -> std::io::Result<String> {
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
         let mut stream = TcpStream::connect_timeout(&address, HEALTH_WAIT)?;
@@ -307,5 +343,9 @@ pub(crate) fn answers_health(port: u16) -> bool {
         stream.take(1024).read_to_string(&mut answer)?;
         Ok(answer)
     };
-    ask().is_ok_and(|answer| answer.starts_with("HTTP/1.1 200") && answer.ends_with("\r\n\r\nok"))
+    ask().is_ok_and(|answer| {
+        answer.starts_with("HTTP/1.1 200")
+            && answer.ends_with("\r\n\r\nok")
+            && answer.contains(&format!("\r\n{}: ", demo::HEALTH_HEADER)) == demo
+    })
 }

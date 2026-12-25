@@ -173,7 +173,7 @@ pub async fn submit(
         .await
         .map_err(anyhow::Error::from)??;
     let user_id = save(&state, &form, logo_extension, account.as_ref(), &hash).await?;
-    let response = start_session(&state.pool, user_id, &hash).await?;
+    let response = start_session(&state, user_id, &hash).await?;
     Ok(response.unwrap_or_else(|| Redirect::to("/login").into_response()))
 }
 

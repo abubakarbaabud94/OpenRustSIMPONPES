@@ -34,10 +34,15 @@ enum Command {
 
 #[derive(Args)]
 struct ServeArgs {
-    /// Folder data (bawaan: folder "data" di samping file program)
+    /// Mencoba program dengan data contoh, di folder data sendiri
+    #[arg(long, global = true)]
+    demo: bool,
+    /// Folder data (bawaan: folder "data", atau "data-demo" dengan --demo, di
+    /// samping file program)
     #[arg(long, global = true)]
     data_dir: Option<PathBuf>,
-    /// Port server (bawaan: isi config.toml, awalnya 8080)
+    /// Port server (bawaan: isi config.toml, awalnya 8080, atau 8081 dengan
+    /// --demo)
     #[arg(long, global = true)]
     port: Option<u16>,
     /// Jangan membuka browser saat server dijalankan
@@ -50,29 +55,45 @@ struct ServeArgs {
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    match cli.command.unwrap_or(Command::Serve) {
+    let command = cli.command.unwrap_or(Command::Serve);
+    if cli.serve.demo {
+        // It would remove the service of the real program.
+        anyhow::ensure!(
+            !matches!(command, Command::UninstallService),
+            "Mode demo tidak punya layanan. Untuk menghapus layanan program biasa, jalankan \
+             uninstall-service tanpa --demo."
+        );
+        anyhow::ensure!(
+            matches!(command, Command::Serve) && !cli.serve.as_service,
+            "Mode demo tidak bisa dipasang sebagai layanan."
+        );
+    }
+    match command {
         Command::Serve => serve(cli.serve),
-        Command::InstallService => service::install(&data_dir(cli.serve.data_dir)?, cli.serve.port),
+        Command::InstallService => {
+            service::install(&data_dir(cli.serve.data_dir, false)?, cli.serve.port)
+        }
         Command::UninstallService => service::uninstall(),
         #[cfg(windows)]
-        Command::RunService => service::windows::scm::run(data_dir(cli.serve.data_dir)?),
+        Command::RunService => service::windows::scm::run(data_dir(cli.serve.data_dir, false)?),
     }
 }
 
-fn data_dir(given: Option<PathBuf>) -> anyhow::Result<PathBuf> {
+fn data_dir(given: Option<PathBuf>, demo: bool) -> anyhow::Result<PathBuf> {
     match given {
         Some(path) => Ok(path),
-        None => default_data_dir(),
+        None => default_data_dir(if demo { "data-demo" } else { "data" }),
     }
 }
 
 fn serve(args: ServeArgs) -> anyhow::Result<()> {
-    let data_dir = data_dir(args.data_dir)?;
+    let data_dir = data_dir(args.data_dir, args.demo)?;
     let options = ServeOptions {
         data_dir,
         port: args.port,
         open_browser: !args.no_browser,
         as_service: args.as_service,
+        demo: args.demo,
     };
     let stop = CancellationToken::new();
     stop_on_signal(stop.clone())?;
@@ -140,9 +161,9 @@ impl Signals {
     }
 }
 
-/// The `data` folder next to the program file.
-fn default_data_dir() -> anyhow::Result<PathBuf> {
+/// The folder called `name` next to the program file.
+fn default_data_dir(name: &str) -> anyhow::Result<PathBuf> {
     let exe = std::env::current_exe().context("lokasi program tidak diketahui")?;
     let dir = exe.parent().context("lokasi program tidak diketahui")?;
-    Ok(dir.join("data"))
+    Ok(dir.join(name))
 }

@@ -26,6 +26,8 @@ use crate::app::AppState;
 use crate::db;
 
 const EVERY: StdDuration = StdDuration::from_secs(15);
+/// In the demo, where somebody waits for the answer of the simulator.
+const EVERY_IN_DEMO: StdDuration = StdDuration::from_secs(2);
 const SENDS_PER_TICK: u32 = 50;
 /// This many failures in a row that are worth retrying mean the internet, or
 /// Meta, is down.
@@ -67,13 +69,16 @@ pub struct TickReport {
     pub held_by_limit: u32,
 }
 
-/// Sends the queue now and every 15 seconds after, until the server cycle of
+/// Sends the queue now and every [`EVERY`] after, until the server cycle of
 /// `state` stops. A failed run is logged and tried again at the next one. Must
 /// be called within a tokio runtime.
 pub fn spawn(state: AppState) -> JoinHandle<()> {
     tokio::spawn(async move {
         let stop = state.lifecycle.stopping().clone();
-        let mut interval = tokio::time::interval(EVERY);
+        let mut interval = tokio::time::interval(match state.demo {
+            Some(_) => EVERY_IN_DEMO,
+            None => EVERY,
+        });
         // After the PC slept, one run is enough.
         interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {

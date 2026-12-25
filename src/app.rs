@@ -15,6 +15,7 @@ use crate::auth::routes as auth_routes;
 use crate::backup::routes as backup_routes;
 use crate::config::DataDir;
 use crate::csrf;
+use crate::demo::{self, Demo};
 use crate::error::AppError;
 use crate::finance::routes as finance_routes;
 use crate::hafalan::routes as hafalan_routes;
@@ -49,10 +50,13 @@ pub struct AppState {
     pub tunnel: Arc<Probe>,
     /// The latest clicks that asked Meta to register or subscribe.
     pub meta_clicks: Arc<MetaClicks>,
+    /// Only in the demo, whose `wa` is the simulator in here.
+    pub demo: Option<Arc<Demo>>,
 }
 
 pub fn build_router(state: AppState) -> Router {
-    Router::new()
+    let in_demo = state.demo.is_some();
+    let mut router = Router::new()
         .route("/", get(auth_routes::home))
         .route(
             "/login",
@@ -90,25 +94,39 @@ pub fn build_router(state: AppState) -> Router {
         .merge(backup_routes::router())
         .merge(tunnel_routes::router())
         .route("/health", get(health))
-        .route("/static/{*path}", get(assets::serve))
+        .route("/static/{*path}", get(assets::serve));
+    if in_demo {
+        router = router.merge(demo::routes::router());
+    }
+    let router = router
         .fallback(not_found)
         // After the fallback, so that unknown paths are covered too.
         .layer(middleware::from_fn_with_state(
             state.clone(),
             setup_routes::require_setup,
         ))
-        // Outermost: a refused request reaches nothing else.
+        // Outside all of the above: a refused request reaches nothing else.
         .layer(middleware::from_fn(csrf::refuse_cross_site))
-        .with_state(state)
+        .with_state(state);
+    if in_demo {
+        // Outermost, so that no page is without it.
+        router.layer(middleware::from_fn(demo::add_banner))
+    } else {
+        router
+    }
 }
 
 /// `ok`, which a second start of the program and the service installer look
-/// for; the check of the tunnel gets an answer of its own.
+/// for; the check of the tunnel gets an answer of its own. The demo says that it
+/// is one, so that neither is taken for the other.
 async fn health(State(state): State<AppState>, RawQuery(query): RawQuery) -> Response {
-    state
-        .tunnel
-        .answer(query.as_deref())
-        .unwrap_or_else(|| "ok".into_response())
+    if let Some(answer) = state.tunnel.answer(query.as_deref()) {
+        return answer;
+    }
+    match state.demo {
+        Some(_) => ([(demo::HEALTH_HEADER, "1")], "ok").into_response(),
+        None => "ok".into_response(),
+    }
 }
 
 async fn not_found() -> AppError {

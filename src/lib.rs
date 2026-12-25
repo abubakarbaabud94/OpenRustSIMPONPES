@@ -8,6 +8,7 @@ pub mod backup;
 pub mod config;
 pub mod csrf;
 pub mod db;
+pub mod demo;
 pub mod error;
 pub mod finance;
 pub mod hafalan;

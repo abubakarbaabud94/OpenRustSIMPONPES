@@ -15,6 +15,7 @@ use openrustsimponpes::auth::{password, session};
 use openrustsimponpes::backup::restore::{self, Applied};
 use openrustsimponpes::config::{self, DataDir};
 use openrustsimponpes::db;
+use openrustsimponpes::demo::{self, Demo};
 use openrustsimponpes::server::Lifecycle;
 use openrustsimponpes::setup::code::SetupCode;
 use openrustsimponpes::wa::transport::{FakeTransport, Transport};
@@ -43,7 +44,7 @@ pub struct TestApp {
 impl TestApp {
     /// An installation on which the setup wizard has been completed.
     pub async fn new() -> Self {
-        let app = Self::build(SetupCode::none()).await;
+        let app = Self::build(SetupCode::none(), false).await;
         sqlx::query(
             "INSERT INTO pondok_profile(id, name, created_at) \
              VALUES (1, 'Pondok Uji', strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))",
@@ -56,26 +57,43 @@ impl TestApp {
 
     /// An installation that has not been set up yet.
     pub async fn new_fresh() -> Self {
-        Self::build(SetupCode::generate()).await
+        Self::build(SetupCode::generate(), false).await
     }
 
-    async fn build(setup_code: SetupCode) -> Self {
+    /// The demo with its example data. Its messages go to the simulator, not to
+    /// [`TestApp::wa`].
+    pub async fn new_demo() -> Self {
+        Self::build(SetupCode::none(), true).await
+    }
+
+    async fn build(setup_code: SetupCode, demo: bool) -> Self {
         let tmp = tempfile::tempdir().expect("temp dir");
         let data_dir = DataDir::new(tmp.path().join("data"));
+        if demo {
+            demo::mark_folder(&data_dir).expect("marker");
+        }
         data_dir.ensure().expect("data dir");
         config::load_or_create(&data_dir).expect("config");
         let pool = db::connect(&data_dir).await.expect("database");
+        if demo {
+            demo::fill(&pool).await.expect("example data");
+        }
+        let demo = demo.then(|| Arc::new(Demo::default()));
         let wa = Arc::new(FakeTransport::default());
         let state = AppState {
             pool,
             data_dir: Arc::new(data_dir),
             port: config::DEFAULT_PORT,
             setup_code: Arc::new(setup_code),
-            wa: wa.clone(),
+            wa: match &demo {
+                Some(demo) => demo.sim.clone(),
+                None => wa.clone(),
+            },
             lifecycle: Lifecycle::default(),
             full_backup: Arc::default(),
             tunnel: Arc::default(),
             meta_clicks: Arc::default(),
+            demo,
         };
         Self {
             router: build_router(state.clone()),

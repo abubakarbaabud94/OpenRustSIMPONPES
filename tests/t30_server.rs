@@ -39,6 +39,7 @@ fn options(data_dir: PathBuf, port: u16) -> ServeOptions {
         port: Some(port),
         open_browser: false,
         as_service: false,
+        demo: false,
     }
 }
 
