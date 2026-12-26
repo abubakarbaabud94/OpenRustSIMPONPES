@@ -379,7 +379,7 @@ async fn home_opens_when_the_progress_cannot_be_read() {
 #[tokio::test]
 async fn only_admin() {
     let app = TestApp::new().await;
-    assert_redirects(&app.get("/mulai").await, "/login");
+    assert_redirects(&app.get("/mulai").await, "/login?tujuan=%2Fmulai");
     assert_redirects(&app.post_form("/mulai/selesai", &[]).await, "/login");
     for role in ["bendahara", "ustadz"] {
         app.create_user(role, PASSWORD, &[role]).await;

@@ -620,7 +620,9 @@ async fn reset_restores_the_sample() {
     // Nobody is logged in any more, and an open page leads to the login.
     for jar in [old, other] {
         app.swap_cookies(jar);
-        assert_to_login(&app.get("/santri").await);
+        let page = app.get("/santri").await;
+        assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+        assert_eq!(page.headers[header::LOCATION], "/login?tujuan=%2Fsantri");
         let part = Request::get("/santri")
             .header("HX-Request", "true")
             .body(Body::empty())

@@ -176,7 +176,10 @@ async fn the_name_and_address_of_the_pondok_can_be_changed() {
 async fn only_an_admin_changes_the_data_of_the_pondok() {
     let app = TestApp::new().await;
     let name = [("pondok_name", "X")];
-    assert_redirects(&app.get(PONDOK).await, "/login");
+    assert_redirects(
+        &app.get(PONDOK).await,
+        "/login?tujuan=%2Fpengaturan%2Fpondok",
+    );
     assert_redirects(&save_pondok(&app, &name, None).await, "/login");
     for role in ["bendahara", "ustadz"] {
         app.create_user(role, PASSWORD, &[role]).await;

@@ -10,6 +10,7 @@
 <p class="error" role="alert">{{ error }}</p>
 {% endif %}
 <form method="post" action="/login" class="stack">
+  {% if let Some(target) = target %}<input type="hidden" name="tujuan" value="{{ target }}">{% endif %}
   <label>Username
     <input type="text" name="username" value="{{ username }}" autocomplete="username" autocapitalize="none" required>
   </label>

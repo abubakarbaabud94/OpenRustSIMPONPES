@@ -9,11 +9,13 @@ use std::str::FromStr;
 
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Redirect, Response};
 
 use crate::app::AppState;
 use crate::error::AppError;
+
+const MAX_TARGET_BYTES: usize = 2000;
 
 /// The name of the session cookie. Browsers do not keep the cookies of two ports
 /// apart, so that the demo beside the real program needs another one.
@@ -124,7 +126,46 @@ impl FromRequestParts<AppState> for CurrentUser {
             // Tells htmx to load the login page itself.
             (StatusCode::UNAUTHORIZED, [("HX-Redirect", "/login")]).into_response()
         } else {
-            Redirect::to("/login").into_response()
+            Redirect::to(&login_for(parts)).into_response()
         })
+    }
+}
+
+/// The login page, which leads back to the page that was asked for.
+fn login_for(parts: &Parts) -> String {
+    let asked = parts.uri.path_and_query().map_or("/", |uri| uri.as_str());
+    if parts.method != Method::GET || is_download(&parts.uri) || page_after_login(asked) == "/" {
+        return "/login".to_owned();
+    }
+    match serde_urlencoded::to_string([("tujuan", asked)]) {
+        Ok(query) => format!("/login?{query}"),
+        Err(_) => "/login".to_owned(),
+    }
+}
+
+/// A download would leave the browser on the login page.
+fn is_download(uri: &Uri) -> bool {
+    let path = uri.path();
+    path.ends_with(".csv")
+        || path == "/backup/lengkap"
+        || path.starts_with("/backup/file/")
+        || uri
+            .query()
+            .is_some_and(|query| query.split('&').any(|pair| pair == "format=csv"))
+}
+
+/// Where a login leads: `target` if it is a page of this program, or the home
+/// page. Browsers read `//` and `/\` as another site, and skip tabs and line
+/// ends, so that only visible ASCII passes, as in every address they ask for.
+fn page_after_login(target: &str) -> &str {
+    let is_page = target.starts_with('/')
+        && !target.starts_with("//")
+        && target.len() <= MAX_TARGET_BYTES
+        && target.bytes().all(|b| b.is_ascii_graphic() && b != b'\\');
+    let path = target.split('?').next().unwrap_or_default();
+    if is_page && path != "/login" {
+        target
+    } else {
+        "/"
     }
 }

@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 
 use anyhow::Context;
 use askama::Template;
-use axum::extract::{ConnectInfo, State};
+use axum::extract::{ConnectInfo, Query, State};
 use axum::http::{HeaderMap, header};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::{Extension, Form};
@@ -13,7 +13,9 @@ use qrcode::QrCode;
 use qrcode::render::svg;
 use serde::Deserialize;
 
-use super::{CurrentUser, password, rate_limit, session, session_cookie, session_token};
+use super::{
+    CurrentUser, page_after_login, password, rate_limit, session, session_cookie, session_token,
+};
 use crate::app::AppState;
 use crate::backup::routes::{Health, RestoreNotice};
 use crate::error::AppError;
@@ -36,6 +38,8 @@ static DUMMY_HASH: LazyLock<String> =
 #[derive(Template)]
 #[template(path = "login.html")]
 struct LoginPage<'a> {
+    /// Where the login leads, if not to the home page.
+    target: Option<&'a str>,
     user: Option<&'a CurrentUser>,
     pondok: Profile,
     username: &'a str,
@@ -67,6 +71,15 @@ struct HomePage<'a> {
 pub struct LoginForm {
     username: String,
     password: String,
+    /// The page to go to, not checked yet.
+    #[serde(default)]
+    tujuan: String,
+}
+
+#[derive(Deserialize)]
+pub struct LoginQuery {
+    #[serde(default)]
+    tujuan: String,
 }
 
 fn render(page: impl Template) -> Result<Response, AppError> {
@@ -77,9 +90,11 @@ fn render(page: impl Template) -> Result<Response, AppError> {
 async fn login_form(
     state: &AppState,
     username: &str,
+    target: &str,
     error: Option<&str>,
 ) -> Result<Response, AppError> {
     render(LoginPage {
+        target: Some(page_after_login(target)).filter(|page| *page != "/"),
         user: None,
         pondok: Profile::read(&state.pool, &state.data_dir).await?,
         username,
@@ -88,8 +103,11 @@ async fn login_form(
     })
 }
 
-pub async fn login_page(State(state): State<AppState>) -> Result<Response, AppError> {
-    login_form(&state, "", None).await
+pub async fn login_page(
+    State(state): State<AppState>,
+    Query(query): Query<LoginQuery>,
+) -> Result<Response, AppError> {
+    login_form(&state, "", &query.tujuan, None).await
 }
 
 pub async fn login(
@@ -101,12 +119,12 @@ pub async fn login(
     let username = form.username.trim();
     // Answered like any wrong login, but neither stored nor hashed.
     if username.len() > MAX_USERNAME_BYTES || form.password.len() > password::MAX_BYTES {
-        return login_form(&state, username, Some(WRONG_CREDENTIALS)).await;
+        return login_form(&state, username, &form.tujuan, Some(WRONG_CREDENTIALS)).await;
     }
     let ip = rate_limit::client_ip(peer.map(|Extension(ConnectInfo(addr))| addr), &headers);
     // Before the password check, which is expensive.
     if !rate_limit::check(&state.pool, username, &ip).await? {
-        return login_form(&state, username, Some(TOO_MANY_ATTEMPTS)).await;
+        return login_form(&state, username, &form.tujuan, Some(TOO_MANY_ATTEMPTS)).await;
     }
     let found: Option<(i64, String)> =
         sqlx::query_as("SELECT id, password_hash FROM users WHERE username = ? AND active = 1")
@@ -129,7 +147,7 @@ pub async fn login(
         Some((user_id, hash)) => {
             session::purge_expired(&state.pool).await?;
             // `None` if the account changed while the password was checked.
-            start_session(&state, user_id, &hash, "/").await?
+            start_session(&state, user_id, &hash, page_after_login(&form.tujuan)).await?
         }
         None => None,
     };
@@ -137,7 +155,7 @@ pub async fn login(
     rate_limit::record(&state.pool, username, &ip, response.is_some()).await?;
     match response {
         Some(response) => Ok(response),
-        None => login_form(&state, username, Some(WRONG_CREDENTIALS)).await,
+        None => login_form(&state, username, &form.tujuan, Some(WRONG_CREDENTIALS)).await,
     }
 }
 

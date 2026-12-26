@@ -131,7 +131,7 @@ async fn non_admin_forbidden() {
 #[tokio::test]
 async fn anonymous_is_sent_to_login() {
     let app = TestApp::new().await;
-    assert_redirects(&app.get("/pengguna").await, "/login");
+    assert_redirects(&app.get("/pengguna").await, "/login?tujuan=%2Fpengguna");
 }
 
 #[tokio::test]
@@ -400,7 +400,7 @@ async fn admin_may_deactivate_themselves_if_another_admin_exists() {
 
     assert_redirects(&res, "/pengguna");
     assert!(!active(&app, admin).await);
-    assert_redirects(&app.get("/pengguna").await, "/login");
+    assert_redirects(&app.get("/pengguna").await, "/login?tujuan=%2Fpengguna");
 }
 
 /// Two admins removing each other at the same moment: only one may succeed.
