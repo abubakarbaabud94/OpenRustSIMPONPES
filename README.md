@@ -3,6 +3,53 @@
 Sistem informasi pesantren open source dalam satu file program (Axum, Askama, htmx, SQLite).
 Masih dalam pengembangan.
 
+## Fitur
+
+**Santri**
+
+- Data santri, wali, kelas, kamar, halaqah, dan tahun ajaran
+- Impor dari Excel atau CSV
+- Pindah kelas banyak santri sekaligus
+
+**Keuangan** ([panduan](docs/panduan/src/keuangan.md))
+
+- Jenis tagihan dan potongan per santri
+- Tagihan bulanan otomatis atau manual
+- Pembayaran tunai, transfer, dan cicilan, termasuk kelebihan bayar dan pembatalan
+- Pemeriksaan foto bukti transfer dengan kode unik
+- Kuitansi A5 dengan logo pondok
+- Laporan tunggakan, rekap pemasukan, dan ekspor CSV
+
+**Hafalan** ([panduan](docs/panduan/src/hafalan.md))
+
+- Setoran per surah dan ayat, dengan jenis dan nilai yang diatur pondok
+- Rekap santri: total ayat, perkiraan halaman dan juz, dan grafik mingguan
+- Daftar santri yang belum setor
+
+**WhatsApp ke wali** ([panduan](docs/panduan/src/whatsapp.md))
+
+- Pesan tagihan, konfirmasi pembayaran, bukti transfer yang ditolak, dan rekap hafalan
+- Mode manual: petugas mengirim sendiri lewat tautan wa.me
+- Mode API resmi (WhatsApp Cloud API): pesan terkirim otomatis. Wali mendaftar dengan
+  `DAFTAR <NIS>`, menanyakan `SPP` dan `HAFALAN`, mengirim foto bukti transfer, dan berhenti dengan
+  `BERHENTI`
+
+**Pengelolaan** ([panduan](docs/panduan/src/operasional.md))
+
+- Akun terpisah untuk admin, bendahara, dan ustadz
+- Backup harian otomatis, salinan ke folder kedua, dan pemulihan
+- Bisa dipasang sebagai layanan yang menyala bersama PC
+- Akses dari luar pondok lewat Cloudflare Tunnel (opsional)
+- Halaman "Mulai" untuk langkah pertama, mode demo, dan simulator WhatsApp
+
+**Batasan sekarang**
+
+- WhatsApp Cloud API, Cloudflare Tunnel, dan Raspberry Pi belum dicoba dengan layanan atau alat
+  sungguhan, baru lewat uji otomatis.
+- Wali tidak punya akun atau aplikasi. Semua kabar lewat WhatsApp.
+- Belum ada absensi, nilai rapor, perizinan, tabungan santri, penggajian, dan pembayaran online
+  otomatis.
+
 ## Coba dulu
 
 ```sh
@@ -48,28 +95,6 @@ Server berjalan di port `8080`. Pilihan yang tersedia:
 - `--no-browser`: tidak membuka browser otomatis
 
 Mode demo berjalan dengan `cargo run -- --demo`, di port `8081` dan folder data sendiri (`data-demo/`).
-
-## Keuangan
-
-Jenis tagihan dan potongan, tagihan bulanan otomatis atau manual, pembayaran tunai dan cicilan,
-kuitansi A5, verifikasi foto bukti transfer dengan kode unik, kelebihan bayar, pembatalan,
-laporan tunggakan dan rekap pemasukan, serta ekspor CSV. Cara pakainya:
-[Panduan Keuangan untuk Bendahara](docs/panduan/src/keuangan.md).
-
-## Hafalan
-
-Setoran hafalan per santri dengan isian otomatis, jenis dan nilai setoran yang bisa diatur,
-pembatalan, rekap santri (total ayat, perkiraan halaman dan juz, grafik mingguan), dan daftar
-santri yang belum setor. Cara pakainya:
-[Panduan Hafalan untuk Ustadz dan Admin](docs/panduan/src/hafalan.md).
-
-## WhatsApp
-
-Pesan tagihan, konfirmasi pembayaran, bukti ditolak, dan rekap hafalan ke wali, dikirim manual
-lewat tautan wa.me atau otomatis lewat WhatsApp Cloud API resmi. Di mode API, wali mendaftar
-dengan `DAFTAR <NIS>`, bisa menanyakan `SPP` dan `HAFALAN`, mengirim foto bukti transfer, dan
-berhenti dengan `BERHENTI`. Cara pakainya:
-[Panduan WhatsApp untuk Admin dan Bendahara](docs/panduan/src/whatsapp.md).
 
 ## Ukuran program
 
