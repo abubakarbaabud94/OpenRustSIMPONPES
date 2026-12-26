@@ -117,6 +117,22 @@ Klik dua kali **Coba demo** di folder yang sama. Program terbuka dengan data con
 tertulis di halaman masuk. Data asli tidak tersentuh. Jangan isi data santri asli di mode ini. Untuk
 berhenti, tutup jendela hitamnya.
 
+### Kalau PC-nya masih Windows XP, 7, atau 8
+
+PC itu **tidak bisa** menjadi tempat memasang program, karena program memerlukan Windows 10 ke atas.
+PC-nya masih bisa dipakai dengan cara lain:
+
+| Keadaan | Yang bisa dilakukan |
+|---|---|
+| Ada satu PC lain dengan Windows 10 atau 11 | Pasang program di sana. PC lama cukup membukanya lewat browser, seperti HP di langkah 4 |
+| PC lama 64-bit | Ganti sistemnya dengan Linux (Ubuntu 22.04 atau Debian 12 ke atas), lalu [pasang di sana](docs/panduan/src/operasional.md#3-memasang-di-linux-dan-raspberry-pi) |
+| PC lama 32-bit | Hanya bisa membuka program lewat browser |
+
+- Membuka program dari Windows XP, 7, atau 8 belum pernah dicoba. Pakai browser terbaru yang masih
+  bisa dipasang. Di Windows XP tampilannya bisa berantakan.
+- Mengganti Windows dengan Linux biasanya **menghapus isi PC**. Salin dulu semua data penting, dan
+  minta bantuan orang yang paham, karena pemasangan di Linux memakai perintah.
+
 ### Yang perlu diingat
 
 - **Jangan hapus folder `data`** di dalam folder `OpenRustSIMPONPES`. Semua data pondok ada di sana.
