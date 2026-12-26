@@ -89,6 +89,9 @@ jobs:
       - name: Service test
         shell: pwsh
         run: tests/service/windows.ps1 target/release/openrustsimponpes.exe
+      - name: Files to double-click
+        shell: pwsh
+        run: tests/service/windows-klik.ps1 target/release/openrustsimponpes.exe
 
   linux-arm64:
     name: Linux ARM64

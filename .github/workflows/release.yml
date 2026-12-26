@@ -138,6 +138,10 @@ jobs:
           # The guide, to read without internet.
           [ -s panduan/index.html ]
           cp -R panduan "paket/$folder/"
+          if [ "$SYSTEM" = x86_64-windows ]; then
+            # To start the demo and install the service with a double click.
+            cp windows/*.bat "paket/$folder/"
+          fi
       - name: Pack for Linux
         if: runner.os == 'Linux'
         run: |

@@ -21,6 +21,8 @@ seperti di [Windows](operasional.md#menyiapkan-folder) atau
 
 **Windows**
 
+Klik dua kali `Coba demo.bat` di folder program. Lewat perintah:
+
 1. Buka **Command Prompt** dari menu Start.
 2. Jalankan:
 

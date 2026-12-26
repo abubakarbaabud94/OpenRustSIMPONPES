@@ -118,8 +118,8 @@ layarnya ada di `target/screenshots/`.
 
 ### Uji layanan
 
-`tests/service/linux.sh` dan `tests/service/windows.ps1` memasang layanan sungguhan. Biarkan CI yang
-menjalankannya.
+`tests/service/linux.sh`, `tests/service/windows.ps1`, dan `tests/service/windows-klik.ps1` memasang
+layanan sungguhan. Biarkan CI yang menjalankannya.
 
 ## Mengubah panduan ini
 

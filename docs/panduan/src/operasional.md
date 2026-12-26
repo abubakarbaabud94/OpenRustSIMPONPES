@@ -56,7 +56,8 @@ program atau membaca folder data bisa membuka data pondok.
 ### Menyiapkan folder
 
 1. Buat folder `C:\OpenRustSIMPONPES`.
-2. Buka file `.zip` yang diunduh, lalu salin `openrustsimponpes.exe` ke folder itu.
+2. Buka file `.zip` yang diunduh, lalu salin `openrustsimponpes.exe`, `Coba demo.bat`, dan
+   `Pasang layanan.bat` ke folder itu.
 3. Salin juga folder `panduan` ke sana. Isinya buku ini, untuk
    [dibaca tanpa internet](index.md#membaca-tanpa-internet).
 
@@ -91,6 +92,9 @@ berbahasa Indonesia bisa berbeda. Jangan mematikan SmartScreen untuk seluruh PC.
 ### Memasang layanan
 
 Dengan layanan, program menyala sendiri setiap PC dihidupkan, tanpa ada yang login.
+
+Cara termudah: klik dua kali `Pasang layanan.bat` di folder program, lalu klik **Yes** (Ya) saat
+Windows meminta izin. Lanjutkan ke nomor 3 di bawah. Lewat perintah:
 
 1. Cari **Command Prompt** di menu Start, klik kanan, lalu pilih **Run as administrator**
    (Jalankan sebagai administrator).

@@ -74,8 +74,8 @@ dan mengirim WhatsApp.
    **Extract**.
 3. Buka **File Explorer** → **This PC** → **Local Disk (C:)**, lalu buat folder baru bernama
    `OpenRustSIMPONPES`.
-4. Dari folder hasil ekstrak, salin `openrustsimponpes` (jenisnya Application) dan folder `panduan`
-   ke folder baru itu.
+4. Buka folder hasil ekstrak sampai terlihat `openrustsimponpes` (jenisnya Application). Salin
+   **semua isinya** ke folder baru itu.
 
 ### 2. Jalankan
 
@@ -101,32 +101,24 @@ dan mengirim WhatsApp.
 2. Lihat jendela hitam di PC, cari tulisan **Dari HP/LAN**, lalu ketik alamat di belakangnya di
    browser HP.
 
-### 5. Supaya menyala sendiri (opsional)
+### 5. Supaya menyala sendiri (disarankan)
 
-1. Klik kanan tempat kosong di desktop, pilih **New** → **Shortcut**.
-2. Isi lokasinya dengan `C:\OpenRustSIMPONPES\openrustsimponpes.exe`, klik **Next**, beri nama, lalu
-   klik **Finish**. Sekarang program bisa dibuka dari desktop.
-3. Tekan tombol **Windows** dan **R** bersamaan, ketik `shell:startup`, lalu klik **OK**.
-4. Salin pintasan tadi ke folder yang terbuka. Program menyala setiap kali Anda masuk ke Windows.
+1. Tutup dulu program: klik jendela hitamnya, lalu tekan **Ctrl** dan **C** bersamaan.
+2. Di folder `OpenRustSIMPONPES`, klik dua kali **Pasang layanan**.
+3. Windows meminta izin. Klik **Yes** (Ya).
+4. Tunggu sampai muncul "Layanan terpasang", lalu catat alamat **Dari HP/LAN**.
 
-Untuk pemakaian harian di kantor, lebih baik minta bantuan orang yang paham komputer untuk
-[memasangnya sebagai layanan](docs/panduan/src/operasional.md#memasang-layanan): program lalu berjalan
-tanpa jendela hitam, juga sebelum ada yang masuk ke Windows. Hapus dulu pintasan dari langkah 4.
+Mulai sekarang program menyala sendiri bersama PC, tanpa jendela hitam. Buka lewat browser di
+`127.0.0.1:8080`.
 
 ### Mau coba-coba dulu?
 
-Buat pintasan seperti di langkah 5 nomor 1 dan 2, tetapi isi lokasinya dengan:
-
-```text
-C:\OpenRustSIMPONPES\openrustsimponpes.exe --demo
-```
-
-Klik dua kali pintasan itu. Program terbuka dengan data contoh, dan password-nya tertulis di halaman
-masuk. Data asli tidak tersentuh. Jangan isi data santri asli di mode ini.
+Klik dua kali **Coba demo** di folder yang sama. Program terbuka dengan data contoh, dan password-nya
+tertulis di halaman masuk. Data asli tidak tersentuh. Jangan isi data santri asli di mode ini. Untuk
+berhenti, tutup jendela hitamnya.
 
 ### Yang perlu diingat
 
-- **Menutup program:** klik jendela hitamnya, lalu tekan **Ctrl** dan **C** bersamaan.
 - **Jangan hapus folder `data`** di dalam folder `OpenRustSIMPONPES`. Semua data pondok ada di sana.
 - **Backup** dibuat otomatis setiap hari, tetapi di PC yang sama. Sebulan sekali, buka menu
   **Backup**, tekan **Unduh backup lengkap**, lalu simpan filenya di flashdisk
