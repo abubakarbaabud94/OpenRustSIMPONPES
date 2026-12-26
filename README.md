@@ -37,8 +37,6 @@ Masih versi awal.
 
 **Absensi jamaah** ([panduan](docs/panduan/src/absensi.md))
 
-Belum ada di v0.1.0; masuk di rilis berikutnya.
-
 - Petugas cukup menandai santri yang tidak hadir, per salat, putra dan putri terpisah
 - Rekap per santri dengan alpa terbanyak di atas, dan ekspor CSV
 - Alasan tidak hadir hanya terlihat oleh petugas dan admin; rekap menulisnya sebagai "uzur"

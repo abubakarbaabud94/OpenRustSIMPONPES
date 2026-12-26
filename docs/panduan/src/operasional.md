@@ -78,7 +78,7 @@ Periksa dulu bahwa file `.zip` benar-benar yang asli:
 2. Buka Command Prompt di folder unduhan dan jalankan perintah ini. Ganti nama filenya:
 
    ```bat
-   certutil -hashfile openrustsimponpes-v0.1.0-x86_64-windows.zip SHA256
+   certutil -hashfile openrustsimponpes-v0.2.0-x86_64-windows.zip SHA256
    ```
 
 3. Bandingkan deretan huruf dan angkanya dengan yang ada di `SHA256SUMS`. Kalau berbeda, jangan
@@ -169,7 +169,7 @@ Buka terminal di folder unduhan. Ganti nama filenya sesuai yang diunduh:
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS
 mkdir -p ~/openrustsimponpes
-tar -xzf openrustsimponpes-v0.1.0-x86_64-linux.tar.gz -C ~/openrustsimponpes --strip-components=1
+tar -xzf openrustsimponpes-v0.2.0-x86_64-linux.tar.gz -C ~/openrustsimponpes --strip-components=1
 cd ~/openrustsimponpes
 ./openrustsimponpes --version
 ```
