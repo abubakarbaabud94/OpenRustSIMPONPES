@@ -3,6 +3,15 @@
 Sistem informasi pesantren open source dalam satu file program (Axum, Askama, htmx, SQLite).
 Masih dalam pengembangan.
 
+<p align="center">
+  <img src="docs/panduan/src/gambar/kuitansi.png" width="560" alt="Kuitansi pembayaran uang makan Rp 450.000 dengan nama dan alamat pondok, siap dicetak">
+</p>
+<p align="center">
+  <img src="docs/panduan/src/gambar/rekap-santri.png" width="240" align="top" alt="Rekap hafalan seorang santri di layar HP: total juz, halaman, dan ayat, serta grafik setoran 12 minggu terakhir">
+  <img src="docs/panduan/src/gambar/wali-spp.png" width="240" align="top" alt="Percakapan di simulator WhatsApp: wali mengirim SPP, pondok membalas dengan daftar tagihan dan nomor rekening">
+</p>
+<p align="center"><em>Kuitansi, rekap hafalan santri, dan wali yang menanyakan tagihan lewat WhatsApp. Semuanya data contoh dari mode demo.</em></p>
+
 ## Fitur
 
 **Santri**
@@ -98,7 +107,7 @@ Mode demo berjalan dengan `cargo run -- --demo`, di port `8081` dan folder data 
 
 ## Ukuran program
 
-Program hasil `cargo build --release` (Linux x86_64) berukuran 23,5 MB. Target: ≤ 25 MB.
+Program hasil `cargo build --release` (Linux x86_64) berukuran 23,9 MB. Target: ≤ 25 MB.
 
 ## Mengembangkan
 
