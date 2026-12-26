@@ -58,6 +58,7 @@ fn password_roundtrip() {
 #[test]
 fn require_checks_roles() {
     let user = CurrentUser {
+        attendance: Vec::new(),
         id: 1,
         username: "budi".into(),
         full_name: "Budi".into(),

@@ -72,9 +72,14 @@ async fn content(pool: &SqlitePool) -> BTreeMap<String, Vec<String>> {
         )
         .await
         .join(" || '|' || ");
+        let by_key = format!("pragma_table_list WHERE name = '{table}' AND wr = 1");
+        let order = match count(pool, &by_key).await {
+            0 => "rowid",
+            _ => "1",
+        };
         let rows = texts(
             pool,
-            &format!("SELECT {columns} FROM {table} ORDER BY rowid"),
+            &format!("SELECT {columns} FROM {table} ORDER BY {order}"),
         )
         .await;
         found.insert(table, rows);
@@ -291,6 +296,16 @@ async fn the_sample_has_what_the_table_says() {
         ("bank_accounts WHERE active = 1", 1),
         ("academic_years WHERE active = 1", 1),
         ("sessions", 0),
+        // Fourteen days of five prayers for two parts; one was forgotten.
+        ("attendance_sheets", 139),
+        ("(SELECT DISTINCT held_on FROM attendance_sheets)", 14),
+        ("attendance_entries", 139 * 60),
+        ("attendance_officers", 2),
+        (
+            "attendance_entries e JOIN santri s ON s.id = e.santri_id \
+             WHERE e.status = 4 AND s.gender = 'L'",
+            0,
+        ),
     ] {
         assert_eq!(count(&pool, from).await, expected, "{from}");
     }

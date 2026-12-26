@@ -27,6 +27,7 @@ async fn login_as(app: &TestApp, username: &str, roles: &[&str]) -> i64 {
 
 fn actor(id: i64, roles: &[Role]) -> CurrentUser {
     CurrentUser {
+        attendance: Vec::new(),
         id,
         username: "x".into(),
         full_name: "X".into(),

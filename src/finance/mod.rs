@@ -10,6 +10,7 @@ mod payment_routes;
 pub(crate) use payment_routes::date_label;
 pub mod payments;
 mod report_routes;
+pub(crate) use report_routes::{download, text};
 pub mod reports;
 pub mod routes;
 pub mod scheduler;

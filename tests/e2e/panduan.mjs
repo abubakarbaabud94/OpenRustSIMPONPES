@@ -202,6 +202,19 @@ try {
   await press(ustadz.locator('main ul.items > li a').first());
   await picture(ustadz, 'rekap-santri', { to: ustadz.locator('main ul.items > li').nth(2) });
 
+  await ustadz.goto('/absensi');
+  await press(ustadz.locator('.prayers td a').first());
+  const room = ustadz.locator('.room').first();
+  await room.locator('summary').click();
+  await room.locator('.person').nth(0).getByLabel('Sakit', { exact: true }).check();
+  await room.locator('.person').nth(2).getByLabel('Alpa', { exact: true }).check();
+  await picture(ustadz, 'absensi', { to: room.locator('.person').nth(3) });
+  await ustadz.goto('/absensi/rekap');
+  await picture(ustadz, 'absensi-rekap', {
+    from: ustadz.getByRole('heading', { name: 'Putra', exact: true }),
+    to: ustadz.locator('main ul.items > li').nth(3),
+  });
+
   // --- The scenario of the demo chapter -------------------------------------
   const phone = await tab(PHONE);
   /** Sends something as the guardian and waits until the answer shows. */
@@ -254,7 +267,7 @@ try {
   console.log(`${names.length} gambar, ${total} byte`);
   assert.deepEqual(large, [], `larger than ${MAX_BYTES} bytes`);
   assert.ok(total <= MAX_TOTAL_BYTES, `together more than ${MAX_TOTAL_BYTES} bytes`);
-  assert.ok(names.length >= 15 && names.length <= 25, 'not 15 to 25 pictures');
+  assert.ok(names.length >= 15 && names.length <= 30, 'not 15 to 30 pictures');
 } finally {
   await browser?.close();
   server.kill();

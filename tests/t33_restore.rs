@@ -620,7 +620,7 @@ async fn bad_files_are_refused() {
 
 #[tokio::test]
 async fn older_backup_is_migrated() {
-    for version in [3, 1] {
+    for version in [4, 3, 1] {
         let mut app = pondok().await;
         let data_dir = app.state.data_dir.clone();
         let old = data_dir.tmp.join("lama.db");
@@ -655,7 +655,7 @@ async fn older_backup_is_migrated() {
         let pool = &app.state.pool;
         assert_eq!(
             one::<i64>(pool, "SELECT MAX(version) FROM _sqlx_migrations").await,
-            4
+            5
         );
         assert_eq!(one::<String>(pool, NIS).await, "900");
         assert_whole(pool).await;

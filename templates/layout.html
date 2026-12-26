@@ -20,6 +20,9 @@
       {% if user.is_hafalan() %}
       <a href="/hafalan">Hafalan</a>
       {% endif %}
+      {% if user.is_attendance() %}
+      <a href="/absensi">Absensi</a>
+      {% endif %}
       {% if user.is_admin() %}
       <a href="/mulai">Mulai</a>
       <a href="/wa/pengaturan">WhatsApp</a>

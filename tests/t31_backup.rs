@@ -101,7 +101,7 @@ async fn daily_backup_opens_and_has_the_data() {
             "app": "openrustsimponpes",
             "app_version": env!("CARGO_PKG_VERSION"),
             "created_at": "2026-03-01T03:00:00Z",
-            "migration": 4,
+            "migration": 5,
             "kind": "harian",
         })
     );
@@ -595,10 +595,10 @@ const VERSION: &str = "SELECT MAX(version) FROM _sqlx_migrations";
 
 #[tokio::test]
 async fn backup_before_migration() {
-    for old in [3, 1] {
+    for old in [4, 3, 1] {
         let (tmp, data_dir) = old_database(old).await;
         let pool = db::connect(&data_dir).await.unwrap();
-        assert_eq!(count(&pool, VERSION).await, 4);
+        assert_eq!(count(&pool, VERSION).await, 5);
         let list = backup::list(&data_dir).unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].kind, Kind::Migrasi);
@@ -914,7 +914,7 @@ async fn a_photo_problem_does_not_stop_a_migration() {
     fs::write(data_dir.backups.join("uploads"), "x").unwrap();
     photo(&data_dir, "bukti/a.jpg", b"foto");
     let pool = db::connect(&data_dir).await.unwrap();
-    assert_eq!(count(&pool, VERSION).await, 4);
+    assert_eq!(count(&pool, VERSION).await, 5);
     assert!(stored(&pool, "backup_photo_error").await.is_some());
 }
 

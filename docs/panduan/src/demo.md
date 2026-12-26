@@ -1,7 +1,7 @@
 # Mencoba dengan mode demo
 
 Mode demo adalah program yang sama, tetapi berisi data contoh: satu pondok dengan sekitar 120
-santri, walinya, tagihan tiga bulan, dan setoran hafalan. Semuanya rekaan. Tidak ada pesan yang
+santri, walinya, tagihan tiga bulan, setoran hafalan, dan absensi jamaah. Semuanya rekaan. Tidak ada pesan yang
 benar-benar dikirim, dan Anda tidak perlu akun Meta.
 
 ## Sebelum mencoba

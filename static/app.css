@@ -188,3 +188,26 @@ pre { overflow-x: auto; }
 .write label, .write .quick { grid-column: 1 / -1; }
 .quick { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .quick button { width: auto; color: #14633a; background: #fff; border: 1px solid #14633a; }
+
+/* Attendance. */
+.prayers { width: 100%; margin-bottom: 1.5rem; border-collapse: collapse; }
+.prayers th, .prayers td { padding: 0.6rem 0.5rem 0.6rem 0; text-align: left; border-bottom: 1px solid #ddd; }
+.prayers td a { display: block; padding: 0.3rem 0; }
+.room > summary { padding: 0.7rem 0; border-bottom: 1px solid #ddd; }
+.room .away { color: #a11212; }
+.person { padding: 0.6rem 0; border-bottom: 1px solid #eee; }
+.marks { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.3rem; }
+.marks label { position: relative; }
+/* The radio button covers its text, unseen. */
+.marks input { position: absolute; inset: 0; height: 100%; margin: 0; opacity: 0; cursor: pointer; scroll-margin-bottom: 7rem; }
+.marks span { display: block; padding: 0.5rem 0.55rem; border: 1px solid #b9c4bd; border-radius: 1.5rem; }
+.marks input:checked + span { color: #fff; background: #a11212; border-color: #a11212; }
+.marks input[value="hadir"]:checked + span { background: #14633a; border-color: #14633a; }
+.marks input:focus-visible + span { outline: 3px solid #1a5fb4; outline-offset: 2px; }
+.marks input:disabled { cursor: default; }
+button.plain { color: #14633a; background: #fff; border: 1px solid #14633a; }
+#alat > * + * { margin-top: 0.75rem; }
+/* Always within reach on a long list. */
+.save { position: sticky; bottom: 0; padding: 0.75rem 0; background: #fff; }
+.save p { margin: 0 0 0.5rem; }
+.save p:empty { display: none; }

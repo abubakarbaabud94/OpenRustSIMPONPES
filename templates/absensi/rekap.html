@@ -1,0 +1,55 @@
+{% extends "layout.html" %}
+{% block title %}Rekap absensi - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Rekap absensi</h1>
+<p><a href="/absensi">Kembali ke absensi</a></p>
+{% if let Some(error) = error %}
+<p class="error" role="alert">{{ error }}</p>
+{% endif %}
+<form method="get" action="/absensi/rekap" class="stack">
+  {% if parts.len() > 1 %}
+  <label>Bagian
+    <select name="bagian">
+      {% for item in parts %}
+      <option value="{{ item.slug() }}"{% if *item == part %} selected{% endif %}>{{ item.label() }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  {% endif %}
+  <label>Kamar
+    <select name="kamar">
+      <option value="">Semua kamar</option>
+      {% for (id, name) in rooms %}
+      <option value="{{ id }}"{% if room.as_ref() == Some(id) %} selected{% endif %}>{{ name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Dari tanggal
+    <input type="date" name="dari" value="{{ from }}">
+  </label>
+  <label>Sampai tanggal
+    <input type="date" name="sampai" value="{{ to }}">
+  </label>
+  <button type="submit">Tampilkan</button>
+</form>
+<h2>{{ part.label() }}</h2>
+<p>{{ sheets }} salat tercatat. Yang belum dicatat tidak dihitung.</p>
+{% if !rows.is_empty() %}
+<p><a href="/absensi/rekap?{{ csv }}">Unduh CSV</a></p>
+{% endif %}
+<ul class="items">
+  {% for row in rows %}
+  <li class="row">
+    <div>
+      <strong><a href="/absensi/santri/{{ row.santri_id }}?dari={{ from }}&amp;sampai={{ to }}">{{ row.name }}</a></strong>
+      <div class="muted">{{ row.room.as_deref().unwrap_or("Tanpa kamar") }} · Kehadiran {{ row.counts.percent_label() }}</div>
+      <div class="muted">Hadir {{ row.counts.hadir }} · Masbuk {{ row.counts.masbuk }} · Uzur {{ row.counts.uzur }}</div>
+    </div>
+    {% if row.counts.alpa > 0 %}<span class="badge">{{ row.counts.alpa }} alpa</span>{% else %}<span class="badge done">0 alpa</span>{% endif %}
+  </li>
+  {% else %}
+  <li class="muted">Belum ada absen yang tercatat.</li>
+  {% endfor %}
+</ul>
+<p class="muted">Uzur adalah izin, sakit, atau haid. Kehadiran = (hadir + masbuk) dibagi (hadir + masbuk + alpa); uzur tidak dihitung.</p>
+{% endblock %}

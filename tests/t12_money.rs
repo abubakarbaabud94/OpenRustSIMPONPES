@@ -287,6 +287,7 @@ async fn settings_are_stored_and_invalid_values_fall_back() {
 #[test]
 fn require_finance_allows_admin_and_bendahara_only() {
     let user = |roles: &[Role]| CurrentUser {
+        attendance: Vec::new(),
         id: 1,
         username: "u".into(),
         full_name: "U".into(),

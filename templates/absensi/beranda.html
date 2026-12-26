@@ -1,0 +1,47 @@
+{% extends "layout.html" %}
+{% block title %}Absensi jamaah - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Absensi jamaah</h1>
+<p><a href="/absensi/rekap">Rekap</a>{% if admin %} · <a href="/absensi/pengaturan">Pengaturan</a>{% endif %}</p>
+{% if let Some(saved) = saved %}
+<p class="notice" role="status">Absen {{ saved }} tersimpan.</p>
+{% endif %}
+{% if let Some(error) = error %}
+<p class="error" role="alert">{{ error }}</p>
+{% endif %}
+{% if no_officers %}
+<p class="notice">Belum ada petugas absen. Tunjuk ustadz yang mencatat di <a href="/absensi/pengaturan">Pengaturan</a>.</p>
+{% endif %}
+<h2>{{ label }}</h2>
+<p class="pager">
+  {% if let Some(date) = previous %}<a href="/absensi?tanggal={{ date }}">Hari sebelumnya</a>{% endif %}
+  {% if let Some(date) = next %}<a href="/absensi?tanggal={{ date }}">Hari berikutnya</a>{% endif %}
+</p>
+<table class="prayers">
+  <thead>
+    <tr><th scope="col">Salat</th>{% for part in parts %}<th scope="col">{{ part.label() }}</th>{% endfor %}</tr>
+  </thead>
+  <tbody>
+    {% for row in rows %}
+    <tr>
+      <th scope="row">{{ row.prayer }}</th>
+      {% for square in row.squares %}
+      <td>
+        {% if let Some(link) = square.link %}
+        <a href="{{ link }}" aria-label="{{ row.prayer }} {{ square.part }}: {{ square.counts.as_deref().unwrap_or("belum dicatat") }}">{{ square.counts.as_deref().unwrap_or("Belum dicatat") }}</a>
+        {% else %}
+        <span class="muted">Belum dicatat</span>
+        {% endif %}
+      </td>
+      {% endfor %}
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+<form method="get" action="/absensi" class="stack">
+  <label>Tanggal lain
+    <input type="date" name="tanggal" value="{{ date }}" max="{{ today }}" required>
+  </label>
+  <button type="submit">Buka</button>
+</form>
+{% endblock %}

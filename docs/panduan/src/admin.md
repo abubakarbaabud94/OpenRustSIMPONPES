@@ -179,7 +179,7 @@ tetap ada. Kerjakan satu per satu, dan sebelum tagihan bulan berikutnya dibuat.
 |---|---|
 | **Admin** | Semuanya |
 | **Bendahara** | **Santri** dan **Keuangan**, juga pesan tagihan dan pembayaran |
-| **Ustadz** | **Santri** dan **Hafalan**, hanya santri di halaqahnya sendiri |
+| **Ustadz** | **Santri** dan **Hafalan**, hanya santri di halaqahnya sendiri. Yang [ditunjuk sebagai petugas](absensi.md#menunjuk-petugas) juga **Absensi** |
 
 Jangan memakai satu akun bersama-sama. Program mencatat siapa yang menerima uang dan siapa yang
 mencatat setoran.

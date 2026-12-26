@@ -35,6 +35,14 @@ Masih versi awal.
 - Rekap santri: total ayat, perkiraan halaman dan juz, dan grafik mingguan
 - Daftar santri yang belum setor
 
+**Absensi jamaah** ([panduan](docs/panduan/src/absensi.md))
+
+Belum ada di v0.1.0; masuk di rilis berikutnya.
+
+- Petugas cukup menandai santri yang tidak hadir, per salat, putra dan putri terpisah
+- Rekap per santri dengan alpa terbanyak di atas, dan ekspor CSV
+- Alasan tidak hadir hanya terlihat oleh petugas dan admin; rekap menulisnya sebagai "uzur"
+
 **WhatsApp ke wali** ([panduan](docs/panduan/src/whatsapp.md))
 
 - Pesan tagihan, konfirmasi pembayaran, bukti transfer yang ditolak, dan rekap hafalan
@@ -56,7 +64,8 @@ Masih versi awal.
 - WhatsApp Cloud API, Cloudflare Tunnel, dan Raspberry Pi belum dicoba dengan layanan atau alat
   sungguhan, baru lewat uji otomatis.
 - Wali tidak punya akun atau aplikasi. Semua kabar lewat WhatsApp.
-- Belum ada absensi, nilai rapor, perizinan, tabungan santri, penggajian, dan pembayaran online
+- Absensi baru untuk salat berjamaah, belum untuk pelajaran.
+- Belum ada nilai rapor, perizinan, tabungan santri, penggajian, dan pembayaran online
   otomatis.
 
 ## Memasang di Windows untuk pemula

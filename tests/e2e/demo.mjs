@@ -200,6 +200,47 @@ try {
   const rest = await answered(`${GUARDIAN.santri}:`, () => send('SPP'));
   assert.ok(!rest.includes(`${title}:`), `paid, but still in the answer:\n${rest}`);
 
+  // The officer marks who is away at a prayer. A lost connection costs nothing.
+  await follow(button(office, 'Keluar'), '/login');
+  await login('ustadz');
+  await follow(link(office, 'Absensi'), '/absensi');
+  await capture(office, 'absensi');
+  await follow(office.locator('.prayers tr', { hasText: 'Subuh' }).locator('a').nth(1), /\/subuh\/putri$/);
+  // Also in a room that is closed, which no role finds.
+  const person = (name) => office.locator(`.person[aria-label="${name}"]`);
+  const pick = (name, mark) => person(name).getByLabel(mark, { exact: true }).check();
+  const tally = office.locator('#hitungan');
+  await expectText(office, 'Tidak hadir: 0 dari 60');
+  assert.equal(await person(GUARDIAN.santri).isVisible(), false, 'the rooms start closed');
+  await office.getByLabel('Cari nama atau NIS').fill(GUARDIAN.nis);
+  assert.equal(await office.locator('.person:visible').count(), 1);
+  await office.getByLabel('Cari nama atau NIS').press('Enter');
+  await pick(GUARDIAN.santri, 'Alpa');
+  assert.equal(await tally.innerText(), 'Tidak hadir: 1 dari 60');
+  await capture(office, 'absen-cari');
+  await office.getByLabel('Cari nama atau NIS').fill('');
+  await office.getByRole('button', { name: /^Salin uzur dari Isya/ }).click();
+  const away = Number((await tally.innerText()).match(/hadir: (\d+) dari/)[1]);
+  assert.ok(away > 1, 'nobody was copied');
+  assert.ok(await person(GUARDIAN.santri).getByLabel('Alpa').isChecked(), 'a mark was replaced');
+  await capture(office, 'absen-lembar');
+  await context.route('**/subuh/putri', (route) =>
+    route.request().method() === 'POST' ? route.abort() : route.fallback(),
+  );
+  await button(office, 'Simpan').click();
+  await office.getByText('Belum tersimpan: tidak tersambung ke server.').waitFor();
+  assert.ok(await person(GUARDIAN.santri).getByLabel('Alpa').isChecked(), 'the marks are gone');
+  await context.unroute('**/subuh/putri');
+  // htmx reports the request that was cut off, and nothing else went wrong.
+  assert.ok(problems.every((problem) => problem.startsWith('console error: htmx:')), problems.join());
+  problems.length = 0;
+  await follow(button(office, 'Simpan'), '/absensi');
+  await expectText(office, 'Absen Subuh Putri tersimpan.', '1 alpa');
+  await follow(link(office, 'Rekap'), '/absensi/rekap');
+  await capture(office, 'absen-rekap');
+  await follow(office.locator('main ul.items > li a').first(), /^\/absensi\/santri\/\d+$/);
+  await capture(office, 'absen-santri');
+
   // 7. Only the admin may put the example data back. Everybody is logged out.
   await office.goto('/demo');
   assert.equal(await button(office, 'Kembalikan data contoh').count(), 0, 'a reset for a treasurer');

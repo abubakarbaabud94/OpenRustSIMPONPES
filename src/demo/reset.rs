@@ -167,10 +167,18 @@ async fn swap_in(
             .fetch_all(&mut *tx)
             .await?;
     for table in tables {
-        // The order of the rows says which guardian of a santri came first.
+        let by_key: bool = sqlx::query_scalar(
+            "SELECT wr FROM pragma_table_list WHERE schema = 'main' AND name = ?",
+        )
+        .bind(&table)
+        .fetch_one(&mut *tx)
+        .await?;
+        // The order of the rows says which guardian of a santri came first. A
+        // table WITHOUT ROWID has no other order than that of its key.
+        let order = if by_key { "" } else { "ORDER BY rowid" };
         let sql = format!(
             "DELETE FROM main.{table}; \
-             INSERT INTO main.{table} SELECT * FROM contoh.{table} ORDER BY rowid"
+             INSERT INTO main.{table} SELECT * FROM contoh.{table} {order}"
         );
         sqlx::raw_sql(AssertSqlSafe(sql))
             .execute(&mut *tx)

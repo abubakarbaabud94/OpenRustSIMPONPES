@@ -1,0 +1,61 @@
+{% extends "layout.html" %}
+{% block title %}Absen {{ title }} - OpenRustSIMPONPES{% endblock %}
+{% block head %}<script src="/static/absensi.js" defer></script>{% endblock %}
+{% block content %}
+<h1>{{ title }}</h1>
+<p>{{ label }} · <a href="{{ back }}">Kembali</a></p>
+{% if let Some(saved) = saved %}
+<p class="muted">Terakhir disimpan oleh {{ saved }}.</p>
+{% else %}
+<p>Semua dianggap hadir. Tandai yang <strong>tidak</strong> hadir tepat waktu, lalu tekan Simpan.</p>
+{% endif %}
+{% if rooms.is_empty() %}
+<p class="notice">Belum ada santri aktif di bagian ini.</p>
+{% endif %}
+{% if !editable %}{% if let Some(error) = error %}
+<p class="notice">{{ error }}.</p>
+{% endif %}{% endif %}
+<form method="post" action="{{ path }}" id="lembar" autocomplete="off" hx-post="{{ path }}" hx-target="#pesan" hx-swap="innerHTML" hx-disabled-elt="#simpan">
+  <input type="hidden" name="versi" value="{{ version }}">
+  <div id="alat" hidden>
+    <label>Cari nama atau NIS
+      <input type="search" id="cari" autocomplete="off">
+    </label>
+    {% if let Some(copy) = copy %}
+    <button type="button" id="salin" class="plain">Salin uzur dari {{ copy.label }}</button>
+    {% endif %}
+  </div>
+  <p id="hitungan" aria-live="polite">Tidak hadir: {{ away }} dari {{ total }}{% if late > 0 %} · Masbuk: {{ late }}{% endif %}</p>
+  <p id="kosong" class="muted" hidden>Tidak ada santri yang cocok.</p>
+  {% for room in rooms %}
+  <details class="room"{% if rooms.len() == 1 %} open{% endif %}>
+    <summary><strong>{{ room.name }}</strong> ({{ room.lines.len() }}) <span class="away">{% if room.away > 0 %}{{ room.away }} tidak hadir{% endif %}</span></summary>
+    {% for line in room.lines %}
+    <div class="person" role="radiogroup" aria-label="{{ line.name }}" data-cari="{{ line.name|lower }} {{ line.nis|lower }}"{% if let Some(copy) = copy %} data-salin="{{ copy.mark(line.santri_id) }}"{% endif %}>
+      <div>{{ line.name }} <span class="muted">{{ line.nis }}</span></div>
+      <div class="marks">
+        {% for choice in choices %}
+        <label><input type="radio" name="s{{ line.santri_id }}" value="{{ choice.as_str() }}"{% if *choice == line.status %} checked{% endif %}{% if !editable %} disabled{% endif %}><span>{{ choice.label() }}</span></label>
+        {% endfor %}
+      </div>
+    </div>
+    {% endfor %}
+  </details>
+  {% endfor %}
+  <div class="save">
+    <p id="pesan" class="error" role="alert">{% if editable %}{% if let Some(error) = error %}{{ error }}{% endif %}{% endif %}</p>
+    {% if editable && !rooms.is_empty() %}
+    <button type="submit" id="simpan">Simpan</button>
+    {% endif %}
+  </div>
+</form>
+{% if may_delete %}
+<details>
+  <summary>Hapus lembar ini</summary>
+  <p>Untuk lembar yang salah tanggal atau salah salat. Semua tandanya hilang, dan salat ini kembali "Belum dicatat".</p>
+  <form method="post" action="{{ path }}/hapus">
+    <button type="submit" class="danger">Ya, hapus lembar ini</button>
+  </form>
+</details>
+{% endif %}
+{% endblock %}

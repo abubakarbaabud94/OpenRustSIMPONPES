@@ -44,7 +44,7 @@ async fn today(pool: &SqlitePool) -> anyhow::Result<Date> {
 }
 
 /// A CSV file to be saved as `<name>-<today>.csv`; `name` must be ASCII.
-async fn download(
+pub(crate) async fn download(
     pool: &SqlitePool,
     name: &str,
     headers: &[&str],
@@ -58,7 +58,7 @@ async fn download(
     Ok((headers_out, reports::to_csv(headers, rows)).into_response())
 }
 
-fn text(value: impl Into<String>) -> Cell {
+pub(crate) fn text(value: impl Into<String>) -> Cell {
     Cell::Text(value.into())
 }
 

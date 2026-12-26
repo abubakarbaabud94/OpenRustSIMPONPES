@@ -3,6 +3,7 @@
 #[macro_use]
 mod console;
 
+pub mod absensi;
 pub mod app;
 pub mod assets;
 pub mod audit;

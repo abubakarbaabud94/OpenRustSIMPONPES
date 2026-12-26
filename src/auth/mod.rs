@@ -12,6 +12,7 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Redirect, Response};
 
+use crate::absensi::Part;
 use crate::app::AppState;
 use crate::error::AppError;
 
@@ -62,6 +63,8 @@ pub struct CurrentUser {
     pub username: String,
     pub full_name: String,
     pub roles: Vec<Role>,
+    /// The parts whose attendance they may take and see.
+    pub attendance: Vec<Part>,
 }
 
 impl CurrentUser {
@@ -77,6 +80,11 @@ impl CurrentUser {
     /// Whether the finance pages and figures are open to the user.
     pub fn is_finance(&self) -> bool {
         self.has(Role::Admin) || self.has(Role::Bendahara)
+    }
+
+    /// Whether the attendance pages are open to the user.
+    pub fn is_attendance(&self) -> bool {
+        !self.attendance.is_empty()
     }
 
     /// Whether the hafalan pages are open to the user.

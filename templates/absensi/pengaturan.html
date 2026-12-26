@@ -1,0 +1,33 @@
+{% extends "layout.html" %}
+{% block title %}Pengaturan absensi - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Pengaturan absensi</h1>
+<p><a href="/absensi">Kembali ke absensi</a></p>
+{% if saved %}
+<p class="notice" role="status">Pengaturan tersimpan.</p>
+{% endif %}
+{% if let Some(error) = error %}
+<p class="error" role="alert">{{ error }}</p>
+{% endif %}
+<form method="post" action="/absensi/pengaturan" class="stack">
+  <fieldset>
+    <legend>Salat yang diabsen</legend>
+    {% for (prayer, taken) in prayers %}
+    <label><input type="checkbox" name="salat" value="{{ prayer.as_str() }}"{% if *taken %} checked{% endif %}>{{ prayer.label() }}</label>
+    {% endfor %}
+  </fieldset>
+  <p class="muted">Salat Jumat dicatat sebagai Zuhur. Mematikan satu salat tidak menghapus catatan lamanya.</p>
+  <h2>Petugas</h2>
+  <p>Petugas melihat nama semua santri di bagiannya dan alasan tidak hadirnya, termasuk haid. Admin selalu bisa mencatat.</p>
+  {% for officer in officers %}
+  <fieldset>
+    <legend>{{ officer.name }}</legend>
+    <label><input type="checkbox" name="putra" value="{{ officer.id }}"{% if officer.parts.contains(&Part::Putra) %} checked{% endif %}>Mencatat putra</label>
+    <label><input type="checkbox" name="putri" value="{{ officer.id }}"{% if officer.parts.contains(&Part::Putri) %} checked{% endif %}>Mencatat putri</label>
+  </fieldset>
+  {% else %}
+  <p class="notice">Belum ada akun ustadz. <a href="/pengguna/baru">Tambah pengguna</a></p>
+  {% endfor %}
+  <button type="submit">Simpan</button>
+</form>
+{% endblock %}

@@ -16,6 +16,9 @@ use time::{Date, Duration, Month, OffsetDateTime, Weekday};
 
 use super::photo;
 use super::{ACCOUNTS, Demo, KEY, PASSWORD};
+use crate::absensi::lembar::{self, Key};
+use crate::absensi::settings as attendance_settings;
+use crate::absensi::{Part, Prayer, Status};
 use crate::app::AppState;
 use crate::auth::{CurrentUser, Role, password};
 use crate::config::{self, DataDir};
@@ -140,6 +143,8 @@ const FAMILIES: usize = 107;
 const LAST: usize = SANTRI - 1;
 const GRADUATED: [usize; 3] = [0, 1, 2];
 const LEFT: [usize; 2] = [30, 77];
+/// The days before today with attendance.
+const ATTENDANCE_DAYS: i64 = 14;
 /// Two mothers, as the second contact of these santri.
 const SECOND_CONTACTS: [usize; 2] = [7, 50];
 const WITHOUT_NUMBER: [usize; 3] = [10, 52, 94];
@@ -251,6 +256,8 @@ enum What {
     New(usize, usize),
     Repeat(usize, usize),
     Recap,
+    /// The attendance of a day at all its prayers.
+    Prayers,
     Says {
         number: String,
         text: String,
@@ -467,6 +474,7 @@ impl Maker {
                 username: username.to_owned(),
                 full_name: full_name.to_owned(),
                 roles: vec![Role::Ustadz],
+                attendance: Vec::new(),
             });
         }
         (self.treasurer, self.teachers) = (treasurer, teachers);
@@ -503,6 +511,14 @@ impl Maker {
             .await
             .map_err(refused)?;
         hafalan_settings::set_order(pool, admin, Order::Juz30).await?;
+        let officer = self.teachers[0].id;
+        attendance_settings::save(
+            pool,
+            admin,
+            &attendance_settings::prayers(pool).await?,
+            &Part::ALL.map(|part| (officer, part)),
+        )
+        .await?;
         let types = hafalan_settings::types(pool, false).await?;
         let grades = hafalan_settings::grades(pool, false).await?;
         self.types = [types[0].id, types[1].id];
@@ -746,6 +762,9 @@ impl Maker {
         }
         let monday = i64::from(self.today.weekday().number_days_from_monday());
         plan.push(((self.today - Duration::days(monday), 0), What::Recap));
+        for ago in 1..=ATTENDANCE_DAYS {
+            plan.push(((self.today - Duration::days(ago), 20 * 60), What::Prayers));
+        }
         self.plan_messages(&mut plan);
         // Two things at the same time stay as they were added.
         plan.sort_by_key(|(at, _)| *at);
@@ -931,7 +950,10 @@ impl Maker {
         let now = moment(at);
         let time = db::timestamp(now)?;
         // No message comes of these, which are most of all.
-        let quiet = matches!(what, What::Known(_) | What::New(..) | What::Repeat(..));
+        let quiet = matches!(
+            what,
+            What::Known(_) | What::New(..) | What::Repeat(..) | What::Prayers
+        );
         match what {
             What::MonthlyBills => {
                 billing::generate_due(self.pool(), at.0).await?;
@@ -986,6 +1008,16 @@ impl Maker {
                     self.stamp("setoran", &time).await?;
                 }
             }
+            What::Prayers => {
+                self.take_attendance(at.0).await?;
+                self.stamp("attendance_sheets", &time).await?;
+                self.run(
+                    "UPDATE attendance_sheets SET updated_at = ?1 WHERE held_on = date(?1, '+7 hours')",
+                    &time,
+                    0,
+                )
+                .await?;
+            }
             What::Recap => {
                 notify::hafalan_due(self.pool(), at.0).await?;
             }
@@ -1005,6 +1037,46 @@ impl Maker {
             self.sent(now).await?;
         }
         self.stamp("audit_log", &time).await
+    }
+
+    /// Most are there each time. A few are ill for days, and a few often stay
+    /// away; one sheet was forgotten.
+    async fn take_attendance(&self, date: Date) -> anyhow::Result<()> {
+        let officer = CurrentUser {
+            attendance: Part::ALL.to_vec(),
+            ..self.teachers[0].clone()
+        };
+        let ago = (self.today - date).whole_days();
+        let prayers = attendance_settings::prayers(self.pool()).await?;
+        for (number, prayer) in (0i64..).zip(prayers) {
+            for part in Part::ALL {
+                if ago == 1 && prayer == Prayer::Asar && part == Part::Putri {
+                    continue;
+                }
+                let key = Key { date, prayer, part };
+                let sheet = lembar::open(self.pool(), key).await?;
+                let marks = (0i64..)
+                    .zip(&sheet.lines)
+                    .map(|(place, line)| {
+                        let status = match place {
+                            // Several days in a row, each at another time.
+                            _ if part == Part::Putri && (place * 5 + ago) % 28 < 6 => Status::Haid,
+                            _ if (place * 11 + ago / 3) % 47 == 0 => Status::Sakit,
+                            _ if (place * 7 + ago / 2) % 59 == 0 => Status::Izin,
+                            4 | 23 | 41 if (ago * 5 + number + place) % 4 == 0 => Status::Alpa,
+                            _ if (place * 13 + ago * 17 + number * 29) % 97 == 0 => Status::Alpa,
+                            _ if (place * 19 + ago * 7 + number * 31) % 61 == 0 => Status::Masbuk,
+                            _ => Status::Hadir,
+                        };
+                        (line.santri_id, status)
+                    })
+                    .collect();
+                lembar::save(self.pool(), &officer, key, 0, &marks, date)
+                    .await
+                    .map_err(refused)?;
+            }
+        }
+        Ok(())
     }
 
     /// The treasurer bills all santri for a fee.

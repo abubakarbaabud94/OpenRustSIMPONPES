@@ -9,6 +9,7 @@ use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
 
 use super::{CurrentUser, Role};
+use crate::absensi::settings;
 use crate::db;
 
 pub const IDLE_LIMIT: Duration = Duration::days(7);
@@ -91,14 +92,16 @@ pub async fn lookup(pool: &SqlitePool, token: &str) -> anyhow::Result<Option<Cur
             .bind(row.user_id)
             .fetch_all(pool)
             .await?;
+    let roles: Vec<Role> = roles
+        .iter()
+        .map(|role| role.parse())
+        .collect::<Result<_, _>>()?;
     Ok(Some(CurrentUser {
+        attendance: settings::parts_of(pool, row.user_id, &roles).await?,
         id: row.user_id,
         username: row.username,
         full_name: row.full_name,
-        roles: roles
-            .iter()
-            .map(|role| role.parse::<Role>())
-            .collect::<Result<_, _>>()?,
+        roles,
     }))
 }
 

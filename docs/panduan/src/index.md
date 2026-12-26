@@ -1,7 +1,7 @@
 # Panduan OpenRustSIMPONPES
 
 OpenRustSIMPONPES adalah sistem informasi pesantren. Program ini mencatat data santri dan wali,
-tagihan dan pembayaran, serta setoran hafalan. Kabar untuk wali dikirim lewat WhatsApp.
+tagihan dan pembayaran, setoran hafalan, serta absensi jamaah. Kabar untuk wali dikirim lewat WhatsApp.
 
 Program berjalan di satu PC di pondok. Orang lain membukanya lewat browser, dari HP atau komputer
 di jaringan yang sama. Kerja sehari-hari tidak memerlukan internet. Internet diperlukan untuk
@@ -16,6 +16,7 @@ WhatsApp.
 | Admin | [Admin](admin.md) |
 | Bendahara | [Bendahara](keuangan.md) |
 | Ustadz | [Ustadz](hafalan.md#untuk-ustadz) |
+| Petugas absen jamaah | [Absensi jamaah](absensi.md) |
 | Mengurus pesan ke wali | [WhatsApp](whatsapp.md) |
 | Memberi penjelasan kepada wali | [Lembar untuk wali](wali.md) |
 | Merawat PC server: backup, pembaruan, pindah PC | [Pemasangan, backup, pembaruan, tunnel](operasional.md) |

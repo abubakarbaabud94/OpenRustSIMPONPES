@@ -10,6 +10,7 @@ use axum::routing::{get, post};
 use sqlx::SqlitePool;
 use tokio::sync::Mutex;
 
+use crate::absensi::routes as absensi_routes;
 use crate::assets;
 use crate::auth::routes as auth_routes;
 use crate::backup::routes as backup_routes;
@@ -92,6 +93,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(import_routes::router())
         .merge(finance_routes::router())
         .merge(hafalan_routes::router())
+        .merge(absensi_routes::router())
         .merge(wa_routes::router())
         .merge(backup_routes::router())
         .merge(tunnel_routes::router())

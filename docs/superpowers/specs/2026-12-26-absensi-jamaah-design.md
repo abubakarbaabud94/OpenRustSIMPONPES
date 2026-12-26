@@ -1,12 +1,12 @@
 # Desain: absensi jamaah
 
-Tanggal: 2026-12-26 · Status: **menunggu persetujuan pemilik** · Asal: usulan di issue 7
+Tanggal: 2026-12-26 · Status: **disetujui pemilik (2026-12-26)** · Asal: usulan di issue 7
 
 Penanda: **[pemilik]** = diputuskan pemilik proyek. **[Claude]** = usulan Claude, boleh dikoreksi.
 
 ## 1. Tujuan
 
-Pengurus cepat tahu santri mana yang sering tidak berjamaah, supaya bisa dibina. **[Claude: tujuan ini dugaan yang belum dibantah]**
+Pengurus cepat tahu santri mana yang sering tidak berjamaah, supaya bisa dibina.
 
 **Berhasil kalau** petugas selesai mencatat satu salat untuk 200 santri dengan 10 yang tidak hadir dalam waktu paling lama 3 menit di HP. Ini target, belum diukur.
 

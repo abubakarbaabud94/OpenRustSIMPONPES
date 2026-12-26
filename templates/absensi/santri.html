@@ -1,0 +1,28 @@
+{% extends "layout.html" %}
+{% block title %}Absensi {{ name }} - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>{{ name }}</h1>
+<p>NIS {{ nis }} · {{ room }} · <a href="/absensi/rekap?{{ back }}">Kembali ke rekap</a></p>
+{% if let Some(error) = error %}
+<p class="error" role="alert">{{ error }}</p>
+{% endif %}
+<p class="big">{{ counts.percent_label() }}</p>
+<p>Hadir {{ counts.hadir }} · Masbuk {{ counts.masbuk }} · Uzur {{ counts.uzur }} · Alpa {{ counts.alpa }}</p>
+<form method="get" action="/absensi/santri/{{ id }}" class="stack">
+  <label>Dari tanggal
+    <input type="date" name="dari" value="{{ from }}">
+  </label>
+  <label>Sampai tanggal
+    <input type="date" name="sampai" value="{{ to }}">
+  </label>
+  <button type="submit">Tampilkan</button>
+</form>
+<h2>Tidak hadir tepat waktu</h2>
+<ul class="items">
+  {% for event in events %}
+  <li>{{ event.date }} · {{ event.prayer }} · <strong>{{ event.status }}</strong></li>
+  {% else %}
+  <li class="muted">Tidak ada.</li>
+  {% endfor %}
+</ul>
+{% endblock %}

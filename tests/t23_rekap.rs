@@ -75,6 +75,7 @@ async fn pondok() -> Pondok {
 
 fn user(id: i64, roles: &[Role]) -> CurrentUser {
     CurrentUser {
+        attendance: Vec::new(),
         id,
         username: format!("user{id}"),
         full_name: format!("User {id}"),
