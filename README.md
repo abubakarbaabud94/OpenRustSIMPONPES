@@ -59,7 +59,86 @@ Masih dalam pengembangan.
 - Belum ada absensi, nilai rapor, perizinan, tabungan santri, penggajian, dan pembayaran online
   otomatis.
 
-## Coba dulu
+## Memasang di Windows untuk pemula
+
+Langkah ini tidak memakai perintah, cukup klik. Yang diperlukan: satu PC Windows 10 atau 11 (64-bit),
+dan Wi-Fi kalau program juga mau dibuka dari HP. Internet hanya diperlukan untuk mengunduh program
+dan mengirim WhatsApp.
+
+### 1. Unduh dan siapkan
+
+1. Buka halaman [Releases](https://github.com/abubakarbaabud94/OpenRustSIMPONPES/releases). Unduh
+   file yang namanya berakhiran `windows.zip`. Kalau halamannya masih kosong, versi pertama belum
+   terbit.
+2. Buka folder **Downloads**, klik kanan file itu, pilih **Extract All** (Ekstrak Semua), lalu
+   **Extract**.
+3. Buka **File Explorer** → **This PC** → **Local Disk (C:)**, lalu buat folder baru bernama
+   `OpenRustSIMPONPES`.
+4. Dari folder hasil ekstrak, salin `openrustsimponpes` (jenisnya Application) dan folder `panduan`
+   ke folder baru itu.
+
+### 2. Jalankan
+
+1. Klik dua kali `openrustsimponpes` di folder `OpenRustSIMPONPES`.
+2. Kalau muncul "Windows protected your PC", klik **More info**, lalu **Run anyway**. Windows belum
+   mengenal program ini karena belum ditandatangani secara digital. Lanjutkan hanya kalau filenya
+   Anda unduh dari halaman Releases di atas
+   ([cara memeriksa keasliannya](docs/panduan/src/operasional.md#peringatan-smartscreen)).
+3. Kalau Windows bertanya soal jaringan, pilih jaringan pribadi (private) dan klik **Allow**
+   (Izinkan). Jangan klik Cancel, karena HP jadi tidak bisa membukanya.
+4. Jendela hitam muncul dan browser terbuka sendiri. **Biarkan jendela hitam itu terbuka**: selama
+   terbuka, program berjalan. Kalau browser tidak terbuka, ketik `127.0.0.1:8080` di browser.
+
+### 3. Isi data pondok
+
+1. Isi nama pondok, lalu buat username dan password admin. **Catat password-nya.**
+2. Klik **Simpan**. Halaman **Mulai** terbuka dan menuntun langkah berikutnya, dari memasukkan data
+   santri sampai membuat tagihan.
+
+### 4. Buka dari HP
+
+1. Sambungkan HP ke Wi-Fi yang sama dengan PC.
+2. Lihat jendela hitam di PC, cari tulisan **Dari HP/LAN**, lalu ketik alamat di belakangnya di
+   browser HP.
+
+### 5. Supaya menyala sendiri (opsional)
+
+1. Klik kanan tempat kosong di desktop, pilih **New** → **Shortcut**.
+2. Isi lokasinya dengan `C:\OpenRustSIMPONPES\openrustsimponpes.exe`, klik **Next**, beri nama, lalu
+   klik **Finish**. Sekarang program bisa dibuka dari desktop.
+3. Tekan tombol **Windows** dan **R** bersamaan, ketik `shell:startup`, lalu klik **OK**.
+4. Salin pintasan tadi ke folder yang terbuka. Program menyala setiap kali Anda masuk ke Windows.
+
+Untuk pemakaian harian di kantor, lebih baik minta bantuan orang yang paham komputer untuk
+[memasangnya sebagai layanan](docs/panduan/src/operasional.md#memasang-layanan): program lalu berjalan
+tanpa jendela hitam, juga sebelum ada yang masuk ke Windows. Hapus dulu pintasan dari langkah 4.
+
+### Mau coba-coba dulu?
+
+Buat pintasan seperti di langkah 5 nomor 1 dan 2, tetapi isi lokasinya dengan:
+
+```text
+C:\OpenRustSIMPONPES\openrustsimponpes.exe --demo
+```
+
+Klik dua kali pintasan itu. Program terbuka dengan data contoh, dan password-nya tertulis di halaman
+masuk. Data asli tidak tersentuh. Jangan isi data santri asli di mode ini.
+
+### Yang perlu diingat
+
+- **Menutup program:** klik jendela hitamnya, lalu tekan **Ctrl** dan **C** bersamaan.
+- **Jangan hapus folder `data`** di dalam folder `OpenRustSIMPONPES`. Semua data pondok ada di sana.
+- **Backup** dibuat otomatis setiap hari, tetapi di PC yang sama. Sebulan sekali, buka menu
+  **Backup**, tekan **Unduh backup lengkap**, lalu simpan filenya di flashdisk
+  ([selengkapnya](docs/panduan/src/operasional.md#5-backup)). File itu berisi data santri, jadi
+  simpan di tempat aman.
+- **Matikan mode tidur (sleep)** di PC itu supaya program tetap bisa dibuka dari HP.
+
+Bingung atau gagal di satu langkah?
+[Tulis di sini](https://github.com/abubakarbaabud94/OpenRustSIMPONPES/issues) langkah nomor berapa dan
+apa yang muncul di layar. Tutup dulu nama santri dan nomor HP di tangkapan layar.
+
+## Coba dulu lewat perintah
 
 ```sh
 openrustsimponpes --demo
@@ -81,7 +160,7 @@ Panduan lengkap bergambar ada di [docs/panduan/src](docs/panduan/src/index.md). 
 Buku yang sama ikut di dalam arsip rilis, dan bisa dibaca tanpa internet: buka `index.html` di folder
 `panduan`.
 
-## Memasang
+## Memasang lewat perintah
 
 Program siap pakai untuk Windows, Linux, dan Raspberry Pi 64-bit ada di halaman
 [Releases](https://github.com/abubakarbaabud94/OpenRustSIMPONPES/releases) setelah versi pertama
