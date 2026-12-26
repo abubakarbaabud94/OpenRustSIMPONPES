@@ -14,9 +14,7 @@ Bab ini menuntun Anda dari memasang program sampai tagihan pertama terkirim. Bel
 
 ## 2. Pasang program
 
-1. Ambil programnya. Setelah versi pertama terbit, unduh dari halaman
-   [Releases](https://github.com/abubakarbaabud94/OpenRustSIMPONPES/releases). Sebelum itu,
-   [bangun dari kode sumber](kontributor.md#membangun-program).
+1. Unduh program dari halaman [Releases](https://github.com/abubakarbaabud94/OpenRustSIMPONPES/releases).
 2. Pasang menurut sistem PC server: [Windows](operasional.md#2-memasang-di-windows) atau
    [Linux dan Raspberry Pi](operasional.md#3-memasang-di-linux-dan-raspberry-pi).
 

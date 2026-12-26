@@ -1,7 +1,7 @@
 # OpenRustSIMPONPES
 
 Sistem informasi pesantren open source dalam satu file program (Axum, Askama, htmx, SQLite).
-Masih dalam pengembangan.
+Masih versi awal.
 
 <p align="center">
   <img src="docs/panduan/src/gambar/kuitansi.png" width="560" alt="Kuitansi pembayaran uang makan Rp 450.000 dengan nama dan alamat pondok, siap dicetak">
@@ -68,8 +68,7 @@ dan mengirim WhatsApp.
 ### 1. Unduh dan siapkan
 
 1. Buka halaman [Releases](https://github.com/abubakarbaabud94/OpenRustSIMPONPES/releases). Unduh
-   file yang namanya berakhiran `windows.zip`. Kalau halamannya masih kosong, versi pertama belum
-   terbit.
+   file yang namanya berakhiran `windows.zip`.
 2. Buka folder **Downloads**, klik kanan file itu, pilih **Extract All** (Ekstrak Semua), lalu
    **Extract**.
 3. Buka **File Explorer** → **This PC** → **Local Disk (C:)**, lalu buat folder baru bernama
@@ -153,8 +152,7 @@ openrustsimponpes --demo
 ```
 
 Perintah ini membuka seluruh program dengan data contoh, termasuk simulator WhatsApp, tanpa akun
-Meta. Data pondok yang asli tidak tersentuh. Selama belum ada
-[rilis](https://github.com/abubakarbaabud94/OpenRustSIMPONPES/releases), jalankan dari kode sumber:
+Meta. Data pondok yang asli tidak tersentuh. Dari kode sumber:
 `cargo run -- --demo`. Langkah lengkapnya: [Mencoba dengan mode demo](docs/panduan/src/demo.md).
 
 ## Panduan
@@ -171,8 +169,7 @@ Buku yang sama ikut di dalam arsip rilis, dan bisa dibaca tanpa internet: buka `
 ## Memasang lewat perintah
 
 Program siap pakai untuk Windows, Linux, dan Raspberry Pi 64-bit ada di halaman
-[Releases](https://github.com/abubakarbaabud94/OpenRustSIMPONPES/releases) setelah versi pertama
-diterbitkan. Cara memasang, backup, pindah PC, memperbarui, dan membuka akses dari luar:
+[Releases](https://github.com/abubakarbaabud94/OpenRustSIMPONPES/releases). Cara memasang, backup, pindah PC, memperbarui, dan membuka akses dari luar:
 [Panduan Operasional untuk Admin](docs/panduan/src/operasional.md).
 
 Supaya program menyala sendiri bersama PC, jalankan `openrustsimponpes install-service` (di Windows

@@ -34,9 +34,7 @@ Yang diperlukan:
 - HP dan komputer lain tersambung ke jaringan yang sama dengan PC server.
 
 Unduh program dari halaman
-[Releases](https://github.com/abubakarbaabud94/OpenRustSIMPONPES/releases). Selama halaman itu masih
-kosong, belum ada versi yang diterbitkan, dan program harus
-[dibangun dari kode sumber](kontributor.md#membangun-program). Pilih file sesuai PC:
+[Releases](https://github.com/abubakarbaabud94/OpenRustSIMPONPES/releases). Pilih file sesuai PC:
 
 | PC server | File |
 |---|---|

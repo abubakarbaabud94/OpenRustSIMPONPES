@@ -36,14 +36,10 @@ Unduhan program dari halaman
 lengkap dengan gambarnya, di folder `panduan`. Ekstrak dulu unduhannya. Lalu buka `index.html` di
 folder itu dengan browser. Kalau dibuka langsung dari dalam file `.zip`, gambarnya tidak tampil.
 
-Selama halaman Releases masih kosong, buku ini bisa dibaca di GitHub atau
+Buku ini juga bisa dibaca di GitHub atau
 [dibangun sendiri](kontributor.md#membangun-buku).
 
 ## Yang belum ada
 
-- Kalau halaman [Releases](https://github.com/abubakarbaabud94/OpenRustSIMPONPES/releases) masih
-  kosong, **program siap pakai belum diterbitkan**. Sebelum ada, program harus dibangun sendiri dari
-  kode sumber. Caranya ada di
-  [Kontributor](kontributor.md#membangun-program), dan perlu orang yang terbiasa dengan terminal.
 - Sebagian langkah belum pernah kami coba di keadaan sungguhan, misalnya pendaftaran ke Meta,
   tunnel Cloudflare, dan Raspberry Pi. Bab yang bersangkutan menyebutkannya.
