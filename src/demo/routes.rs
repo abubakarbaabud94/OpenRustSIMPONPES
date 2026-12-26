@@ -448,6 +448,8 @@ async fn phone_page(
 struct PhoneQuery {
     nomor: String,
     versi: String,
+    /// A message that was being typed when a quick one was sent.
+    draf: String,
 }
 
 async fn simulator(
@@ -462,7 +464,11 @@ async fn simulator(
     match sample_number(&query.nomor) {
         Ok(number) => {
             let phone = Phone::read(&state.pool, number).await?;
-            phone_page(&state.pool, user.as_ref(), Some(&phone), Typed::default()).await
+            let typed = Typed {
+                text: &query.draf,
+                ..Typed::default()
+            };
+            phone_page(&state.pool, user.as_ref(), Some(&phone), typed).await
         }
         Err(error) => refused_number(&state.pool, user.as_ref(), &query.nomor, error).await,
     }
@@ -515,6 +521,7 @@ async fn deliver(
     mut payload: Value,
     ticket: &str,
     content: &[u8],
+    draft: &str,
 ) -> Result<Response, AppError> {
     if ticket.len() == 32 && ticket.bytes().all(|b| b.is_ascii_hexdigit()) {
         let mut hasher = DefaultHasher::new();
@@ -536,7 +543,12 @@ async fn deliver(
         let _ = sender.send(handled);
     });
     receiver.await.context("pesan terhenti").flatten()?;
-    Ok(Redirect::to(&format!("/simulator?nomor={number}#hp")).into_response())
+    let mut query = vec![("nomor", number)];
+    if !draft.trim().is_empty() {
+        query.push(("draf", draft));
+    }
+    let query = serde_urlencoded::to_string(query).map_err(anyhow::Error::from)?;
+    Ok(Redirect::to(&format!("/simulator?{query}#hp")).into_response())
 }
 
 async fn phone_number_id(pool: &SqlitePool) -> anyhow::Result<String> {
@@ -550,6 +562,8 @@ struct TextForm {
     nomor: String,
     tiket: String,
     teks: String,
+    /// The text of a quick button, sent in place of `teks`, which is kept.
+    cepat: String,
 }
 
 async fn send_text(
@@ -562,8 +576,16 @@ async fn send_text(
         Ok(number) => number,
         Err(error) => return refused_number(&state.pool, user.as_ref(), &form.nomor, error).await,
     };
-    let text = form.teks.replace("\r\n", "\n");
-    let text = text.trim();
+    let typed = form.teks.replace("\r\n", "\n");
+    let (text, draft) = match form.cepat.trim() {
+        "" => (typed.trim(), ""),
+        quick => (quick, typed.as_str()),
+    };
+    // It comes back in an address, which must not get too long.
+    let draft = match draft.char_indices().nth(MAX_TEXT_CHARS) {
+        Some((end, _)) => &draft[..end],
+        None => draft,
+    };
     let too_long = format!("Pesan terlalu panjang (maksimal {MAX_TEXT_CHARS} huruf).");
     let error = match text.chars().count() {
         0 => Some(NO_TEXT),
@@ -583,7 +605,15 @@ async fn send_text(
     }
     let id = phone_number_id(&state.pool).await?;
     let payload = sim::text_payload(&id, &number, text, OffsetDateTime::now_utc());
-    deliver(&state, &number, payload, &form.tiket, text.as_bytes()).await
+    deliver(
+        &state,
+        &number,
+        payload,
+        &form.tiket,
+        text.as_bytes(),
+        draft,
+    )
+    .await
 }
 
 #[derive(Default)]
@@ -667,7 +697,15 @@ async fn send_photo(
     let id = phone_number_id(&state.pool).await?;
     let payload = sim::image_payload(&id, &number, &media, "", OffsetDateTime::now_utc());
     let content = format!("foto-{:016x}", hasher.finish());
-    let done = deliver(&state, &number, payload, &form.ticket, content.as_bytes()).await;
+    let done = deliver(
+        &state,
+        &number,
+        payload,
+        &form.ticket,
+        content.as_bytes(),
+        "",
+    )
+    .await;
     // Still there if nobody asked for it, as for a number that is not registered.
     demo.sim.take_photo(&media);
     done

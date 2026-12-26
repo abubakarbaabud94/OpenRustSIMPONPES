@@ -44,14 +44,13 @@
       <label for="teks">Pesan dari wali</label>
       <textarea id="teks" name="teks" rows="2" maxlength="4096" required>{{ typed.text }}</textarea>
       <button type="submit">Kirim</button>
-    </form>
-    <form method="post" action="/simulator/teks" class="quick" role="group" aria-label="Pesan cepat">
-      <input type="hidden" name="nomor" value="{{ phone.number }}">
-      <input type="hidden" name="tiket" value="{{ ticket }}">
-      <button type="submit" name="teks" value="SPP">SPP</button>
-      <button type="submit" name="teks" value="HAFALAN">HAFALAN</button>
-      <button type="submit" name="teks" value="DAFTAR {{ phone.nis }}">DAFTAR {{ phone.nis }}</button>
-      <button type="submit" name="teks" value="BERHENTI">BERHENTI</button>
+      {# In the same form, so that a half-typed message goes along and comes back. #}
+      <div class="quick" role="group" aria-label="Pesan cepat">
+        <button type="submit" formnovalidate name="cepat" value="SPP">SPP</button>
+        <button type="submit" formnovalidate name="cepat" value="HAFALAN">HAFALAN</button>
+        <button type="submit" formnovalidate name="cepat" value="DAFTAR {{ phone.nis }}">DAFTAR {{ phone.nis }}</button>
+        <button type="submit" formnovalidate name="cepat" value="BERHENTI">BERHENTI</button>
+      </div>
     </form>
     <form method="post" action="/simulator/foto" enctype="multipart/form-data" class="quick">
       <input type="hidden" name="nomor" value="{{ phone.number }}">

@@ -185,6 +185,6 @@ pre { overflow-x: auto; }
 .compose { padding: 0.75rem 1rem 1rem; border-top: 1px solid #b9c4bd; }
 .compose > * + * { margin-top: 0.75rem; }
 .write { display: grid; grid-template-columns: 1fr auto; gap: 0.25rem 0.5rem; }
-.write label { grid-column: 1 / -1; }
+.write label, .write .quick { grid-column: 1 / -1; }
 .quick { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .quick button { width: auto; color: #14633a; background: #fff; border: 1px solid #14633a; }
