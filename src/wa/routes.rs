@@ -466,7 +466,7 @@ async fn ask_meta(state: AppState, actor: i64, action: MetaAction) -> Outcome {
     };
     // Meta has been asked: a log that cannot be written must not hide that.
     if let Err(error) = audit::log(&state.pool, Some(actor), name, "wa_meta", None, detail).await {
-        eprintln!("failed to record the request to Meta: {error:#}");
+        say_error!("failed to record the request to Meta: {error:#}");
     }
     outcome
 }

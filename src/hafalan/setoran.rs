@@ -236,7 +236,7 @@ impl Span {
             .zip(ayah(self.end_surah, self.end_ayah))
             .and_then(|(start, end)| quran::range(start, end).ok());
         if found.is_none() {
-            eprintln!("setoran {id}: invalid ayah range, skipped");
+            say_error!("setoran {id}: invalid ayah range, skipped");
         }
         found
     }

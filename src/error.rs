@@ -63,7 +63,7 @@ impl IntoResponse for AppError {
                 message.as_str(),
             ),
             AppError::Internal(error) => {
-                eprintln!("internal error: {error:?}");
+                say_error!("internal error: {error:?}");
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "Terjadi kesalahan",
@@ -79,7 +79,7 @@ impl IntoResponse for AppError {
         match page.render() {
             Ok(html) => (status, Html(html)).into_response(),
             Err(error) => {
-                eprintln!("failed to render error page: {error}");
+                say_error!("failed to render error page: {error}");
                 (status, title).into_response()
             }
         }

@@ -307,7 +307,7 @@ async fn body_of(response: &mut Answer) -> Result<Option<Vec<u8>>, reqwest::Erro
 /// For the server log, without the address: its query holds the nonce.
 fn note(error: reqwest::Error) -> bool {
     let timed_out = error.is_timeout();
-    eprintln!("the tunnel check got no answer: {:?}", error.without_url());
+    say_error!("the tunnel check got no answer: {:?}", error.without_url());
     timed_out
 }
 

@@ -227,14 +227,14 @@ async fn delete_old_files(state: &AppState) {
                 continue;
             }
             if let Err(error) = delete_if_old(&entry, now).await {
-                eprintln!("failed to delete {}: {error}", entry.path().display());
+                say_error!("failed to delete {}: {error}", entry.path().display());
             }
         }
         Ok(())
     }
     .await;
     if let Err(error) = result {
-        eprintln!("failed to delete old import files: {error}");
+        say_error!("failed to delete old import files: {error}");
     }
 }
 
@@ -623,12 +623,12 @@ async fn save(
     let (data, meta) = paths(&state, &id).context("id impor tidak sah")?;
     // The import is stored, so a failure from here on is only reported.
     if let Err(error) = tokio::fs::write(marker(&data), b"").await {
-        eprintln!("failed to mark import {id} as saved: {error}");
+        say_error!("failed to mark import {id} as saved: {error}");
     }
     for path in [data, meta] {
         // A file left behind is deleted after a day.
         if let Err(error) = tokio::fs::remove_file(&path).await {
-            eprintln!("failed to delete {}: {error}", path.display());
+            say_error!("failed to delete {}: {error}", path.display());
         }
     }
     render(DonePage {

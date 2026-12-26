@@ -91,7 +91,7 @@ pub(in crate::backup) async fn stage_named(
     if staged.is_err()
         && let Err(error) = clear(data_dir).await
     {
-        eprintln!("failed to remove a refused backup: {error:?}");
+        say_error!("failed to remove a refused backup: {error:?}");
     }
     staged
 }
@@ -218,7 +218,7 @@ fn unpack(
         return Err(RestoreError::NotAZip);
     }
     let damaged = |error: zip::result::ZipError| {
-        eprintln!("failed to read the backup: {error}");
+        say_error!("failed to read the backup: {error}");
         RestoreError::DamagedZip
     };
     let mut zip = ZipArchive::new(file).map_err(damaged)?;
@@ -302,7 +302,7 @@ fn copy_entry(
             Ok(read) => read,
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
             Err(error) => {
-                eprintln!("failed to unpack the backup: {error}");
+                say_error!("failed to unpack the backup: {error}");
                 return Err(RestoreError::DamagedZip);
             }
         };
@@ -436,7 +436,7 @@ fn unreadable(error: sqlx::Error) -> RestoreError {
     if code(&error).is_some_and(|code| code & 0xff == FULL) {
         return RestoreError::DiskFull;
     }
-    eprintln!("failed to read the database of the backup: {error}");
+    say_error!("failed to read the database of the backup: {error}");
     RestoreError::DamagedDatabase
 }
 
@@ -456,7 +456,7 @@ async fn check(conn: &mut SqliteConnection) -> Result<(), RestoreError> {
         .await
         .map_err(unreadable)?;
     if problems != ["ok"] {
-        eprintln!("the database of the backup is damaged: {problems:?}");
+        say_error!("the database of the backup is damaged: {problems:?}");
         return Err(RestoreError::DamagedDatabase);
     }
     let orphan = sqlx::query("PRAGMA foreign_key_check")

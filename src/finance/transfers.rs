@@ -142,7 +142,7 @@ async fn remove(path: &Path) {
     if let Err(error) = tokio::fs::remove_file(path).await
         && error.kind() != std::io::ErrorKind::NotFound
     {
-        eprintln!("failed to delete {}: {error}", path.display());
+        say_error!("failed to delete {}: {error}", path.display());
     }
 }
 

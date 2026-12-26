@@ -91,7 +91,7 @@ impl Health {
         match read {
             Ok(status) => Health::of(status),
             Err(error) => {
-                eprintln!("failed to read the backup status: {error:?}");
+                say_error!("failed to read the backup status: {error:?}");
                 Health {
                     unreadable: true,
                     ..Health::default()
@@ -254,7 +254,7 @@ async fn page(state: &AppState, user: &CurrentUser, said: Said<'_>) -> Result<Re
     let files = match listed {
         Ok(entries) => Some(entries.into_iter().map(line).collect()),
         Err(error) => {
-            eprintln!("failed to list the backups: {error:?}");
+            say_error!("failed to list the backups: {error:?}");
             None
         }
     };
@@ -336,7 +336,7 @@ async fn failed(
     error: anyhow::Error,
     just_failed: bool,
 ) -> Result<Response, AppError> {
-    eprintln!("failed to make a backup: {error:?}");
+    say_error!("failed to make a backup: {error:?}");
     let message = format!("Backup gagal dibuat: {error:#}");
     let said = Said {
         error: Some(&message),
@@ -384,7 +384,7 @@ async fn save_folder(
         Err(error) => error,
     };
     if let FolderError::Internal(cause) = &error {
-        eprintln!("failed to save the second backup folder: {cause:?}");
+        say_error!("failed to save the second backup folder: {cause:?}");
     }
     let message = error.to_string();
     let said = Said {
@@ -589,7 +589,7 @@ async fn refused(
     error: &RestoreError,
 ) -> Result<Response, AppError> {
     if let RestoreError::Internal(cause) | RestoreError::StillConfirmed(cause) = error {
-        eprintln!("failed to restore a backup: {cause:?}");
+        say_error!("failed to restore a backup: {cause:?}");
     }
     let message = error.to_string();
     let said = Said {

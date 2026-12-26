@@ -88,7 +88,7 @@ pub async fn ingest(state: &AppState, payload: &Value, now: OffsetDateTime) -> I
             let theirs = value["metadata"]["phone_number_id"].as_str();
             let wanted = ours.is_empty() || theirs.is_none_or(|theirs| theirs == ours);
             if !wanted {
-                eprintln!("skipped a WhatsApp change for another phone number id");
+                say_error!("skipped a WhatsApp change for another phone number id");
             }
             wanted
         });
@@ -489,7 +489,7 @@ async fn note_status(state: &AppState, status: &Value) -> anyhow::Result<()> {
     .await?
     .rows_affected();
     if found == 0 {
-        eprintln!("a WhatsApp delivery failure matched no sent message");
+        say_error!("a WhatsApp delivery failure matched no sent message");
         return Ok(());
     }
     // It can be sent again now, and the account may have changed since.
@@ -503,7 +503,7 @@ async fn note_status(state: &AppState, status: &Value) -> anyhow::Result<()> {
 pub async fn fetch_images(state: &AppState, images: Vec<PendingImage>) {
     for image in images {
         if let Err(error) = fetch_image(state, image).await {
-            eprintln!("failed to handle a WhatsApp photo: {error:?}");
+            say_error!("failed to handle a WhatsApp photo: {error:?}");
         }
     }
 }
@@ -515,7 +515,7 @@ async fn store_photo(state: &AppState, image: &PendingImage) -> Option<i64> {
         Err(error) => {
             // Meta may name the file in its text; the token is gone already.
             let error = format!("{error:?}").replace(&image.media_id, "••••");
-            eprintln!("failed to download a WhatsApp photo: {error}");
+            say_error!("failed to download a WhatsApp photo: {error}");
             return None;
         }
     };
@@ -531,7 +531,7 @@ async fn store_photo(state: &AppState, image: &PendingImage) -> Option<i64> {
     match stored {
         Ok(id) => Some(id),
         Err(transfers::ProofError::Internal(error)) => {
-            eprintln!("failed to store a WhatsApp photo: {error:?}");
+            say_error!("failed to store a WhatsApp photo: {error:?}");
             None
         }
         Err(_) => None,
