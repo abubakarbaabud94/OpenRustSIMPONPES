@@ -198,7 +198,7 @@ Mode demo berjalan dengan `cargo run -- --demo`, di port `8081` dan folder data 
 
 ## Ukuran program
 
-Program hasil `cargo build --release` (Linux x86_64) berukuran 23,9 MB. Target: ≤ 25 MB.
+Program hasil `cargo build --release` (Linux x86_64) berukuran 24,3 MB. Target: ≤ 25 MB.
 
 ## Mengembangkan
 
