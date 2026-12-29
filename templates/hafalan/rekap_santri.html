@@ -17,7 +17,9 @@
   <text x="{{ bar.middle }}" y="155">{{ bar.label }}</text>
   {% endfor %}
 </svg>
-<table class="sr-only">
+{# A table ignores the width that hides it, a box around it does not. #}
+<div class="sr-only">
+<table>
   <caption>Jumlah setoran per minggu</caption>
   <thead><tr><th scope="col">Minggu mulai</th><th scope="col">Jumlah setoran</th></tr></thead>
   <tbody>
@@ -26,6 +28,7 @@
     {% endfor %}
   </tbody>
 </table>
+</div>
 <h2>Riwayat</h2>
 <ul class="items">
   {% for entry in entries %}
