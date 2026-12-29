@@ -648,7 +648,7 @@ async fn client_file_name_never_becomes_a_path() {
 async fn only_admins_may_import() {
     let app = app_with_admin().await;
     let import = upload_mapped(&app, &csv(&["1;A;L;;;;"]), MAPPING).await;
-    assert!(app.get("/").await.body.contains("Impor data"));
+    assert!(app.get("/pengaturan").await.body.contains("Impor data"));
     for role in ["bendahara", "ustadz"] {
         app.create_user(role, PASSWORD, &[role]).await;
         app.swap_cookies(BTreeMap::new());

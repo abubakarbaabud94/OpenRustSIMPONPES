@@ -1,12 +1,16 @@
 *, *::before, *::after { box-sizing: border-box; }
+/* Larger than usual: many users are not used to screens. */
+html { font-size: 112.5%; scroll-padding-top: 5rem; }
 body {
   margin: 0;
   font-family: system-ui, sans-serif;
   font-size: 1rem;
   line-height: 1.5;
   color: #1c1c1c;
-  background: #fff;
+  background: #f5f7f5;
 }
+h1 { margin: 0.5rem 0 0.75rem; font-size: 1.5rem; line-height: 1.25; }
+h2 { margin: 1.5rem 0 0.6rem; font-size: 1.2rem; }
 main {
   max-width: 48rem;
   margin: 0 auto;
@@ -14,51 +18,113 @@ main {
   overflow-wrap: anywhere;
 }
 a { color: #14633a; }
-.stack { display: flex; flex-direction: column; gap: 0.75rem; max-width: 24rem; }
-input, button, select { width: 100%; padding: 0.6rem; font: inherit; }
-button { color: #fff; background: #14633a; border: 0; border-radius: 0.25rem; cursor: pointer; }
+.stack { display: flex; flex-direction: column; gap: 0.75rem; max-width: 28rem; }
+input, button, select, textarea { width: 100%; min-height: 2.7rem; padding: 0.55rem 0.7rem; font: inherit; }
+input, select, textarea { color: inherit; background: #fff; border: 2px solid #78867e; border-radius: 0.5rem; }
+input[type="checkbox"], input[type="radio"] { width: 1.4rem; height: 1.4rem; min-height: 0; padding: 0; flex-shrink: 0; vertical-align: middle; accent-color: #14633a; }
+label > input:not([type="checkbox"], [type="radio"]), label > select, label > textarea { margin-top: 0.2rem; }
+:focus-visible { outline: 3px solid #1a5fb4; outline-offset: 2px; }
+button { font-weight: bold; color: #fff; background: #14633a; border: 0; border-radius: 0.5rem; cursor: pointer; }
 .error { color: #a11212; }
-textarea { width: 100%; padding: 0.6rem; font: inherit; }
+/* Always in reach: the one way back that is the same on every page. */
 .bar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   display: flex;
-  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
-  gap: 0.5rem 1rem;
+  gap: 1rem;
   padding: 0.5rem 1rem;
-  border-bottom: 1px solid #ddd;
+  color: #fff;
+  background: #14633a;
 }
-.bar nav { display: flex; flex-wrap: wrap; gap: 1rem; }
-.group { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; }
-.bar button { width: auto; padding: 0.4rem 0.9rem; }
+.bar .who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.9rem; }
+.bar .home, .bar button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  width: auto;
+  min-height: 2.45rem;
+  padding: 0.2rem 0.9rem;
+  font-weight: bold;
+  color: #fff;
+  background: none;
+  border: 2px solid #fff;
+  border-radius: 0.5rem;
+  text-decoration: none;
+}
+.bar :focus-visible { outline-color: #ffd54a; }
+.icon { width: 1.4rem; height: 1.4rem; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+/* The home page. */
+.hello { font-size: 1.2rem; }
+.todo { position: relative; margin: 0 0 0.5rem; padding: 0.7rem 0.9rem; font-weight: bold; background: #fff4d6; border: 1px solid #e3c167; border-radius: 0.6rem; }
+.todo a::after, .menu a::after { content: ""; position: absolute; inset: 0; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(8.2rem, 1fr)); gap: 0.6rem; }
+.tiles a {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  min-height: 5.4rem;
+  padding: 0.8rem;
+  font-weight: bold;
+  color: #1c1c1c;
+  background: #fff;
+  border: 1px solid #b9c4bd;
+  border-radius: 0.75rem;
+  text-decoration: none;
+}
+.tiles .icon { width: 1.8rem; height: 1.8rem; color: #14633a; }
+.tiles a:hover, .menu li:hover { border-color: #14633a; background: #eef6f0; }
+.menu { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); gap: 0.5rem; }
+.items.menu li { position: relative; margin: 0; }
+.menu a { font-weight: bold; }
+
+.back { display: inline-block; padding: 0.3rem 0; }
+/* Drawn, so that screen readers do not read it out. */
+.back::before { content: ""; display: inline-block; width: 0.5em; height: 0.5em; margin-right: 0.35em; border: solid; border-width: 0 0 2px 2px; transform: rotate(45deg) translateY(-0.1em); }
+.find { display: grid; grid-template-columns: 1fr auto; align-items: end; gap: 0.75rem 0.5rem; }
+.find > button { width: auto; padding-inline: 1.2rem; }
+.find > .wide, .find > .filters { grid-column: 1 / -1; }
+form + form { margin-top: 1.25rem; }
+.links, .tabs { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.links a, .tabs a, .pager a, .prayers td a { padding: 0.45rem 0.8rem; background: #fff; border: 1px solid #14633a; border-radius: 0.5rem; text-decoration: none; }
+.tabs a[aria-current] { font-weight: bold; color: #fff; background: #14633a; }
+.filters > * + * { margin-top: 0.6rem; }
+.filters > label { display: block; }
+.filters > summary { font-weight: bold; color: #14633a; }
+.facts { padding: 0.8rem 1rem; background: #fff; border: 1px solid #cfd8d2; border-radius: 0.75rem; }
+.facts dd { font-size: 1.1rem; font-weight: bold; }
 .qr svg { display: block; max-width: 100%; height: auto; }
-label input[type="checkbox"] { width: auto; margin-right: 0.5rem; }
-fieldset { border: 1px solid #ddd; border-radius: 0.25rem; }
+label input[type="checkbox"] { margin-right: 0.5rem; }
+fieldset { margin: 0; background: #fff; border: 1px solid #cfd8d2; border-radius: 0.75rem; }
 fieldset label { display: block; padding: 0.3rem 0; }
 .items { list-style: none; padding: 0; }
-.items li { padding: 0.6rem 0; border-bottom: 1px solid #ddd; }
-.muted { color: #666; }
+.items li { margin-bottom: 0.5rem; padding: 0.7rem 0.9rem; background: #fff; border: 1px solid #cfd8d2; border-radius: 0.75rem; }
+.muted { color: #55605a; }
 details > summary { cursor: pointer; padding: 0.4rem 0; }
 .danger { background: #a11212; }
-input.pick { width: auto; margin-right: 0.5rem; }
-dt { color: #666; }
+input.pick { margin-right: 0.5rem; }
+dt { color: #55605a; }
 dd { margin: 0 0 0.5rem; white-space: pre-line; }
-.pager { display: flex; gap: 1.5rem; }
+.pager { display: flex; gap: 0.75rem; }
 
 .site-footer {
   max-width: 60rem;
   margin: 2rem auto 1rem;
   padding: 0 1rem;
   font-size: 0.85rem;
-  color: #666;
+  color: #55605a;
 }
 
 a.button {
   display: inline-block;
-  padding: 0.6rem 1.2rem;
+  padding: 0.55rem 1.1rem;
+  font-weight: bold;
   color: #fff;
   background: #14633a;
-  border-radius: 0.25rem;
+  border-radius: 0.5rem;
   text-decoration: none;
 }
 .badge {
@@ -72,7 +138,7 @@ a.button {
 .badge.done { color: #14633a; background: #e6f4ea; }
 .row .badge { flex-shrink: 0; }
 .big { font-size: 2rem; font-weight: bold; margin: 0.5rem 0; }
-input[type="radio"] { width: auto; margin-right: 0.5rem; }
+input[type="radio"] { margin-right: 0.5rem; }
 /* Without :has() the field simply stays visible. */
 .pay:not(:has(input[value="transfer"]:checked)) .transfer-only { display: none; }
 
@@ -85,8 +151,6 @@ form:has(option[value="sekali"]:checked) .start,
 form:has(input[name="active"]:not(:checked)) .start { display: none; }
 
 .proof { display: block; max-width: 100%; height: auto; }
-.tabs { display: flex; flex-wrap: wrap; gap: 1.5rem; }
-.tabs [aria-current] { font-weight: bold; }
 
 /* Receipt; its A5 page size is set by the receipt page itself. */
 .receipt header {
@@ -116,6 +180,8 @@ form:has(input[name="active"]:not(:checked)) .start { display: none; }
 }
 
 @media print {
+  html { font-size: 100%; }
+  body { background: none; }
   .bar, .site-footer, .no-print { display: none; }
   main { max-width: none; padding: 0; }
 }
@@ -123,6 +189,7 @@ form:has(input[name="active"]:not(:checked)) .start { display: none; }
 /* A choice inside a form that looks like a link but sends the form. */
 button.choice {
   width: auto;
+  font-weight: normal;
   padding: 0.4rem 0;
   color: #14633a;
   background: none;
@@ -192,22 +259,23 @@ pre { overflow-x: auto; }
 /* Attendance. */
 .prayers { width: 100%; margin-bottom: 1.5rem; border-collapse: collapse; }
 .prayers th, .prayers td { padding: 0.6rem 0.5rem 0.6rem 0; text-align: left; border-bottom: 1px solid #ddd; }
-.prayers td a { display: block; padding: 0.3rem 0; }
+.prayers th { white-space: nowrap; }
+.prayers td a { display: block; padding-inline: 0.55rem; font-size: 0.9rem; }
 .room > summary { padding: 0.7rem 0; border-bottom: 1px solid #ddd; }
 .room .away { color: #a11212; }
 .person { padding: 0.6rem 0; border-bottom: 1px solid #eee; }
-.marks { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.3rem; }
+.marks { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-top: 0.3rem; }
 .marks label { position: relative; }
 /* The radio button covers its text, unseen. */
-.marks input { position: absolute; inset: 0; height: 100%; margin: 0; opacity: 0; cursor: pointer; scroll-margin-bottom: 7rem; }
-.marks span { display: block; padding: 0.5rem 0.55rem; border: 1px solid #b9c4bd; border-radius: 1.5rem; }
+.marks input[type="radio"] { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; scroll-margin-bottom: 7rem; }
+.marks span { display: block; padding: 0.5rem 0.5rem; font-size: 0.86rem; background: #fff; border: 1px solid #b9c4bd; border-radius: 1.5rem; }
 .marks input:checked + span { color: #fff; background: #a11212; border-color: #a11212; }
 .marks input[value="hadir"]:checked + span { background: #14633a; border-color: #14633a; }
 .marks input:focus-visible + span { outline: 3px solid #1a5fb4; outline-offset: 2px; }
 .marks input:disabled { cursor: default; }
-button.plain { color: #14633a; background: #fff; border: 1px solid #14633a; }
+button.plain, a.button.plain { color: #14633a; background: #fff; border: 1px solid #14633a; }
 #alat > * + * { margin-top: 0.75rem; }
 /* Always within reach on a long list. */
-.save { position: sticky; bottom: 0; padding: 0.75rem 0; background: #fff; }
+.save { position: sticky; bottom: 0; padding: 0.75rem 0; background: #f5f7f5; }
 .save p { margin: 0 0 0.5rem; }
 .save p:empty { display: none; }

@@ -2,7 +2,7 @@
 {% block title %}Pengaturan keuangan - OpenRustSIMPONPES{% endblock %}
 {% block content %}
 <h1>Pengaturan keuangan</h1>
-<p><a href="/keuangan">Kembali ke menu keuangan</a></p>
+<p><a class="back" href="/keuangan">Kembali ke menu keuangan</a></p>
 {% if let Some(error) = error %}
 <p class="error" role="alert">{{ error }}</p>
 {% endif %}
@@ -20,7 +20,7 @@
   <button type="submit">Simpan</button>
 </form>
 <h2>Rekening tujuan</h2>
-<p><a href="/keuangan/rekening/baru">Tambah rekening</a></p>
+<p><a class="button plain" href="/keuangan/rekening/baru">Tambah rekening</a></p>
 <ul class="items">
   {% for account in active %}
   <li>

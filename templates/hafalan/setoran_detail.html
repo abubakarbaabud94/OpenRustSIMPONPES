@@ -22,7 +22,7 @@
   <dt>Catatan</dt><dd>{{ note }}</dd>
   {% endif %}
 </dl>
-<p><a href="/hafalan/santri/{{ setoran.santri_id }}/setor">Setor lagi</a> · <a href="/hafalan">Daftar santri</a></p>
+<p class="links"><a href="/hafalan/santri/{{ setoran.santri_id }}/setor">Setor lagi</a> <a href="/hafalan">Daftar santri</a></p>
 {% if may_cancel %}
 <details{% if error.is_some() %} open{% endif %}>
   <summary>Batalkan setoran</summary>

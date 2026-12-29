@@ -2,7 +2,7 @@
 {% block title %}Rekap pemasukan - OpenRustSIMPONPES{% endblock %}
 {% block content %}
 <h1>Rekap pemasukan</h1>
-<p><a href="/keuangan">Kembali ke menu keuangan</a></p>
+<p><a class="back" href="/keuangan">Kembali ke menu keuangan</a></p>
 <form method="get" action="/keuangan/laporan/rekap" class="stack">
   <label>Dari tanggal
     <input type="date" name="dari" value="{{ from }}">
@@ -25,7 +25,7 @@
 <p>Jumlah uang masuk</p>
 <p class="big">{{ recap.sum.total }}</p>
 <p>Tunai {{ recap.sum.cash }} · Transfer {{ recap.sum.transfer }} · Selisih kode unik {{ recap.sum.rounding }}</p>
-<p><a href="/keuangan/laporan/rekap?{{ recap.csv }}">Unduh CSV</a></p>
+<p><a class="button plain" href="/keuangan/laporan/rekap?{{ recap.csv }}">Unduh CSV</a></p>
 <ul class="items">
   {% for row in recap.rows %}
   <li>

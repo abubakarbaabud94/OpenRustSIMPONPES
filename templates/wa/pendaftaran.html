@@ -2,7 +2,7 @@
 {% block title %}Pendaftaran WhatsApp - OpenRustSIMPONPES{% endblock %}
 {% block content %}
 <h1>Pendaftaran WhatsApp</h1>
-<p><a href="/wa/kirim">Kirim pesan</a> · <a href="/wa/antrean">Semua pesan</a> · <a href="/wa/pengaturan">Pengaturan WhatsApp</a> · <a href="/wa/masuk">Kotak masuk</a></p>
+<p class="links"><a href="/wa/kirim">Kirim pesan</a> <a href="/wa/antrean">Semua pesan</a> <a href="/wa/pengaturan">Pengaturan WhatsApp</a> <a href="/wa/masuk">Kotak masuk</a></p>
 {% if let Some(notice) = notice %}<p role="status"><strong>{{ notice }}</strong></p>{% endif %}
 {% if let Some(error) = error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
 <p class="muted">Setujui hanya bila Anda yakin nomor pengirim milik wali santri. Tagihan dan rekap hanya dikirim ke kontak utama.</p>

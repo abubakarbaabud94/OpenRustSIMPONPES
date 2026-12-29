@@ -2,7 +2,8 @@
 {% block title %}{{ section.title }} - OpenRustSIMPONPES{% endblock %}
 {% block content %}
 <h1>{{ section.title }}</h1>
-<p><a href="{{ section.path }}/baru">Tambah {{ section.noun }}</a></p>
+<p><a class="back" href="/pengaturan">Kembali ke pengaturan</a></p>
+<p><a class="button plain" href="{{ section.path }}/baru">Tambah {{ section.noun }}</a></p>
 <ul class="items">
   {% for row in rows %}
   <li>

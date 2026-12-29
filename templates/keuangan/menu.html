@@ -2,15 +2,15 @@
 {% block title %}Keuangan - OpenRustSIMPONPES{% endblock %}
 {% block content %}
 <h1>Keuangan</h1>
-<dl>
+<dl class="facts">
   <dt>Uang masuk hari ini</dt><dd>{{ today }}</dd>
   <dt>Uang masuk bulan ini</dt><dd>{{ month }}</dd>
   <dt>Tunggakan</dt><dd>{{ arrears }} ({{ santri_in_arrears }} santri)</dd>
   <dt>Transfer menunggu verifikasi</dt><dd>{{ waiting_transfers }}</dd>
   <dt>Kelebihan belum dikembalikan</dt><dd>{{ to_return }}</dd>
 </dl>
-<ul class="items">
-  <li><a href="/bayar">Bayar</a>
+<ul class="items menu">
+  <li><a href="/bayar">Terima bayaran</a>
     <div class="muted">Catat pembayaran santri dan cetak kuitansi</div>
   </li>
   <li><a href="/keuangan/transfer">Verifikasi transfer</a>

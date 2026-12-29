@@ -2,7 +2,7 @@
 {% block title %}Kelebihan bayar - OpenRustSIMPONPES{% endblock %}
 {% block content %}
 <h1>Kelebihan bayar</h1>
-<p><a href="/keuangan">Kembali ke menu keuangan</a></p>
+<p><a class="back" href="/keuangan">Kembali ke menu keuangan</a></p>
 {% if let Some(error) = error %}
 <p class="error" role="alert">{{ error }}</p>
 {% endif %}

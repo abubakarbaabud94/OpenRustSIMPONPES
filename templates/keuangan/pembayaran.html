@@ -30,7 +30,7 @@
   <dt>Catatan</dt><dd>{{ note }}</dd>
   {% endif %}
 </dl>
-<p><a href="/bayar/santri/{{ payment.santri_id }}">Tagihan santri ini</a> · <a href="/bayar">Cari santri lain</a></p>
+<p class="links"><a href="/bayar/santri/{{ payment.santri_id }}">Tagihan santri ini</a> <a href="/bayar">Cari santri lain</a></p>
 {% if !payment.cancelled %}
 <details{% if error.is_some() %} open{% endif %}>
   <summary>Batalkan pembayaran</summary>

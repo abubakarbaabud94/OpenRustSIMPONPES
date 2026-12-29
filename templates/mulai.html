@@ -2,10 +2,11 @@
 {% block title %}Mulai - OpenRustSIMPONPES{% endblock %}
 {% block content %}
 <h1>Mulai</h1>
+<p><a class="back" href="/pengaturan">Kembali ke pengaturan</a></p>
 {% if progress.is_complete() %}
 <p class="notice">Semua langkah wajib sudah selesai.</p>
 {% else %}
-<p>{{ progress.done }} dari {{ progress.total }} langkah wajib selesai. Kerjakan berurutan dari atas: tekan judulnya, lalu kembali ke sini lewat menu Mulai.</p>
+<p>{{ progress.done }} dari {{ progress.total }} langkah wajib selesai. Kerjakan berurutan dari atas: tekan judulnya, lalu kembali ke sini lewat Beranda, Pengaturan, Mulai.</p>
 {% endif %}
 <ol class="items">
   {% for step in steps %}
@@ -19,5 +20,5 @@
   </li>
   {% endfor %}
 </ol>
-<p><a href="/">Lihat alamat untuk membuka program ini dari HP</a></p>
+<p><a href="/#hp">Lihat alamat untuk membuka program ini dari HP</a></p>
 {% endblock %}

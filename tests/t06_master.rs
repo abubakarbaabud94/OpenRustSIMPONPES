@@ -91,16 +91,16 @@ async fn non_admin_forbidden() {
         }
     }
     assert_eq!(scalar(&app, "SELECT COUNT(*) FROM classes").await, 0);
-    assert!(!app.get("/").await.body.contains("Data induk"));
+    assert!(!app.get("/").await.body.contains("href=\"/pengaturan\""));
 }
 
 #[tokio::test]
 async fn admin_navigation_links_the_four_pages() {
     let (app, _) = app_with_admin().await;
-    let home = app.get("/").await.body;
-    assert!(home.contains("Data induk"));
+    let menu = app.get("/pengaturan").await.body;
+    assert!(menu.contains("Data induk"));
     for path in PATHS {
-        assert!(home.contains(&format!("href=\"{path}\"")), "{path}");
+        assert!(menu.contains(&format!("href=\"{path}\"")), "{path}");
         assert_eq!(app.get(path).await.status, StatusCode::OK, "{path}");
         let new = app.get(&format!("{path}/baru")).await;
         assert_eq!(new.status, StatusCode::OK, "{path}");

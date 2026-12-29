@@ -107,6 +107,12 @@ async function login(username) {
   await follow(button(office, 'Masuk'), '/');
 }
 
+/** Logs out, which is done from the home page. */
+async function leave() {
+  await follow(link(office, 'Beranda'), '/');
+  await follow(button(office, 'Keluar'), '/login');
+}
+
 const answers = () => phone.locator('.bubble:not(.own)');
 
 /** Does something and returns the text of the first answer after it that holds `part`. The page shows it by itself. */
@@ -174,7 +180,7 @@ try {
   await capture(phone, 'hp-foto');
 
   // 5. The treasurer checks the photo and accepts the money.
-  await follow(button(office, 'Keluar'), '/login');
+  await leave();
   await login('bendahara');
   await follow(link(office, 'Keuangan'), '/keuangan');
   await follow(link(office, 'Verifikasi transfer'), '/keuangan/transfer');
@@ -201,7 +207,7 @@ try {
   assert.ok(!rest.includes(`${title}:`), `paid, but still in the answer:\n${rest}`);
 
   // The officer marks who is away at a prayer. A lost connection costs nothing.
-  await follow(button(office, 'Keluar'), '/login');
+  await leave();
   await login('ustadz');
   await follow(link(office, 'Absensi'), '/absensi');
   await capture(office, 'absensi');
@@ -244,7 +250,7 @@ try {
   // 7. Only the admin may put the example data back. Everybody is logged out.
   await office.goto('/demo');
   assert.equal(await button(office, 'Kembalikan data contoh').count(), 0, 'a reset for a treasurer');
-  await follow(button(office, 'Keluar'), '/login');
+  await leave();
   await login('admin');
   await follow(link(office, 'Tentang demo'), '/demo');
   await capture(office, 'reset');

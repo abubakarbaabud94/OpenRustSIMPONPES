@@ -2,7 +2,7 @@
 {% block title %}Tambah potongan - OpenRustSIMPONPES{% endblock %}
 {% block content %}
 <h1>Tambah potongan</h1>
-<p><a href="/santri/{{ santri.id }}">Kembali ke {{ santri.full_name }}</a></p>
+<p><a class="back" href="/santri/{{ santri.id }}">Kembali ke {{ santri.full_name }}</a></p>
 {% if let Some(error) = error %}
 <p class="error" role="alert">{{ error }}</p>
 {% endif %}

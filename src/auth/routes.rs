@@ -19,7 +19,7 @@ use super::{
 use crate::app::AppState;
 use crate::backup::routes::{Health, RestoreNotice};
 use crate::error::AppError;
-use crate::finance::settings;
+use crate::finance::{settings, transfers};
 use crate::mulai::Progress;
 use crate::pondok::Profile;
 use crate::wa::registration;
@@ -59,6 +59,9 @@ struct HomePage<'a> {
     missing_account: bool,
     /// How many WhatsApp registrations wait for the admin; 0 for others.
     registrations: i64,
+    /// How many transfer proofs wait for the treasurer; 0 for others.
+    waiting_transfers: i64,
+    pondok: &'a str,
     /// What is wrong with the backups; only for admins.
     backup: Option<Health>,
     /// What the latest restore did; only for admins.
@@ -203,6 +206,12 @@ pub async fn home(State(state): State<AppState>, user: CurrentUser) -> Result<Re
     } else {
         0
     };
+    let waiting_transfers = if user.is_finance() {
+        transfers::waiting_count(&state.pool).await?
+    } else {
+        0
+    };
+    let pondok = Profile::read(&state.pool, &state.data_dir).await?;
     let (backup, restore) = if user.is_admin() {
         let restore = RestoreNotice::read(&state).await;
         (Some(Health::read(&state.pool).await), Some(restore))
@@ -221,6 +230,8 @@ pub async fn home(State(state): State<AppState>, user: CurrentUser) -> Result<Re
         qr_svg: &qr_svg,
         missing_account,
         registrations,
+        waiting_transfers,
+        pondok: &pondok.name,
         backup,
         restore,
         progress,

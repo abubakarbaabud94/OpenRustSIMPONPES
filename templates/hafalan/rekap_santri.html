@@ -2,7 +2,7 @@
 {% block title %}Rekap hafalan {{ santri.full_name }} - OpenRustSIMPONPES{% endblock %}
 {% block content %}
 <h1>Rekap hafalan: {{ santri.full_name }}</h1>
-<p><a href="/santri/{{ santri.id }}">Data santri</a> · <a href="/hafalan">Daftar santri</a></p>
+<p class="links"><a href="/santri/{{ santri.id }}">Data santri</a> <a href="/hafalan">Daftar santri</a></p>
 <p><strong>{{ total.label() }}</strong></p>
 <p>Juz selesai: {% if completed.is_empty() %}belum ada{% else %}{{ completed }}{% endif %}</p>
 {% if ready %}

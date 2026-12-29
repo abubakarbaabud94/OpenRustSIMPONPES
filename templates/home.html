@@ -1,14 +1,19 @@
 {% extends "layout.html" %}
 {% block title %}Beranda - OpenRustSIMPONPES{% endblock %}
+{% block bar %}
+<header class="bar">
+  <strong>{{ pondok }}</strong>
+  <form method="post" action="/logout"><button type="submit">Keluar</button></form>
+</header>
+{% endblock %}
 {% block content %}
-<h1>Beranda</h1>
-<p>Assalamu'alaikum, {{ full_name }}.</p>
+<h1 class="hello">Assalamu'alaikum, {{ full_name }}.</h1>
 {% if let Some(progress) = progress %}
 <div class="notice">
   <p>Persiapan: {{ progress.done }} dari {{ progress.total }} langkah wajib selesai. <a href="/mulai">Lanjutkan</a></p>
   <form method="post" action="/mulai/selesai">
     <button type="submit" class="choice">Sembunyikan</button>
-    <small>Langkahnya tetap ada di menu Mulai.</small>
+    <small>Langkahnya tetap ada di Pengaturan, bagian Mulai.</small>
   </form>
 </div>
 {% endif %}
@@ -24,10 +29,37 @@
 <p><a href="/backup">Buka halaman Backup</a></p>
 {% endif %}
 {% endif %}
-{% if registrations > 0 %}
-<p><a href="/wa/pendaftaran">{{ registrations }} permintaan pendaftaran WhatsApp menunggu</a></p>
+{% if waiting_transfers > 0 %}
+<p class="todo"><a href="/keuangan/transfer">{{ waiting_transfers }} bukti transfer menunggu diperiksa</a></p>
 {% endif %}
-<h2>Buka dari HP</h2>
+{% if registrations > 0 %}
+<p class="todo"><a href="/wa/pendaftaran">{{ registrations }} permintaan pendaftaran WhatsApp menunggu</a></p>
+{% endif %}
+<h2>Mau mengerjakan apa?</h2>
+<nav class="tiles" aria-label="Menu">
+  {% if let Some(user) = user %}
+  {% if user.is_finance() %}
+  <a href="/bayar"><svg class="icon" aria-hidden="true"><use href="/static/ikon.svg#uang"/></svg>Terima bayaran</a>
+  {% endif %}
+  <a href="/santri"><svg class="icon" aria-hidden="true"><use href="/static/ikon.svg#santri"/></svg>Santri</a>
+  {% if user.is_hafalan() %}
+  <a href="/hafalan"><svg class="icon" aria-hidden="true"><use href="/static/ikon.svg#kitab"/></svg>Hafalan</a>
+  {% endif %}
+  {% if user.is_attendance() %}
+  <a href="/absensi"><svg class="icon" aria-hidden="true"><use href="/static/ikon.svg#kalender"/></svg>Absensi</a>
+  {% endif %}
+  {% if user.is_finance() %}
+  <a href="/wa/kirim"><svg class="icon" aria-hidden="true"><use href="/static/ikon.svg#pesan"/></svg>Kirim WhatsApp</a>
+  {% endif %}
+  {% if user.is_finance() %}
+  <a href="/keuangan"><svg class="icon" aria-hidden="true"><use href="/static/ikon.svg#laporan"/></svg>Keuangan</a>
+  {% endif %}
+  {% if user.is_admin() %}
+  <a href="/pengaturan"><svg class="icon" aria-hidden="true"><use href="/static/ikon.svg#gerigi"/></svg>Pengaturan</a>
+  {% endif %}
+  {% endif %}
+</nav>
+<h2 id="hp">Buka dari HP</h2>
 <p>Sambungkan HP ke jaringan Wi-Fi yang sama, lalu pindai kode QR ini atau ketik alamatnya.</p>
 <p><a href="{{ lan_url }}">{{ lan_url }}</a></p>
 <div class="qr">{{ qr_svg|safe }}</div>

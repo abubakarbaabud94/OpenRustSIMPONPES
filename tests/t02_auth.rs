@@ -267,10 +267,10 @@ async fn home_shows_menu_by_role() {
     let res = ustadz.get("/").await;
     assert_eq!(res.status, StatusCode::OK);
     assert!(res.body.contains("Nama budi"));
-    assert!(!res.body.contains("Pengguna"));
+    assert!(!res.body.contains("Pengaturan"));
 
     let admin = logged_in(&["admin"]).await;
-    assert!(admin.get("/").await.body.contains("Pengguna"));
+    assert!(admin.get("/").await.body.contains("Pengaturan"));
 }
 
 /// A long write, such as a large import, must not turn page views into errors.

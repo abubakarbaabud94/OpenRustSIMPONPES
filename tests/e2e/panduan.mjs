@@ -27,7 +27,7 @@ const repository = fileURLToPath(new URL('../../', import.meta.url));
 const PROGRAM = join(process.env.CARGO_TARGET_DIR ?? join(repository, 'target'), 'release/openrustsimponpes');
 const PICTURES = join(repository, 'docs/panduan/src/gambar');
 const MAX_BYTES = 150_000;
-const MAX_TOTAL_BYTES = 2_500_000;
+const MAX_TOTAL_BYTES = 3_000_000;
 /** Of the pages for a PC, and of those that are used on a phone. */
 const WIDE = 1000;
 const PHONE = 360;
@@ -85,6 +85,8 @@ try {
    */
   async function picture(page, name, { from, to } = {}) {
     await page.waitForLoadState('load');
+    // The header stays at the top of what is in view.
+    await page.evaluate(() => window.scrollTo(0, 0));
     const edge = async (locator, side) => {
       const box = await locator.boundingBox();
       const [scrolled, space] = await locator.evaluate((one) => [window.scrollY, one.matches('li') ? 0 : 16]);
@@ -119,6 +121,9 @@ try {
   await admin.goto('/login');
   await picture(admin, 'demo-masuk');
   await login(admin, 'admin');
+  await picture(admin, 'beranda');
+  await admin.goto('/pengaturan');
+  await picture(admin, 'pengaturan');
   await admin.goto('/mulai');
   await picture(admin, 'mulai', { to: admin.locator('main ol.items > li').nth(3) });
 
@@ -144,6 +149,7 @@ try {
   await picture(admin, 'pengguna-baru');
 
   await admin.goto('/santri');
+  await admin.locator('.filters > summary').click();
   await admin.locator('form.stack [name=class_id]').first().selectOption({ label: 'VII A' });
   await admin.locator('[name=halaqah_id]').selectOption({ label: 'Al-Fatih' });
   await press(button(admin, 'Cari'));

@@ -142,8 +142,8 @@ PC-nya masih bisa dipakai dengan cara lain:
 ### Yang perlu diingat
 
 - **Jangan hapus folder `data`** di dalam folder `OpenRustSIMPONPES`. Semua data pondok ada di sana.
-- **Backup** dibuat otomatis setiap hari, tetapi di PC yang sama. Sebulan sekali, buka menu
-  **Backup**, tekan **Unduh backup lengkap**, lalu simpan filenya di flashdisk
+- **Backup** dibuat otomatis setiap hari, tetapi di PC yang sama. Sebulan sekali, buka
+  **Pengaturan** → **Backup**, tekan **Unduh backup lengkap**, lalu simpan filenya di flashdisk
   ([selengkapnya](docs/panduan/src/operasional.md#5-backup)). File itu berisi data santri, jadi
   simpan di tempat aman.
 - **Matikan mode tidur (sleep)** di PC itu supaya program tetap bisa dibuka dari HP.

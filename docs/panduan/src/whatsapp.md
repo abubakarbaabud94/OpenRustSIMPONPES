@@ -9,9 +9,9 @@ Program bisa mengirim empat jenis pesan ke wali: **tagihan**, **konfirmasi pemba
 
 Siapa bisa apa:
 
-- **Admin**: semua. Menu **WhatsApp** di bagian atas membuka **Pengaturan WhatsApp**, dengan
+- **Admin**: semua. **Pengaturan** → **WhatsApp** membuka **Pengaturan WhatsApp**, dengan
   tautan ke **Kirim pesan**, **Semua pesan**, **Kotak masuk**, dan **Pendaftaran**.
-- **Bendahara**: hanya **Keuangan** → **Kirim pesan**, dan hanya pesan tagihan, konfirmasi
+- **Bendahara**: hanya **Kirim WhatsApp**, dan hanya pesan tagihan, konfirmasi
   pembayaran, dan bukti ditolak. Rekap hafalan dan balasan dikirim oleh admin.
 
 ## 1. Memilih mode
@@ -83,7 +83,7 @@ Perhatikan:
 
 ### Mengirim pesan
 
-1. Buka **Keuangan** → **Kirim pesan** (bendahara) atau **WhatsApp** → **Kirim pesan** (admin).
+1. Di **Beranda**, tekan **Kirim WhatsApp**.
 2. Tekan **Buka WhatsApp**. WhatsApp terbuka dengan nomor dan teks yang sudah terisi.
 3. Kirim pesannya di WhatsApp.
 4. Kembali ke program, tekan **Sudah dikirim**. Statusnya menjadi **Ditandai manual**.
@@ -104,7 +104,8 @@ memberi tahu wali sendiri bahwa pembayarannya dibatalkan.
 ### Pesan tagihan
 
 Pesan tagihan dibuat otomatis saat tagihan dibuat (satu pesan per santri). Teksnya bisa diubah di
-**WhatsApp** → **Teks pesan**. Selama tidak diubah, teks bawaannya mengikuti mode: kalimat "Balas SPP
+**Pengaturan** → **WhatsApp** → **Teks pesan**. Selama tidak diubah, teks bawaannya mengikuti mode:
+kalimat "Balas SPP
 untuk melihat tagihan kapan saja." hanya ada di mode API, karena di mode manual program tidak menjawab
 balasan. Pesan yang sudah dibuat tidak berubah.
 
@@ -318,7 +319,7 @@ Meta mengirim pesan dari wali ke **URL webhook** program, jadi program harus pun
 keuangan tetap hanya bisa dibuka dari jaringan pondok.
 
 1. Selesaikan dulu pengaturan awal program (membuat akun admin).
-2. Buka menu **Akses dari luar** di program. Ikuti langkah Cloudflare Tunnel di halaman itu.
+2. Buka **Pengaturan** → **Akses dari luar** di program. Ikuti langkah Cloudflare Tunnel di halaman itu.
    Penjelasan yang lebih lengkap ada di
    [Panduan Operasional bagian 9](operasional.md#9-akses-dari-luar-tunnel).
 3. Simpan alamatnya, lalu tekan **Periksa tunnel**. Hasilnya harus **Tersambung. Hanya webhook yang
@@ -340,7 +341,7 @@ Sebelum membuka:
 1. **Pengaturan awal program harus sudah selesai.** Kalau belum, orang luar bisa membuka halaman
    pengaturan awal.
 2. **Semua akun memakai password kuat dan username yang sulit ditebak** (bukan `admin` atau
-   `bendahara`), dan **akun yang tidak dipakai dinonaktifkan** di **Pengguna**. Username tidak bisa
+   `bendahara`), dan **akun yang tidak dipakai dinonaktifkan** di **Pengaturan** → **Pengguna**. Username tidak bisa
    diubah: buat akun baru, lalu nonaktifkan yang lama.
 3. **`cloudflared` berjalan di komputer server itu sendiri, dan hanya `cloudflared`.** Kalau
    dipasang di komputer lain, program melihat semua pengunjung internet sebagai satu alamat, jadi

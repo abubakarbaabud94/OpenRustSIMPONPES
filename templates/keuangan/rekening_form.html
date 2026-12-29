@@ -2,7 +2,7 @@
 {% block title %}{% if target.is_some() %}Ubah{% else %}Tambah{% endif %} rekening - OpenRustSIMPONPES{% endblock %}
 {% block content %}
 <h1>{% if target.is_some() %}Ubah{% else %}Tambah{% endif %} rekening</h1>
-<p><a href="/keuangan/pengaturan">Kembali ke pengaturan keuangan</a></p>
+<p><a class="back" href="/keuangan/pengaturan">Kembali ke pengaturan keuangan</a></p>
 {% if let Some(error) = error %}
 <p class="error" role="alert">{{ error }}</p>
 {% endif %}

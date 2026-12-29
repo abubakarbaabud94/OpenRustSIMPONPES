@@ -2,8 +2,8 @@
 {% block title %}Verifikasi transfer - OpenRustSIMPONPES{% endblock %}
 {% block content %}
 <h1>Verifikasi transfer</h1>
-<p><a href="/keuangan">Kembali ke menu keuangan</a></p>
-<p><a href="/keuangan/transfer/unggah">Unggah bukti transfer</a></p>
+<p><a class="back" href="/keuangan">Kembali ke menu keuangan</a></p>
+<p><a class="button plain" href="/keuangan/transfer/unggah">Unggah bukti transfer</a></p>
 <nav class="tabs" aria-label="Status bukti">
   {% for one in statuses %}
   <a href="/keuangan/transfer?status={{ one.as_str() }}"{% if *one == status %} aria-current="page"{% endif %}>{{ one.label() }}</a>

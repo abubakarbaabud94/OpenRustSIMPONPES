@@ -2,7 +2,7 @@
 {% block title %}Unggah bukti transfer - OpenRustSIMPONPES{% endblock %}
 {% block content %}
 <h1>Unggah bukti transfer</h1>
-<p><a href="/keuangan/transfer">Kembali ke antrean verifikasi</a></p>
+<p><a class="back" href="/keuangan/transfer">Kembali ke antrean verifikasi</a></p>
 {% if let Some(error) = error %}
 <p class="error" role="alert">{{ error }}</p>
 {% endif %}

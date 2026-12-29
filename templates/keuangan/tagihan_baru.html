@@ -2,7 +2,7 @@
 {% block title %}Buat tagihan - OpenRustSIMPONPES{% endblock %}
 {% block content %}
 <h1>Buat tagihan</h1>
-<p><a href="/keuangan/tagihan">Kembali ke daftar tagihan</a></p>
+<p><a class="back" href="/keuangan/tagihan">Kembali ke daftar tagihan</a></p>
 {% if let Some(error) = error %}
 <p class="error" role="alert">{{ error }}</p>
 {% endif %}

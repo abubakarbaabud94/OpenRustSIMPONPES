@@ -2,7 +2,7 @@
 {% block title %}Rekap absensi - OpenRustSIMPONPES{% endblock %}
 {% block content %}
 <h1>Rekap absensi</h1>
-<p><a href="/absensi">Kembali ke absensi</a></p>
+<p><a class="back" href="/absensi">Kembali ke absensi</a></p>
 {% if let Some(error) = error %}
 <p class="error" role="alert">{{ error }}</p>
 {% endif %}
@@ -35,7 +35,7 @@
 <h2>{{ part.label() }}</h2>
 <p>{{ sheets }} salat tercatat. Yang belum dicatat tidak dihitung.</p>
 {% if !rows.is_empty() %}
-<p><a href="/absensi/rekap?{{ csv }}">Unduh CSV</a></p>
+<p><a class="button plain" href="/absensi/rekap?{{ csv }}">Unduh CSV</a></p>
 {% endif %}
 <ul class="items">
   {% for row in rows %}

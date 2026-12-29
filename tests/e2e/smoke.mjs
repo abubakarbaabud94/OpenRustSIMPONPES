@@ -148,7 +148,20 @@ async function sentToMeta(description, wanted) {
   }
 }
 
+/** Opens something from the home page, as people do. */
+async function menu(name, path) {
+  if (new URL(page.url()).pathname !== '/') await follow(link('Beranda'), '/');
+  await follow(link(name), path);
+}
+
+/** Opens one of the admin's settings. */
+async function setting(name, path) {
+  await menu('Pengaturan', '/pengaturan');
+  await follow(link(name), path);
+}
+
 async function logout() {
+  if (new URL(page.url()).pathname !== '/') await follow(link('Beranda'), '/');
   await follow(button('Keluar'), '/login');
 }
 
@@ -184,7 +197,7 @@ try {
     const drawn = await page.locator('img.logo').evaluate((img) => img.naturalWidth > 0);
     assert.ok(drawn, `the logo is not shown on ${page.url()}`);
   }
-  await follow(link('Data pondok'), '/pengaturan/pondok');
+  await setting('Data pondok', '/pengaturan/pondok');
   assert.equal(await page.getByLabel('Nama pondok').inputValue(), 'Pondok Pesantren Darussalam Al-Hidayah');
   await capture('pondok');
   await page.getByLabel('Nama pondok').fill('Pondok Pesantren Darussalam Al-Hidayah Bogor');
@@ -215,7 +228,7 @@ try {
   await capture('pengguna-ubah');
 
   // A treasurer account.
-  await follow(link('Pengguna'), '/pengguna');
+  await setting('Pengguna', '/pengguna');
   await follow(link('Tambah pengguna'), '/pengguna/baru');
   await page.getByLabel('Username').fill(BENDAHARA.username);
   await page.getByLabel('Nama lengkap').fill('Aisyah Nur Rahmawati');
@@ -262,10 +275,12 @@ try {
   await follow(link('Lanjutkan'), '/mulai');
   await expectText('1 kelas, 1 kamar', '1 bendahara, 1 ustadz', '1 dari 2 halaqah punya ustadz');
   await capture('mulai-sebagian');
+  await menu('Pengaturan', '/pengaturan');
+  await capture('pengaturan');
   await follow(link('Beranda'), '/');
   await Promise.all([page.waitForNavigation(), button('Sembunyikan').click()]);
   assert.ok(!(await text()).includes('Persiapan:'), 'the progress is still on the home page');
-  await follow(link('Mulai'), '/mulai');
+  await setting('Mulai', '/mulai');
 
   // 4. Import the semicolon separated CSV with a BOM.
   await open('/impor', 'impor-unggah');
@@ -332,6 +347,8 @@ try {
   await addMaster('/kelas', 'kelas', 'kelas', '7B');
   await open('/santri');
   const classes = page.locator('form.stack[method=get] [name=class_id]');
+  assert.ok(await classes.isHidden(), 'the filters are not folded');
+  await page.locator('.filters > summary').click();
   await classes.selectOption({ label: '7A' });
   await page.waitForURL((url) => url.searchParams.get('class_id'));
   await page.getByText('2 santri, halaman 1 dari 1').waitFor();
@@ -362,8 +379,8 @@ try {
   await capture('login');
   await login(BENDAHARA);
   await capture('beranda-bendahara');
-  assert.equal(await link('Pengguna').count(), 0, 'no admin menu for a treasurer');
-  await follow(link('Keuangan'), '/keuangan');
+  assert.equal(await link('Pengaturan').count(), 0, 'no admin menu for a treasurer');
+  await menu('Keuangan', '/keuangan');
   await capture('keuangan-menu-awal');
 
   await follow(link('Pengaturan'), '/keuangan/pengaturan');
@@ -416,8 +433,8 @@ try {
   await capture('tagihan-detail');
 
   // 8. A cash payment in part (cicilan), up to the printed receipt.
-  await follow(link('Keuangan'), '/keuangan');
-  await follow(link('Bayar'), '/bayar');
+  await menu('Keuangan', '/keuangan');
+  await follow(link('Terima bayaran'), '/bayar');
   await page.getByLabel('Cari nama atau NIS').pressSequentially('Ahmad');
   await link('Ahmad Fauzi').waitFor();
   await capture('bayar-cari');
@@ -519,7 +536,7 @@ try {
   await logout();
   await login(USTADZ);
   await capture('beranda-ustadz');
-  assert.equal(await link('Pengguna').count(), 0, 'no admin menu for an ustadz');
+  assert.equal(await link('Pengaturan').count(), 0, 'no admin menu for an ustadz');
   assert.equal(await link('Keuangan').count(), 0, 'no finance menu for an ustadz');
 
   await open('/santri', 'ustadz-santri-daftar');
@@ -550,7 +567,7 @@ try {
   await page.goto('/');
   await logout();
   await login(ADMIN);
-  await follow(link('Hafalan'), '/hafalan');
+  await menu('Hafalan', '/hafalan');
   await expectText('Jenis setoran belum diatur.', 'Ahmad Fauzi');
   assert.equal(await link('Setor').count(), 0, 'setoran are offered before the types are chosen');
   await capture('hafalan-belum-diatur');
@@ -586,7 +603,7 @@ try {
   // 13. The ustadz records a setoran from the list of their santri.
   await logout();
   await login(USTADZ);
-  await follow(link('Hafalan'), '/hafalan');
+  await menu('Hafalan', '/hafalan');
   await expectText('Ahmad Fauzi', 'Setoran terakhir: belum pernah');
   assert.ok(!(await text()).includes('Siti Aminah'), 'santri of another halaqah is listed');
   await capture('hafalan-beranda-ustadz');
@@ -694,7 +711,7 @@ try {
   const APP_SECRET = 'rahasiaaplikasipalsu5678';
   const PHONE_ID = '111222333444555';
   const save = () => Promise.all([page.waitForNavigation(), button('Simpan').click()]);
-  await follow(link('WhatsApp'), '/wa/pengaturan');
+  await setting('WhatsApp', '/wa/pengaturan');
   await capture('wa-pengaturan-manual');
   // The built-in text offers an answer only where something answers.
   const billText = () => page.locator('[name=text_tagihan]').inputValue();
@@ -780,7 +797,7 @@ try {
   await capture('wa-santri-tagihan-antre');
 
   const rows = page.locator('main ul.items > li');
-  await follow(link('Keuangan'), '/keuangan');
+  await menu('Keuangan', '/keuangan');
   await follow(link('Kirim pesan'), '/wa/kirim');
   await expectText('2 pesan', 'Tekan Buka WhatsApp');
   const href = await rows.first().getByRole('link', { name: 'Buka WhatsApp' }).getAttribute('href');
@@ -913,7 +930,7 @@ try {
   await expectText('Terkirim', 'Ditandai manual');
 
   // 20. Backups: one is made, the full one is downloaded.
-  await follow(link('Backup'), '/backup');
+  await setting('Backup', '/backup');
   await expectText('File backup berisi data santri dan token WhatsApp');
   await capture('backup');
   await follow(button('Buat backup sekarang'), '/backup');
@@ -937,7 +954,7 @@ try {
   await page.goto('/santri');
   await expectText('Ahmad Sesudah Backup');
   assert.ok(!(await text()).includes('Ahmad Fauzi'), 'the old name is still there');
-  await follow(link('Backup'), '/backup');
+  await setting('Backup', '/backup');
 
   // The full backup is put back: a text file is refused, the backup is
   // checked, confirmed, and the server restarts by itself.
@@ -970,7 +987,7 @@ try {
 
   // 22. Access from outside: addresses that cannot be right are refused, and
   // one that leads nowhere is told by the check.
-  await follow(link('Akses dari luar'), '/akses-luar');
+  await setting('Akses dari luar', '/akses-luar');
   await expectText('Nyalakan ulang PC, lalu tekan "Periksa tunnel" sekali lagi.');
   assert.match(
     await link('langkah untuk Windows di panduan').getAttribute('href'),
@@ -1005,7 +1022,7 @@ try {
   // 23. An ustadz may not open the WhatsApp settings, the backups or this page.
   await logout();
   await login(USTADZ);
-  assert.equal(await link('WhatsApp').count(), 0, 'no WhatsApp menu for an ustadz');
+  assert.equal(await link('Kirim WhatsApp').count(), 0, 'no WhatsApp menu for an ustadz');
   await openRefused('/wa/pengaturan', 403, 'wa-pengaturan-ustadz-ditolak');
   await expectText('Akses ditolak');
   await openRefused('/backup', 403, 'backup-ustadz-ditolak');

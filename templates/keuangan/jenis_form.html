@@ -2,7 +2,7 @@
 {% block title %}{% if id.is_some() %}Ubah{% else %}Tambah{% endif %} jenis tagihan - OpenRustSIMPONPES{% endblock %}
 {% block content %}
 <h1>{% if id.is_some() %}Ubah{% else %}Tambah{% endif %} jenis tagihan</h1>
-<p><a href="/keuangan/jenis">Kembali ke daftar jenis tagihan</a></p>
+<p><a class="back" href="/keuangan/jenis">Kembali ke daftar jenis tagihan</a></p>
 {% if let Some(error) = error %}
 <p class="error" role="alert">{{ error }}</p>
 {% endif %}

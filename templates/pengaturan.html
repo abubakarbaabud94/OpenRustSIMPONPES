@@ -1,0 +1,47 @@
+{% extends "layout.html" %}
+{% block title %}Pengaturan - OpenRustSIMPONPES{% endblock %}
+{% block content %}
+<h1>Pengaturan</h1>
+<h2>Pondok</h2>
+<ul class="items menu">
+  <li><a href="/pengaturan/pondok">Data pondok</a>
+    <div class="muted">Nama, alamat, dan logo</div>
+  </li>
+  <li><a href="/pengguna">Pengguna</a>
+    <div class="muted">Akun bendahara, ustadz, dan admin</div>
+  </li>
+  <li><a href="/wa/pengaturan">WhatsApp</a>
+    <div class="muted">Cara kirim, teks pesan, dan pesan masuk</div>
+  </li>
+  <li><a href="/mulai">Mulai</a>
+    <div class="muted">Langkah persiapan dari awal</div>
+  </li>
+</ul>
+<h2>Data induk</h2>
+<ul class="items menu">
+  <li><a href="/tahun-ajaran">Tahun ajaran</a>
+    <div class="muted">Catatan tahun ajaran</div>
+  </li>
+  <li><a href="/kelas">Kelas</a>
+    <div class="muted">Daftar kelas</div>
+  </li>
+  <li><a href="/kamar">Kamar</a>
+    <div class="muted">Daftar kamar</div>
+  </li>
+  <li><a href="/halaqah">Halaqah</a>
+    <div class="muted">Kelompok hafalan dan ustadznya</div>
+  </li>
+  <li><a href="/impor">Impor data</a>
+    <div class="muted">Masukkan santri dan wali dari Excel</div>
+  </li>
+</ul>
+<h2>Keamanan data</h2>
+<ul class="items menu">
+  <li><a href="/backup">Backup</a>
+    <div class="muted">Salinan data dan pemulihannya</div>
+  </li>
+  <li><a href="/akses-luar">Akses dari luar</a>
+    <div class="muted">Alamat internet untuk WhatsApp</div>
+  </li>
+</ul>
+{% endblock %}

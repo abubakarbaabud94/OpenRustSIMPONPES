@@ -21,7 +21,7 @@ Buka **Keuangan** → **Pengaturan**.
 2. **Zona waktu pondok**: **WIB (UTC+7)**, **WITA (UTC+8)**, atau **WIT (UTC+9)**.
 3. Tekan **Simpan**.
 
-Nama, alamat, dan logo yang tercetak di kuitansi diatur admin di menu
+Nama, alamat, dan logo yang tercetak di kuitansi diatur admin di
 [Data pondok](admin.md#data-pondok).
 
 Tagihan bulan ini dibuat kalau tanggal itu **hari ini atau sudah lewat**. Jadi kalau tagihan bulan ini
@@ -82,7 +82,7 @@ yang potongannya menutup seluruh tagihan tidak ditagih.
 
 ### Menerima uang tunai
 
-1. **Keuangan** → **Bayar**.
+1. Di **Beranda**, tekan **Terima bayaran**.
 2. Ketik nama atau NIS di **Cari nama atau NIS**, lalu tekan nama santri.
 3. Di **Tagihan belum lunas**, tekan **Bayar** pada tagihan yang dibayar.
 4. Isi **Nominal** (sudah terisi sisa tagihan), pastikan **Metode** **Tunai**, cek
@@ -139,7 +139,7 @@ kelebihan seperti ini tercatat pada tanggal diterima di aplikasi, bukan **Tangga
 Kalau buktinya salah atau uangnya tidak masuk, isi **Alasan penolakan** lalu **Tolak bukti**.
 Bukti yang sudah diterima atau ditolak tidak bisa diproses lagi.
 
-Transfer yang sudah dipastikan masuk tetapi tidak ada fotonya dicatat lewat **Bayar**, dengan
+Transfer yang sudah dipastikan masuk tetapi tidak ada fotonya dicatat lewat **Terima bayaran**, dengan
 **Metode** **Transfer (tanpa bukti)**. Kelebihan angka kode unik diisi di
 **Selisih kode unik** (paling banyak Rp 9.999). Kalau uang lebihnya di atas Rp 9.999, foto atau
 tangkap layar mutasi rekeningnya, lalu catat lewat **Unggah bukti transfer**.
@@ -232,7 +232,7 @@ Halaman pembayarannya menampilkan **Pembayaran ini dari bukti transfer** beserta
 buktinya. Buktinya tetap **Diterima** dan tidak bisa diproses lagi, padahal uangnya sudah masuk.
 Catat ulang uang itu dengan salah satu cara:
 
-- **Untuk tagihan yang benar**: **Bayar** → pilih tagihan, **Metode**
+- **Untuk tagihan yang benar**: **Terima bayaran** → pilih tagihan, **Metode**
   **Transfer (tanpa bukti)**, isi **Tanggal bayar** sama dengan tanggal transfer aslinya, dan
   angka kode uniknya di **Selisih kode unik**.
 - **Kalau uangnya bukan untuk tagihan mana pun, atau lebih besar dari sisa tagihan**, urutannya:

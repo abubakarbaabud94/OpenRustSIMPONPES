@@ -2,8 +2,8 @@
 {% block title %}Tagihan - OpenRustSIMPONPES{% endblock %}
 {% block content %}
 <h1>Tagihan</h1>
-<p><a href="/keuangan">Kembali ke menu keuangan</a></p>
-<p><a href="/keuangan/tagihan/baru">Buat tagihan</a></p>
+<p><a class="back" href="/keuangan">Kembali ke menu keuangan</a></p>
+<p><a class="button plain" href="/keuangan/tagihan/baru">Buat tagihan</a></p>
 <form method="post" action="/keuangan/tagihan/buat-bulan-ini">
   <button type="submit">Buat tagihan bulan ini</button>
 </form>
@@ -12,11 +12,14 @@
 {% endif %}
 {# Not the search box: its change event fires when it loses focus, and replacing
    the results then would undo the click that took the focus. #}
-<form method="get" action="/keuangan/tagihan" class="stack" hx-get="/keuangan/tagihan" hx-trigger="change[target.tagName=='SELECT' || target.type=='month'], submit" hx-target="#results" hx-swap="outerHTML" hx-replace-url="true">
+<form method="get" action="/keuangan/tagihan" class="stack find" hx-get="/keuangan/tagihan" hx-trigger="change[target.tagName=='SELECT' || target.type=='month'], submit" hx-target="#results" hx-swap="outerHTML" hx-replace-url="true">
   <label>Cari nama atau NIS
     <input type="search" name="q" value="{{ filter.q.as_deref().unwrap_or_default() }}" autocomplete="off"
       hx-get="/keuangan/tagihan" hx-trigger="keyup changed delay:300ms, search" hx-include="closest form">
   </label>
+  <button type="submit">Cari</button>
+  <details class="filters"{% if filter.class_id.is_some() || filter.fee_type_id.is_some() || filter.period.is_some() || filter.status.is_some() %} open{% endif %}>
+  <summary>Saring: kelas, jenis, bulan, status</summary>
   <label>Kelas
     <select name="class_id">
       <option value="">Semua kelas</option>
@@ -44,7 +47,8 @@
       {% endfor %}
     </select>
   </label>
-  <button type="submit">Cari</button>
+  <button type="submit" class="plain">Terapkan saringan</button>
+  </details>
 </form>
 {% block results %}
 <div id="results">

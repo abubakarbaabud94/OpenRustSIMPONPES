@@ -12,6 +12,7 @@ use time::{Duration, OffsetDateTime, UtcOffset};
 
 const PASSWORD: &str = "rahasia123";
 const NAV_LINK: &str = r#"<a href="/backup">Backup</a>"#;
+const SETTINGS_LINK: &str = r#"<a href="/pengaturan">"#;
 const SECRET_WARNING: &str =
     "File backup berisi data santri dan token WhatsApp. Simpan di tempat yang aman.";
 const NO_PHOTOS: &str = "Tanpa foto bukti transfer. Foto ada di folder backups/uploads.";
@@ -154,7 +155,10 @@ async fn only_admins_are_warned_on_the_home_page() {
         );
         let home = app.get("/").await;
         assert_eq!(home.status, StatusCode::OK);
-        for warning in warnings.into_iter().chain([NAV_LINK, "flashdisk"]) {
+        for warning in warnings
+            .into_iter()
+            .chain([SETTINGS_LINK, NAV_LINK, "flashdisk"])
+        {
             assert!(!home.body.contains(warning), "{role} {warning}");
         }
     }
@@ -164,7 +168,7 @@ async fn only_admins_are_warned_on_the_home_page() {
 async fn page_lists_the_backups() {
     let app = logged_in("admin").await;
     let res = app.get("/backup").await;
-    assert_shows(&res, NAV_LINK);
+    assert_shows(&app.get("/pengaturan").await, NAV_LINK);
     assert_shows(&res, SECRET_WARNING);
     assert_shows(&res, "Belum ada backup harian.");
     assert_shows(&res, "Unduh backup lengkap");

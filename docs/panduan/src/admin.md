@@ -26,9 +26,20 @@ Nama, alamat, dan logo bisa diubah lagi di [Data pondok](#data-pondok).
 Setelah **Simpan**, halaman **Mulai** terbuka. Lanjutkan dengan
 [Mulai cepat](mulai-cepat.md#4-ikuti-halaman-mulai).
 
+## Beranda dan Pengaturan
+
+**Beranda** berisi pekerjaan yang menunggu, lalu satu tombol besar untuk setiap pekerjaan. Setiap orang
+hanya melihat tombol yang boleh dibukanya.
+
+![Beranda admin: pekerjaan yang menunggu di garis kuning, lalu tombol-tombol besar](gambar/beranda.png)
+
+Yang jarang diubah dikumpulkan di **Pengaturan**, yang hanya terlihat oleh admin.
+
+![Halaman Pengaturan: Pondok, Data induk, dan Keamanan data](gambar/pengaturan.png)
+
 ## Data pondok
 
-Buka menu **Data pondok** untuk mengubah **Nama pondok**, **Alamat**, atau **Logo**, lalu tekan
+Buka **Pengaturan** → **Data pondok** untuk mengubah **Nama pondok**, **Alamat**, atau **Logo**, lalu tekan
 **Simpan**.
 
 - **Mengganti logo**: pilih file PNG atau JPG, paling besar 1 MB. Logo yang lama terganti.
@@ -37,7 +48,7 @@ Buka menu **Data pondok** untuk mengubah **Nama pondok**, **Alamat**, atau **Log
 
 ## Data induk
 
-Menu **Tahun ajaran**, **Kelas**, **Kamar**, dan **Halaqah** ada di belakang tulisan **Data induk**.
+**Tahun ajaran**, **Kelas**, **Kamar**, dan **Halaqah** ada di **Pengaturan**, bagian **Data induk**.
 Caranya sama di keempatnya:
 
 - **Menambah**: tekan **Tambah kelas** (atau kamar, halaqah, tahun ajaran), isi, lalu **Simpan**.
@@ -55,7 +66,7 @@ Halaqah perlu ustadz. Lihat [Persiapan halaqah](hafalan.md#persiapan-halaqah).
 
 ### Menyiapkan file
 
-Pakai file Excel (.xlsx) atau CSV yang sudah ada, atau tekan **Unduh templat CSV** di menu **Impor
+Pakai file Excel (.xlsx) atau CSV yang sudah ada, atau tekan **Unduh templat CSV** di halaman **Impor
 data** dan isi templat itu.
 
 - Baris pertama berisi judul kolom. Setiap baris di bawahnya satu santri.
@@ -82,7 +93,7 @@ keduanya.
 
 ### Mengunggah dan mencocokkan kolom
 
-1. Buka menu **Impor data**.
+1. Buka **Pengaturan** → **Impor data**.
 2. Pilih filenya di **File**, lalu tekan **Unggah**.
 3. Program menebak isi setiap kolom dari judulnya. Periksa satu per satu: di sebelah kiri isian
    program, di pilihannya judul kolom file Anda beserta contoh isinya.
@@ -135,7 +146,7 @@ dibuat setelah [persetujuannya dicatat](whatsapp.md#mencatat-persetujuan-wali).
 
 Biasanya dilakukan saat kenaikan kelas.
 
-1. Buka **Santri**. Pilih **Kelas** yang akan dipindah, lalu tekan **Cari**. Daftarnya menampilkan
+1. Buka **Santri**. Tekan **Saring**, pilih **Kelas** yang akan dipindah. Daftarnya menampilkan
    50 santri per halaman.
 2. Centang santri yang naik.
 3. Di bawah daftar, pilih **Kelas tujuan**.
@@ -167,7 +178,7 @@ tetap ada. Kerjakan satu per satu, dan sebelum tagihan bulan berikutnya dibuat.
 
 ### Menambah pengguna
 
-1. Buka **Pengguna**, lalu tekan **Tambah pengguna**.
+1. Buka **Pengaturan** → **Pengguna**, lalu tekan **Tambah pengguna**.
 2. Isi **Username**, **Nama lengkap**, dan **Password (minimal 8 karakter)**.
 3. Centang **Peran**-nya. Satu orang boleh punya lebih dari satu peran.
 4. Tekan **Simpan**.
@@ -178,7 +189,7 @@ tetap ada. Kerjakan satu per satu, dan sebelum tagihan bulan berikutnya dibuat.
 | Peran | Bisa membuka |
 |---|---|
 | **Admin** | Semuanya |
-| **Bendahara** | **Santri** dan **Keuangan**, juga pesan tagihan dan pembayaran |
+| **Bendahara** | **Terima bayaran**, **Santri**, **Keuangan**, dan **Kirim WhatsApp** untuk pesan tagihan dan pembayaran |
 | **Ustadz** | **Santri** dan **Hafalan**, hanya santri di halaqahnya sendiri. Yang [ditunjuk sebagai petugas](absensi.md#menunjuk-petugas) juga **Absensi** |
 
 Jangan memakai satu akun bersama-sama. Program mencatat siapa yang menerima uang dan siapa yang
@@ -186,7 +197,7 @@ mencatat setoran.
 
 ### Lupa password, atau orangnya berhenti
 
-Buka **Pengguna**, lalu tekan username-nya.
+Buka **Pengaturan** → **Pengguna**, lalu tekan username-nya.
 
 - **Lupa password**: isi **Password baru (minimal 8 karakter)**, lalu tekan **Atur ulang password**.
 - **Berhenti bekerja**: tekan **Nonaktifkan pengguna ini** → **Ya, nonaktifkan**. Catatannya tetap

@@ -332,10 +332,13 @@ async fn access() {
         let res = app.post_form(SETTINGS, &form(&[])).await;
         assert_eq!(res.status, StatusCode::FORBIDDEN, "{role}");
         assert!(audit_details(&app).await.is_empty(), "{role}");
-        assert!(!app.get("/").await.body.contains("WhatsApp"), "{role}");
+        assert!(
+            !app.get("/").await.body.contains("href=\"/pengaturan\""),
+            "{role}"
+        );
     }
     let app = logged_in("admin").await;
-    assert!(app.get("/").await.body.contains(NAV_LINK));
+    assert!(app.get("/pengaturan").await.body.contains(NAV_LINK));
 }
 
 #[tokio::test]

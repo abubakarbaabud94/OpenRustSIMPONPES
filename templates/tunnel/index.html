@@ -2,6 +2,7 @@
 {% block title %}Akses dari luar - OpenRustSIMPONPES{% endblock %}
 {% block content %}
 <h1>Akses dari luar</h1>
+<p><a class="back" href="/pengaturan">Kembali ke pengaturan</a></p>
 <p>Untuk mode API WhatsApp, Meta perlu alamat internet yang mengarah ke PC ini. Tunnel menyediakannya tanpa mengubah pengaturan router.</p>
 {% if let Some(error) = error %}
 <p class="error" role="alert">{{ error }}</p>

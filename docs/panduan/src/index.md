@@ -25,7 +25,10 @@ WhatsApp.
 ## Cara membaca panduan ini
 
 - Tulisan **tebal** adalah nama menu, tombol, atau isian yang ada di layar.
-- Tanda → berarti "lalu tekan". Contoh: **Keuangan** → **Bayar**.
+- Tanda → berarti "lalu tekan". Contoh: **Keuangan** → **Tagihan**.
+- Semua menu ada di **Beranda**. Tombol **Beranda** ada di kiri atas setiap halaman. Yang diatur sekali
+  saja, seperti **Kelas**, **Pengguna**, dan **Backup**, ada di **Beranda** → **Pengaturan** (khusus
+  admin). Tombol **Keluar** ada di kanan atas **Beranda**.
 - **PC server** adalah PC di pondok tempat program berjalan.
 - Semua gambar diambil dari mode demo. Nama, nomor, dan rekening di dalamnya rekaan. Garis kuning
   **MODE DEMO** di gambar tidak ada di program biasa.

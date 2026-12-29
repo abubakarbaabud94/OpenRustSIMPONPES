@@ -7,7 +7,7 @@ use openrustsimponpes::quran::Order;
 
 const PASSWORD: &str = "rahasia123";
 const SETTINGS: &str = "/hafalan/pengaturan";
-const NAV_LINK: &str = r#"<a href="/hafalan">Hafalan</a>"#;
+const NAV_LINK: &str = r#"<a href="/hafalan">"#;
 const PICK_PRESET: &str = "Pilih susunan jenis setoran";
 const CHOSEN: &str = "Susunan jenis sudah dipilih";
 const NAME_REQUIRED: &str = "Nama wajib diisi";

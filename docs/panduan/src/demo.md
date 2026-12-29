@@ -120,7 +120,7 @@ untuk HP wali, satu untuk kantor pondok. Kami memperkirakan sekitar 10 menit.
 
 ### Bendahara menerima
 
-1. Di tab kantor, tekan **Keluar**, lalu masuk sebagai `bendahara`.
+1. Di tab kantor, buka **Beranda**, tekan **Keluar**, lalu masuk sebagai `bendahara`.
 2. Buka **Keuangan** → **Verifikasi transfer**.
 3. Tekan **Putri Husna**. Fotonya tampil.
 4. Isi **Nominal diterima** dengan angka di foto. Bagian di bawahnya terisi sendiri: tagihannya
@@ -157,14 +157,14 @@ Simulator berisi beberapa wali dengan keadaan yang berbeda. Keterangannya ada di
 
 **Mengirim dengan mode Manual**
 
-1. Masuk sebagai `admin`, lalu buka **WhatsApp**.
+1. Masuk sebagai `admin`, lalu buka **Pengaturan** → **WhatsApp**.
 2. Pilih **Manual**, lalu tekan **Simpan** di bawah.
 3. Buka **Santri**, cari `Safira Lestari`, lalu tekan namanya.
 4. Tekan **Kirim pesan tagihan ke wali**.
-5. Buka **WhatsApp** → **Kirim pesan**. Tekan **Buka simulator** untuk melihat HP walinya. Di program
+5. Di **Beranda**, tekan **Kirim WhatsApp**. Tekan **Buka simulator** untuk melihat HP walinya. Di program
    asli, tombol ini bernama **Buka WhatsApp**.
 6. Kembali ke **Kirim pesan**, lalu tekan **Sudah dikirim**. Pesannya muncul di HP wali.
-7. Untuk kembali, pilih **API resmi** di menu **WhatsApp**, lalu tekan **Simpan**.
+7. Untuk kembali, pilih **API resmi** di **Pengaturan** → **WhatsApp**, lalu tekan **Simpan**.
 
 ## Yang tidak bisa dicoba di demo
 

@@ -2,7 +2,7 @@
 {% block title %}Absensi jamaah - OpenRustSIMPONPES{% endblock %}
 {% block content %}
 <h1>Absensi jamaah</h1>
-<p><a href="/absensi/rekap">Rekap</a>{% if admin %} · <a href="/absensi/pengaturan">Pengaturan</a>{% endif %}</p>
+<p class="links"><a href="/absensi/rekap">Rekap</a>{% if admin %} <a href="/absensi/pengaturan">Pengaturan</a>{% endif %}</p>
 {% if let Some(saved) = saved %}
 <p class="notice" role="status">Absen {{ saved }} tersimpan.</p>
 {% endif %}

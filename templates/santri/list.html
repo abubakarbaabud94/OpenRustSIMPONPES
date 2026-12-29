@@ -3,18 +3,21 @@
 {% block content %}
 <h1>Santri</h1>
 {% if can_edit %}
-<p><a href="/santri/baru">Tambah santri</a></p>
+<p><a class="button plain" href="/santri/baru">Tambah santri</a></p>
 {% endif %}
 {% if let Some(error) = error %}
 <p class="error" role="alert">{{ error }}</p>
 {% endif %}
 {# Only the selects: the change event of the search box fires when it loses focus,
    and replacing the results then would undo the click that took the focus. #}
-<form method="get" action="/santri" class="stack" hx-get="/santri" hx-trigger="change[target.tagName=='SELECT'], submit" hx-target="#results" hx-swap="outerHTML" hx-replace-url="true">
+<form method="get" action="/santri" class="stack find" hx-get="/santri" hx-trigger="change[target.tagName=='SELECT'], submit" hx-target="#results" hx-swap="outerHTML" hx-replace-url="true">
   <label>Cari nama atau NIS
     <input type="search" name="q" value="{{ filter.q.as_deref().unwrap_or_default() }}" autocomplete="off"
       hx-get="/santri" hx-trigger="keyup changed delay:300ms, search" hx-include="closest form">
   </label>
+  <button type="submit">Cari</button>
+  <details class="filters"{% if filter.class_id.is_some() || filter.room_id.is_some() || filter.halaqah_id.is_some() || filter.status.is_some() %} open{% endif %}>
+  <summary>Saring: kelas, kamar, halaqah, status</summary>
   <label>Kelas
     <select name="class_id">
       <option value="">Semua kelas</option>
@@ -47,7 +50,8 @@
       {% endfor %}
     </select>
   </label>
-  <button type="submit">Cari</button>
+  <button type="submit" class="plain">Terapkan saringan</button>
+  </details>
 </form>
 {% block results %}
 <div id="results">

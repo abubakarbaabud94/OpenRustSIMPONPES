@@ -124,7 +124,7 @@ async fn receipt(app: &TestApp) -> String {
 async fn the_name_and_address_of_the_pondok_can_be_changed() {
     let app = as_admin().await;
     assert!(
-        app.get("/")
+        app.get("/pengaturan")
             .await
             .body
             .contains(r#"<a href="/pengaturan/pondok">Data pondok</a>"#)

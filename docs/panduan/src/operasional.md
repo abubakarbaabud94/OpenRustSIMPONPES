@@ -269,7 +269,7 @@ Untuk layanan Windows, folder data harus berada di disk PC itu sendiri, bukan dr
 **File backup berisi data santri dan token WhatsApp. Simpan di tempat yang aman.** Jangan
 mengirimnya lewat grup.
 
-Menu **Backup** hanya terlihat oleh akun **Admin**.
+**Backup** ada di **Beranda** → **Pengaturan**, dan hanya terlihat oleh akun **Admin**.
 
 ![Halaman Backup: Unduh backup lengkap, Buat backup sekarang, dan Folder kedua](gambar/backup.png)
 
@@ -335,19 +335,19 @@ Yang perlu diketahui:
 
 | Peringatan | Yang dilakukan |
 |---|---|
-| Backup belum berhasil sejak … | Buka **Backup**, baca sebabnya, lalu tekan **Buat backup sekarang**. |
+| Backup belum berhasil sejak … | Buka **Pengaturan** → **Backup**, baca sebabnya, lalu tekan **Buat backup sekarang**. |
 | Backup terakhir gagal: … | Baca sebabnya di belakang tulisan itu, misalnya disk penuh. Betulkan, lalu tekan **Buat backup sekarang**. |
 | Folder backup kedua tidak bisa ditulis. | Pasang flashdisknya. Kalau baru diganti, simpan ulang foldernya. Di layanan Windows, periksa langkah `icacls`. |
 | Jam PC sepertinya salah. … | Betulkan tanggal dan jam PC. Pada PC lama, baterai jam di papan induk sering sudah habis. Kalau jam sudah benar tetapi peringatan masih ada, **pindahkan file yang disebut** dari folder `backups` ke folder lain. Peringatannya lalu hilang. Jangan hapus file itu sebelum yakin ada backup lain. |
 | Ada foto yang tidak ikut dibackup | Databasenya tetap dibackup. Baca foto mana yang bermasalah di keterangannya. |
-| Status backup tidak bisa dibaca. … | Buka **Backup** untuk melihat rinciannya. Kalau halaman itu juga bermasalah, database mungkin rusak: salin seluruh folder data ke tempat lain dulu, lalu lihat [bagian 6](#program-tidak-mau-berjalan-karena-database-rusak). |
+| Status backup tidak bisa dibaca. … | Buka **Pengaturan** → **Backup** untuk melihat rinciannya. Kalau halaman itu juga bermasalah, database mungkin rusak: salin seluruh folder data ke tempat lain dulu, lalu lihat [bagian 6](#program-tidak-mau-berjalan-karena-database-rusak). |
 
 ## 6. Memulihkan data
 
 Memulihkan berarti **mengganti data sekarang dengan isi backup**. Semua yang dicatat setelah
 tanggal backup hilang dari program.
 
-1. Buka **Backup**.
+1. Buka **Pengaturan** → **Backup**.
 2. Kalau backupnya ada di **Daftar file**, tekan **Pulihkan** di file itu. Kalau berupa file di
    komputer Anda, pilih di **File backup (.zip)**, lalu tekan **Unggah dan periksa**. Ukuran file
    paling besar 20 GB.
@@ -363,7 +363,7 @@ Setelah itu:
 - **WhatsApp berada di mode Manual**, supaya pesan lama tidak terkirim ulang. Tagihan bulan yang
   hilang dibuat lagi oleh program, dan wali mungkin sudah pernah menerima pesannya. Periksa daftar
   pesan dulu sebelum kembali ke **API resmi** (lihat [panduan WhatsApp](whatsapp.md)).
-- **Akun dan persetujuan wali juga kembali seperti di backup itu.** Buka **Pengguna**: akun yang
+- **Akun dan persetujuan wali juga kembali seperti di backup itu.** Buka **Pengaturan** → **Pengguna**: akun yang
   dinonaktifkan setelah tanggal backup aktif lagi, dan password yang diganti kembali ke yang lama.
   Wali yang mengirim `BERHENTI` setelah tanggal itu terdaftar lagi: buka **Ubah wali**, lalu hilangkan
   centang **Wali sudah setuju menerima pesan WhatsApp**.
@@ -417,7 +417,7 @@ backup itu hilang.
    Windows, `./openrustsimponpes` di Linux. Browser membuka pengaturan awal. Kalau tidak, buka
    alamat "Di PC ini" yang tampil di jendela itu.
 3. Isi pengaturan awal dengan **akun sementara**. Anda langsung masuk.
-4. Buka **Backup**. Di **File backup (.zip)**, pilih file terbaru dari `data-lama/backups`, atau dari
+4. Buka **Pengaturan** → **Backup**. Di **File backup (.zip)**, pilih file terbaru dari `data-lama/backups`, atau dari
    folder kedua kalau yang di sana lebih baru. Tanggalnya ada di nama file. Lanjutkan seperti
    langkah 3 sampai 5 di awal bagian ini.
 
@@ -454,7 +454,7 @@ Karena itu kerjakan langkah 1 sampai 5 tanpa jeda, saat tidak ada yang bekerja.
    dua kali.
 6. Di **PC baru**, pasang program seperti bagian 2 atau 3.
 7. Selesaikan pengaturan awal dengan **akun sementara**. Data ini akan diganti.
-8. Buka **Backup**, lalu pulihkan file dari langkah 4 seperti bagian 6.
+8. Buka **Pengaturan** → **Backup**, lalu pulihkan file dari langkah 4 seperti bagian 6.
 9. Login dengan **akun lama**. Akun sementara sudah tidak ada.
 10. **Periksa apakah pembayaran terakhir dari langkah 3 ada.** Kalau tidak ada, backupnya diambil
     terlalu cepat. Jangan dipakai dulu: jalankan lagi program di PC lama, lalu ulangi dari langkah 3.
@@ -627,7 +627,7 @@ Untuk Raspberry Pi 64-bit, ganti `amd64` dengan `arm64` di kedua baris.
    cloudflared tunnel run pondok
    ```
 
-6. Di program, buka **Akses dari luar**. Isi **Alamat (kosongkan untuk menghapus)** dengan
+6. Di program, buka **Pengaturan** → **Akses dari luar**. Isi **Alamat (kosongkan untuk menghapus)** dengan
    `https://sim.pondok.id`, tekan **Simpan**, lalu **Periksa tunnel**.
 
 Hasil yang benar: **Tersambung. Hanya webhook yang terbuka.** Kalau tertulis "Seluruh program bisa

@@ -15,7 +15,7 @@ const HOLDER_REQUIRED: &str = "Atas nama wajib diisi";
 const INCOMPLETE: &str =
     "Lengkapi nama bank, nomor rekening, dan atas nama, atau kosongkan ketiganya";
 const NO_ACCOUNT: &str = "Rekening tujuan belum diisi";
-const NAV_LINK: &str = r#"<a href="/keuangan">Keuangan</a>"#;
+const NAV_LINK: &str = r#"<a href="/keuangan">"#;
 
 fn assert_redirects(res: &TestResponse, to: &str) {
     assert_eq!(res.status, StatusCode::SEE_OTHER, "body: {}", res.body);

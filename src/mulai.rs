@@ -110,7 +110,7 @@ pub async fn steps(pool: &SqlitePool) -> anyhow::Result<Vec<Step>> {
         Step {
             title: "Periksa kelas dan kamar",
             help: "Santri dikelompokkan menurut kelas dan kamar. Yang tertulis di file impor sudah \
-                   dibuat otomatis; tambahkan yang belum ada. Kamar ada di menu Kamar.",
+                   dibuat otomatis; tambahkan yang belum ada. Kamar ada di Pengaturan, bagian Kamar.",
             done: counts.classes > 0 && counts.rooms > 0,
             detail: line(&[some(counts.classes, "kelas"), some(counts.rooms, "kamar")]),
             href: "/kelas",
@@ -154,7 +154,7 @@ pub async fn steps(pool: &SqlitePool) -> anyhow::Result<Vec<Step>> {
             title: "Pilih cara kirim WhatsApp",
             help: "Mode awalnya Manual: pesan ke wali Anda kirim satu per satu, dan tidak ada yang \
                    perlu diubah di halaman Pengaturan WhatsApp. Untuk setiap wali yang setuju, \
-                   buka santrinya di menu Santri, tekan Ubah wali, centang \"Wali sudah setuju \
+                   buka santrinya di Santri, tekan Ubah wali, centang \"Wali sudah setuju \
                    menerima pesan WhatsApp\", isi Cara persetujuan, lalu tekan Simpan. Mode API \
                    resmi mengirim otomatis, tetapi perlu akun Meta.",
             done: mode == Mode::Api || counts.guardians > 0,

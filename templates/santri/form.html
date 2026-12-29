@@ -2,7 +2,7 @@
 {% block title %}{% if id.is_some() %}Ubah{% else %}Tambah{% endif %} santri - OpenRustSIMPONPES{% endblock %}
 {% block content %}
 <h1>{% if id.is_some() %}Ubah{% else %}Tambah{% endif %} santri</h1>
-<p>{% if let Some(id) = id %}<a href="/santri/{{ id }}">Kembali ke data santri</a>{% else %}<a href="/santri">Kembali ke daftar santri</a>{% endif %}</p>
+<p>{% if let Some(id) = id %}<a class="back" href="/santri/{{ id }}">Kembali ke data santri</a>{% else %}<a class="back" href="/santri">Kembali ke daftar santri</a>{% endif %}</p>
 {% if let Some(error) = error %}
 <p class="error" role="alert">{{ error }}</p>
 {% endif %}

@@ -139,7 +139,7 @@ async fn the_steps_are_in_order_and_each_opens() {
     assert_eq!(listed, expected);
 
     let page = app.get("/mulai").await.body;
-    assert!(page.contains(NAV_LINK));
+    assert!(app.get("/pengaturan").await.body.contains(NAV_LINK));
     for step in &steps {
         assert!(!step.done, "{}", step.title);
         assert!(page.contains(&format!(r#"href="{}""#, step.href)));
@@ -348,7 +348,7 @@ async fn home_shows_progress_until_hidden() {
     let home = app.get("/").await.body;
     assert!(!home.contains(PROGRESS), "{home}");
     // The page itself stays.
-    assert!(home.contains(NAV_LINK));
+    assert!(app.get("/pengaturan").await.body.contains(NAV_LINK));
     assert_eq!(app.get("/mulai").await.status, StatusCode::OK);
 }
 

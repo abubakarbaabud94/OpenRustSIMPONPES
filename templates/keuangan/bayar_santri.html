@@ -3,7 +3,7 @@
 {% block content %}
 <h1>{{ santri.full_name }}</h1>
 <p class="muted">NIS {{ santri.nis }} · Kelas {{ santri.class_name.as_deref().unwrap_or("-") }}</p>
-<p><a href="/bayar">Cari santri lain</a></p>
+<p><a class="back" href="/bayar">Cari santri lain</a></p>
 <h2>Tagihan belum lunas</h2>
 <ul class="items">
   {% for bill in bills %}

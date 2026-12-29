@@ -2,7 +2,7 @@
 {% block title %}Bayar {{ bill.title }} - OpenRustSIMPONPES{% endblock %}
 {% block content %}
 <h1>Bayar {{ bill.title }}</h1>
-<p><a href="/bayar/santri/{{ bill.santri_id }}">Kembali ke tagihan santri</a></p>
+<p><a class="back" href="/bayar/santri/{{ bill.santri_id }}">Kembali ke tagihan santri</a></p>
 <dl>
   <dt>Santri</dt><dd>{{ bill.santri_name }} (NIS {{ bill.nis }})</dd>
   {% if bill.status.is_open() %}

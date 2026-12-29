@@ -550,7 +550,7 @@ async fn only_admin() {
         assert_eq!(res.status, StatusCode::FORBIDDEN, "{role}");
         assert_eq!(stored(&app).await, None);
         let home = app.get("/").await;
-        assert!(!home.body.contains(NAV_LINK), "{role}");
+        assert!(!home.body.contains(r#"href="/pengaturan""#), "{role}");
     }
     let app = TestApp::new().await;
     let res = app.get(PAGE).await;
@@ -561,7 +561,7 @@ async fn only_admin() {
 async fn the_address_is_saved_and_removed() {
     let app = logged_in("admin").await;
     let res = app.get(PAGE).await;
-    assert_shows(&res, NAV_LINK);
+    assert_shows(&app.get("/pengaturan").await, NAV_LINK);
     assert_shows(&res, "cloudflared");
     assert_shows(&res, "docs/panduan/src/operasional.md");
     assert!(!res.body.contains(CHECK_FORM), "{}", res.body);

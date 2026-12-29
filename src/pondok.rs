@@ -165,6 +165,7 @@ fn is_image(path: &Path) -> bool {
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/pengaturan", get(menu))
         .route(
             PAGE,
             get(page)
@@ -253,6 +254,20 @@ async fn show(
         notice,
         error,
     };
+    let html = page.render().map_err(anyhow::Error::from)?;
+    Ok(Html(html).into_response())
+}
+
+#[derive(Template)]
+#[template(path = "pengaturan.html")]
+struct Menu<'a> {
+    user: Option<&'a CurrentUser>,
+}
+
+/// The way to everything that is set up once and rarely touched again.
+async fn menu(user: CurrentUser) -> Result<Response, AppError> {
+    auth::require(&user, &[Role::Admin])?;
+    let page = Menu { user: Some(&user) };
     let html = page.render().map_err(anyhow::Error::from)?;
     Ok(Html(html).into_response())
 }

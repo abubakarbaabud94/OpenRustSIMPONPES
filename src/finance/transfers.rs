@@ -660,6 +660,15 @@ const REFUND_SELECT: &str = "SELECT r.id, s.full_name AS santri_name, s.nis, r.p
     r.amount, r.status = 'sudah_dikembalikan' AS returned, r.returned_on \
     FROM refunds r JOIN santri s ON s.id = r.santri_id";
 
+/// How many proofs nobody has decided on yet.
+pub async fn waiting_count(pool: &SqlitePool) -> anyhow::Result<i64> {
+    let count =
+        sqlx::query_scalar("SELECT COUNT(*) FROM transfer_proofs WHERE status = 'menunggu'")
+            .fetch_one(pool)
+            .await?;
+    Ok(count)
+}
+
 /// One page of the refunds, those still to be returned first and then newest
 /// first, and how many there are.
 pub async fn refunds(pool: &SqlitePool, page: u32) -> anyhow::Result<(Vec<Refund>, u64)> {

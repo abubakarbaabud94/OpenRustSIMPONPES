@@ -10,7 +10,7 @@ di halaqahnya sendiri. Admin melihat semua santri. Hanya santri aktif yang muncu
 ### Persiapan halaqah
 
 1. [Buat akun](admin.md#menambah-pengguna) untuk setiap ustadz, dengan peran **Ustadz**.
-2. Buka **Halaqah**. Kalau halaqahnya sudah dibuat oleh impor, tekan namanya. Kalau belum, tekan
+2. Buka **Pengaturan** → **Halaqah**. Kalau halaqahnya sudah dibuat oleh impor, tekan namanya. Kalau belum, tekan
    **Tambah halaqah** dan isi **Nama**.
 3. Pilih **Ustadz**-nya, lalu tekan **Simpan**.
 4. Masukkan santri yang belum punya halaqah: **Santri** → nama santri → **Ubah data santri** →

@@ -28,7 +28,7 @@ Bab ini menuntun Anda dari memasang program sampai tagihan pertama terkirim. Bel
 ## 4. Ikuti halaman "Mulai"
 
 Halaman ini berisi enam langkah wajib dan tiga langkah opsional. Kerjakan berurutan. Tekan judul
-langkahnya, lalu kembali lewat menu **Mulai**. Tandanya berubah sendiri dari **Belum** menjadi
+langkahnya, lalu kembali lewat **Beranda** → **Pengaturan** → **Mulai**. Tandanya berubah sendiri dari **Belum** menjadi
 **Selesai**.
 
 ![Halaman Mulai: setiap langkah punya judul, penjelasan, dan tanda Selesai](gambar/mulai.png)
@@ -42,9 +42,9 @@ Unggah daftar santri, cocokkan kolomnya, periksa, lalu simpan. Ikuti
 
 ### Periksa kelas dan kamar
 
-1. Buka menu **Kelas**. Kelas yang tertulis di file impor sudah ada di sana.
+1. Buka **Pengaturan** → **Kelas**. Kelas yang tertulis di file impor sudah ada di sana.
 2. Kalau ada yang kurang, tekan **Tambah kelas**, isi **Nama**, lalu tekan **Simpan**.
-3. Lakukan yang sama di menu **Kamar**.
+3. Lakukan yang sama di **Pengaturan** → **Kamar**.
 
 Pondok yang tidak memakai kamar bisa melewati bagian kamar. Langkah ini lalu tetap bertanda
 **Belum**. Pengingatnya di **Beranda** bisa dihilangkan dengan tombol **Sembunyikan**.
@@ -116,7 +116,7 @@ dicatat, buat pesannya dari halaman santri: lihat [Pesan tagihan](whatsapp.md#pe
 
 ## 6. Ajak yang lain
 
-1. Buka **Beranda**. Di bawah **Buka dari HP** ada alamat program dan kode QR.
+1. Buka **Beranda**. Di bagian bawah, **Buka dari HP** berisi alamat program dan kode QR.
 2. Minta bendahara dan ustadz menyambungkan HP ke Wi-Fi pondok, lalu memindai kode itu.
 3. Beri tahu masing-masing username dan passwordnya.
 4. Tunjukkan babnya: [Bendahara](keuangan.md) atau [Ustadz](hafalan.md#untuk-ustadz).
