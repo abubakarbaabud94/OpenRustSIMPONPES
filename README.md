@@ -4,15 +4,23 @@ Sistem informasi pesantren open source dalam satu file program (Axum, Askama, ht
 Masih versi awal.
 
 <p align="center">
-  <img src="docs/panduan/src/gambar/kuitansi.png" width="560" alt="Kuitansi pembayaran uang makan Rp 450.000 dengan nama dan alamat pondok, siap dicetak">
-</p>
-<p align="center">
+  <img src="docs/panduan/src/gambar/beranda-hp.png" width="240" align="top" alt="Beranda bendahara di HP: bukti transfer yang menunggu, lalu tombol besar Terima bayaran, Santri, Kirim WhatsApp, dan Keuangan">
   <img src="docs/panduan/src/gambar/rekap-santri.png" width="240" align="top" alt="Rekap hafalan seorang santri di layar HP: total juz, halaman, dan ayat, serta grafik setoran 12 minggu terakhir">
   <img src="docs/panduan/src/gambar/wali-spp.png" width="240" align="top" alt="Percakapan di simulator WhatsApp: wali mengirim SPP, pondok membalas dengan daftar tagihan dan nomor rekening">
 </p>
-<p align="center"><em>Kuitansi, rekap hafalan santri, dan wali yang menanyakan tagihan lewat WhatsApp. Semuanya data contoh dari mode demo.</em></p>
+<p align="center">
+  <img src="docs/panduan/src/gambar/beranda.png" width="370" align="top" alt="Beranda admin di PC: pekerjaan yang menunggu di garis kuning, lalu tujuh tombol besar">
+  <img src="docs/panduan/src/gambar/kuitansi.png" width="370" align="top" alt="Kuitansi pembayaran uang makan Rp 450.000 dengan nama dan alamat pondok, siap dicetak">
+</p>
+<p align="center"><em>Beranda bendahara, rekap hafalan, dan wali yang menanyakan tagihan lewat WhatsApp. Di bawahnya Beranda admin di PC dan kuitansi. Semuanya data contoh dari mode demo.</em></p>
 
 ## Fitur
+
+**Mudah dipakai**
+
+- Beranda dengan satu tombol besar per pekerjaan, sesuai peran masing-masing
+- Pekerjaan yang menunggu tampil paling atas, misalnya bukti transfer yang belum diperiksa
+- Tulisan dan tombol besar, sama di HP dan PC
 
 **Santri**
 
@@ -100,6 +108,8 @@ dan mengirim WhatsApp.
 1. Isi nama pondok, lalu buat username dan password admin. **Catat password-nya.**
 2. Klik **Simpan**. Halaman **Mulai** terbuka dan menuntun langkah berikutnya, dari memasukkan data
    santri sampai membuat tagihan.
+3. Sesudah itu semua pekerjaan dibuka dari **Beranda**. Kelas, kamar, akun, dan backup ada di
+   **Beranda** → **Pengaturan**.
 
 ### 4. Buka dari HP
 

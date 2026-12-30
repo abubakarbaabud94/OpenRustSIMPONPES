@@ -6,6 +6,11 @@ ada di layar.
 Menu **Keuangan** hanya terlihat oleh akun **Admin** dan **Bendahara**. Akun bendahara
 [dibuat oleh admin](admin.md#menambah-pengguna).
 
+Di **Beranda**, yang perlu dikerjakan tampil paling atas. Di bawahnya ada satu tombol besar untuk setiap
+pekerjaan.
+
+<img src="gambar/beranda-hp.png" width="300" alt="Beranda bendahara di HP: bukti transfer yang menunggu, lalu tombol Terima bayaran, Santri, Kirim WhatsApp, dan Keuangan">
+
 Halaman depan **Keuangan** menampilkan **Uang masuk hari ini**, **Uang masuk bulan ini**,
 **Tunggakan**, **Transfer menunggu verifikasi**, dan **Kelebihan belum dikembalikan**.
 

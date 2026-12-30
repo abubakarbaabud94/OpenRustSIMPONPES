@@ -58,9 +58,9 @@ for (const [page, lines] of linesOf) {
   const text = lines.join('\n').replace(/(`+)(?!`)[\s\S]*?[^`]\1(?!`)/g, (code) => code.replace(/[^\n]/g, '-'));
   const links = [
     ...text.matchAll(/(!?)\[((?:[^\[\]]|\[[^\]]*\])*)\]\(\s*<?([^)\s>]+)>?[^)]*\)/g),
-    ...text.matchAll(/<(img|a)\b()[^>]*?\b(?:src|href)="([^"]*)"/g),
+    ...text.matchAll(/<(img|a)\b(?:(?=[^>]*?\balt="([^"]*)")|)[^>]*?\b(?:src|href)="([^"]*)"/g),
   ];
-  for (const { index, 1: kind, 2: label, 3: target } of links) {
+  for (const { index, 1: kind, 2: label = '', 3: target } of links) {
     const place = `${relative(root, page)}:${text.slice(0, index).split('\n').length}`;
     const isPicture = kind === '!' || kind === 'img';
     count += 1;

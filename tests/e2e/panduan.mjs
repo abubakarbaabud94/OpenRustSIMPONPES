@@ -27,7 +27,7 @@ const repository = fileURLToPath(new URL('../../', import.meta.url));
 const PROGRAM = join(process.env.CARGO_TARGET_DIR ?? join(repository, 'target'), 'release/openrustsimponpes');
 const PICTURES = join(repository, 'docs/panduan/src/gambar');
 const MAX_BYTES = 150_000;
-const MAX_TOTAL_BYTES = 3_000_000;
+const MAX_TOTAL_BYTES = 3_200_000;
 /** Of the pages for a PC, and of those that are used on a phone. */
 const WIDE = 1000;
 const PHONE = 360;
@@ -68,10 +68,10 @@ try {
   // Dates and file fields are drawn by the browser, in its own language.
   browser = await chromium.launch({ args: ['--lang=id'], env: { ...process.env, LANGUAGE: 'id' } });
 
-  async function tab(width) {
+  async function tab(width, deviceScaleFactor = 1) {
     const context = await browser.newContext({
       viewport: { width, height: 800 },
-      deviceScaleFactor: 1,
+      deviceScaleFactor,
       baseURL: `http://127.0.0.1:${port}`,
       locale: 'id-ID',
     });
@@ -173,6 +173,11 @@ try {
   await picture(admin, 'backup', { to: button(admin, 'Simpan folder') });
 
   // --- The treasurer --------------------------------------------------------
+  // Sharp, as the README shows it first.
+  const small = await tab(PHONE, 2);
+  await login(small, 'bendahara');
+  await picture(small, 'beranda-hp', { to: small.locator('.tiles') });
+
   const treasurer = await tab(WIDE);
   await login(treasurer, 'bendahara');
   await treasurer.goto('/keuangan');
